@@ -1,0 +1,124 @@
+// What the stack-escape and read-only checks must keep accepting: pointers and *mut holders that are the
+// caller's, an arena's or a let mut's own, through the same wrappers the checks follow.
+struct Ship { hull: int }
+struct Ref  { ship: *Ship }
+struct Span { cells: *mut int, count: int }
+error Bad   { code: int }
+
+fn in_ok   (ship: *Ship)                 -> *Ship | Bad { return ship }
+fn in_block(ship: *Ship)                 -> *Ship       { return { ship } }
+fn fallback(maybe: ?*Ship, other: *Ship) -> *Ship       { return maybe orelse other }
+fn pick(first: bool, ship: *Ship, other: *Ship) -> *Ship {
+    return if first {
+        ship
+    } else {
+        other
+    }
+}
+fn Ref.through_deref(held: *Ref) -> Ref { return *held }
+fn unwrapped(maybe: ?*Ship) -> *Ship {
+    if let found = maybe { return found }
+    panic("none")
+}
+// the elements of an Array live in its arena, wherever its header is
+fn first_big(ships: Array[Ship]) -> ?*Ship {
+    for ship in &ships {
+        if ship.hull > 1 then return some(ship)
+    }
+    return none
+}
+fn element(ships: Array[Ship]) -> *Ship { return &ships[0] }
+// a [N]T behind a pointer is the caller's
+fn first_cell(cells: *[3]int) -> *int {
+    for cell in &*cells { return cell }
+    panic("empty")
+}
+// pointers to locals may sit in locals, in any wrapper
+fn local_only() -> int {
+    let ship               = Ship(hull = 5)
+    let boxed: *Ship | Bad = &ship
+    let pair               = struct(ship = &ship, count = 2)
+    let both               = [&ship, &ship]
+    let mut held = &ship
+    let other  = Ship(hull = 6)
+    let before = mem::replace(&mut held, &other)
+    let mut total = before.hull + held.hull + pair.ship.hull * pair.count
+    for each in both { set total += each.hull }
+    if let inner = boxed {
+        set total += inner.hull
+    }
+    return total
+}
+
+fn Span.keep(count: int, cells: *mut int) -> Span {
+    let mut span = Span(cells = cells, count = count)
+    return span
+}
+fn give_back   (mut span: Span)  -> Span      { return span }
+fn same_pointer(cell: ?*mut int) -> ?*mut int { return cell }
+fn count_of(span: Span) -> int {
+    let kept = some(span)   // a read-only copy stays read-only
+    if let inner = kept { return inner.count }
+    return 0
+}
+fn bump(mut maybe: ?Span) {
+    if let mut inner = maybe {
+        set *inner.cells += 1
+    }
+}
+fn check(code: int) -> Nothing | Bad {
+    if code < 0 then return Bad(code = code)
+}
+// the error of a read-only binding holds no *mut, whatever the value side of the T | E holds
+fn Span.checked(code: int, cells: *mut int) -> Span | Bad {
+    check(code) orelse return
+    return Span(cells = cells, count = code)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let ship   = Ship(hull = 3)
+    let other  = Ship(hull = 4)
+    let held   = Ref(ship = &ship)
+    let direct = in_ok(&ship) orelse panic("bad")
+    println(
+        direct.hull,
+        " ",
+        in_block(&ship).hull,
+        " ",
+        fallback(none, &other).hull,
+        " ",
+        pick(first = true, ship = &ship, other = &other).hull,
+    )
+    println(Ref.through_deref(&held).ship.hull, " ", unwrapped(some(&other)).hull)
+
+    let mut ships = Array[Ship].with_cap(&mut memory, 4)
+    mut ships.push(&mut memory, Ship(hull = 1))
+    mut ships.insert_at(&mut memory, 0, Ship(hull = 2))
+    let big = first_big(ships) orelse panic("none")
+    println(big.hull, " ", element(ships).hull)
+
+    let mut refs = Array[*Ship].with_cap(&mut memory, 4)
+    mut refs.insert_at(&mut memory, 0, big)
+    println(mut refs.try_insert_at(0, big), " ", refs[0].hull, refs[1].hull)
+
+    let cells = [3]int[7, 8, 9]
+    println(*first_cell(&cells), " ", local_only())
+
+    let mut cell = 10
+    let mut span = Span.keep(1, &mut cell)
+    set span = give_back(mut span)
+    bump(some(span))
+    if let mut same = same_pointer(some(&mut cell)) {
+        set *same += 1
+    }
+    let checked = Span.checked(2, &mut cell) orelse panic("bad")
+    println(cell, " ", count_of(span), " ", checked.count)
+    if let failed = Span.checked(-1, &mut cell) {
+        println(failed.count)
+    } else err {
+        println("bad ", err.code)
+    }
+    mut memory_arena.free_all()
+}

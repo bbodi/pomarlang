@@ -1,0 +1,58 @@
+// Array[T] is declared in std/array.pmr, the prelude: its fields are private, the accessors read the buffer,
+// and the constructors, literals and builtins work as before.
+
+fn fill_bytes(a: *mut Array[u8], fill: u8) {
+    let first_byte = &mut a[0]
+    for i in 0..len(a) { set *#cast(*mut u8, #cast(int, first_byte) + i) = fill }
+}
+
+fn first(a: *Array[int]) -> int { return *a.ptr() }
+
+fn view[T](a: *Array[T]) -> *T { return a.ptr() }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // constructors, literals and builtins are unchanged
+    let mut numbers = Array[int].with_cap(&mut memory, 8)
+    push(&mut numbers, &mut memory, 3)
+    push(&mut numbers, &mut memory, 4)
+    let lit = [10, 20, 30]
+    println(len(numbers), " ", cap(numbers), " ", numbers[1], " ", lit[2])
+    println(numbers.len(), " ", numbers.cap())
+    let z = {
+        let mut z = Array[u8].with_len(&mut memory, 4)
+        set z[1] = 9
+        println(len(z), " ", cap(z), " ", z[1])
+
+        // ptr() reads the address, &mut a[0] writes through it
+        println(first(&numbers), " ", *view(&numbers))
+        println((#cast(int, numbers.ptr()) != 0) and (#cast(int, view(&z)) != 0))
+        fill_bytes(&mut z, 7)
+        z
+    }
+    println(z[0], " ", z[1], " ", z[2], " ", z[3])
+    let mut first_item = &mut numbers[0]
+    set *first_item = 42
+    println(numbers[0])
+
+    // from_ptr: a view over memory that is already there, len = cap = n
+    let ints = {
+        let mut ints = Array[int].with_len(&mut memory, 4)
+        set ints[2] = 7
+        ints
+    }
+    let ptr_view = #unsafe Array[int].from_ptr(&ints[0], 3)
+    println(len(ptr_view), " ", cap(ptr_view), " ", ptr_view[2])
+    let w = #unsafe Array[u8].from_ptr(z.ptr(), 2)
+    println(len(w), " ", w[1])
+    let empty_view = #unsafe Array[int].from_ptr(&ints[0], 0)
+    println(len(empty_view), " ", cap(empty_view))
+    let text = Str.from_bytes(z.slice(1, 3))
+    println(len(text))
+
+    // an Array of structs and of Str
+    let names = ["a", "b"]
+    println(names[1], " ", len(names))
+}

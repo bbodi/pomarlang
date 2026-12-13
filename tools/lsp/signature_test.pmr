@@ -1,0 +1,16 @@
+// Cursor inside a string literal before a ${...} hole stays in the enclosing call.
+#alloc fn test_call_open_at_before_interpolation_hole() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "sig_test")
+    let mut memory = mut arena.allocator()
+
+    let source      = "println(\"hello \${value}\", 2)"
+    let before_hole = source.index_of("lo") orelse panic("missing marker")
+    let call_before = Call.open_at(&mut memory, source, before_hole)
+    assert(call_before.paren == some(7), "expected outer call paren before interpolation hole")
+    assert(call_before.arg == 0, "expected argument 0 before interpolation hole")
+
+    let second_arg = source.index_of("2") orelse panic("missing arg")
+    let call_after = Call.open_at(&mut memory, source, second_arg)
+    assert(call_after.paren == some(7), "expected outer call paren on second argument")
+    assert(call_after.arg == 1, "expected argument 1 after comma")
+}

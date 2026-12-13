@@ -1,0 +1,33 @@
+// Default parameters: omitted, passed by name, in any order after the positionals, with named required args.
+fn box(allocator: *mut mem::Allocator, w: int, h: int, depth: int = 1, scale: f64 = 1.0, label: Str = "box") -> Str {
+    return fmt(mut allocator, label, " ", w, "x", h, "x", depth, " ", Fixed.from(scale, 1))
+}
+
+fn greet(name: Str, loud: bool = false, times: int = 1) -> int {
+    let mut count = 0
+    for i in 0..times {
+        if loud {
+            println("HELLO ", name)
+        } else {
+            println("hello ", name)
+        }
+        set count += 1
+    }
+    return count
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println(box(&mut memory, 2, 3))
+    println(box(&mut memory, 2, 3, depth = 5))
+    println(box(&mut memory, 2, 3, scale = 2.5, label = "big"))
+    println(box(&mut memory, 2, 3, label = "x", depth = 4, scale = 0.5))
+    println(box(&mut memory, w = 1, h = 2))
+    println(box(&mut memory, h = 7, w = 8, depth = 9))
+    println(greet("ann"))
+    println(greet("bob", times = 2))
+    println(greet("cid", loud = true))
+    println(greet("dan", times = 2, loud = true))
+}

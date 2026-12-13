@@ -1,0 +1,86 @@
+// x orelse return, the return bare: in a function that returns a T | E or a Nothing | E the error of x is handed up, widened to the
+// function's error set; in one that returns an optional a none is. In a function that returns Nothing (or Nothing | E on a ?T) it only leaves.
+error Bad { code: int }
+error Worse
+error Both = Bad | Worse
+own struct Handle { id: int }
+fn Handle.open(id: int) -> own Handle { return Handle(id = id) }
+fn close(handle: own Handle) { #unsafe forget(own handle) }
+
+fn number(value: int) -> int | Bad {
+    if value > 2 then return Bad(code = value)
+    return value
+}
+fn maybe(value: int) -> ?int {
+    if value > 2 then return none
+    return some(value)
+}
+fn widened(value: int) -> Nothing | Both {
+    let got = number(value) orelse return
+    println("widened ", got)
+}
+fn same_set(value: int) -> int | Bad {
+    let got = number(value) orelse return
+    return got + 1
+}
+fn optional(value: int) -> ?int {
+    let got = maybe(value) orelse return
+    return some(got + 1)
+}
+fn as_statement(value: int) -> Nothing | Both {
+    number(value) orelse return
+    println("statement ran on")
+}
+fn in_a_chain(value: int) -> int | Both {
+    return (number(value) orelse return) + (number(value + 1) orelse return)
+}
+fn in_a_loop(limit: int) -> int | Bad {
+    let mut total = 0
+    for value in 0..limit {
+        set total += number(value) orelse return
+    }
+    return total
+}
+fn generic[T](value: T | Bad) -> T | Both {
+    let got = value orelse return
+    return got
+}
+fn leaves(value: int) {
+    let got = maybe(value) orelse return
+    println("leaves ", got)
+}
+fn leaves_void_result(value: int) -> Nothing | Both {
+    let got = maybe(value) orelse { return }   // the braces say none succeeds: a bare orelse return is refused here
+    number(got)            orelse return
+    println("void_result ", got)
+}
+// an own value in hand: the plain form is refused (test/err/orelse_return.pmr), the block consumes it first
+fn with_own(value: int) -> int | Bad {
+    let own handle = Handle.open(7)
+    let got = number(value) orelse err {
+        close(own handle)
+        return err
+    }
+    close(own handle)
+    return got
+}
+fn main() {
+    widened(1) orelse println("widened failed")
+    widened(5) orelse err {
+        println("widened failed: ", err)
+    }
+    println(same_set(2) orelse -1, " ", same_set(9) orelse -1)
+    println(optional(1) orelse -1, " ", optional(4) orelse -1)
+    as_statement(1) orelse println("statement failed")
+    as_statement(3) orelse err {
+        println("statement failed: ", err)
+    }
+    println(in_a_chain(1) orelse -1, " ", in_a_chain(2) orelse -1)
+    println(in_a_loop(3) orelse -1, " ", in_a_loop(5) orelse -1)
+    println(generic(number(1)) orelse -1, " ", generic(number(8)) orelse -1)
+    leaves(1)
+    leaves(6)
+    leaves_void_result(1) orelse panic("1 failed")
+    leaves_void_result(6) orelse panic("6 should succeed")
+    println(with_own(2) orelse -1, " ", with_own(3) orelse -1)
+}

@@ -1,0 +1,380 @@
+// The program a file is checked in: its project's main file or the file alone, loaded and checked when
+// something changed, and the diagnostics that go to the open files.
+import "../pomarc/pomarc"
+import "std/build"
+import "std/json"
+import "std/os"
+import "std/slashpath"
+
+// A program to check a file in: its root file, and the folder its imports are in, none for the root's own.
+struct Root {
+    file: Str,
+    dir:  ?Str,
+}
+
+// document in a checked program that has it, loading its own when the one loaded lacks it.
+fn prepare(
+    allocator: *mut mem::Allocator,
+    server:    *mut Server,
+    answers:   *mut Array[Str],
+    document:  Str,
+) -> ?pomarc::File {
+    flush(mut allocator, mut server, mut answers)
+    if server.root.len() > 0 {
+        if let file = pomarc::File.find(document) then return file
+    }
+    let root = root_of(server, document)
+    check_root(mut allocator, mut server, mut answers, root)
+    let own_file = pomarc::File.find(document)
+    if (own_file != none) or (root == document) then return own_file
+    check_root(mut allocator, mut server, mut answers, document)
+    return pomarc::File.find(document)
+}
+
+fn flush(allocator: *mut mem::Allocator, server: *mut Server, answers: *mut Array[Str]) {
+    for open in server.open {
+        if not open.pending then continue
+        for mut member in &mut server.open {
+            if member.root.file == open.root.file {
+                set member.pending = false
+            }
+        }
+        check_root(mut allocator, mut server, mut answers, open.root.file)
+    }
+}
+
+// The root of document's program: its project's main file when it is open and has one, else document itself.
+fn root_of(server: *Server, document: Str) -> Str {
+    let open_index = server.open.index_of_where({ open => open.path == document }) orelse return document
+    return server.open[open_index].root.file
+}
+
+// Loads and checks the program rooted at root_file, then sends the open files' diagnostics.
+fn check_root(allocator: *mut mem::Allocator, server: *mut Server, answers: *mut Array[Str], root_file: Str) {
+    configure(mut allocator, root_file)
+    let mut dir: ?Str = none
+    for open in server.open {
+        if open.root.file == root_file {
+            set dir = open.root.dir
+        }
+    }
+    pomarc::set_import_dir(dir orelse "")   // "": the root's own folder
+    pomarc::load(root_file)
+    pomarc::check()
+    if pomarc::out_of_memory() {
+        notify(mut allocator, mut answers, "window/showMessage", { mut w =>
+            json::object(mut w, {
+                json::field(mut w, "type", MessageType.Error)
+                json::field(
+                    mut w,
+                    "message",
+                    fmt(
+                        mut allocator,
+                        "pomar-lsp: ${root_file} is too big for the compiler's memory, it is not checked",
+                    ),
+                )
+            })
+        })
+        return
+    }
+    if (root_file.len() <= server.root.cap()) and (server.root != root_file) {
+        mut server.root.clear()
+        if not mut server.root.try_push_str(root_file) then panic("root full")
+    }
+    // the root if it is open, or else the first open file of the program, also takes the errors no open file can show
+    let mut opened              = Array[pomarc::File].with_cap(mut allocator, server.open.len())
+    let mut home: ?pomarc::File = none
+    for open in server.open {
+        let file = pomarc::File.find(open.path) orelse continue
+        mut opened.push(mut allocator, file)
+        if (home == none) or (open.path == root_file) {
+            set home = some(file)
+        }
+    }
+    let home_file = home orelse return   // no open file is in the program
+    for file in opened { publish(mut allocator, mut answers, file, file == home_file, opened, server.utf8) }
+}
+
+// Sets the build a root file loads in: x_test.pmr a test build, x_windows.pmr one for windows.
+fn configure(allocator: *mut mem::Allocator, document: Str) {
+    let stem = slashpath::stem(document).trim_suffix("_test")
+    pomarc::set_test(slashpath::stem(document).ends_with("_test"))
+    let os = os_of(mut allocator, stem) orelse build::OS
+    pomarc::set_os(if os == "unix" then build::OS else os)
+}
+
+// the OS a file is for by its name, x_linux.pmr, x_unix.pmr; none for every OS
+fn os_of(allocator: *mut mem::Allocator, stem: Str) -> ?Str {
+    for x in ["linux", "android", "macos", "windows", "wasm", "unix"] {
+        if stem.ends_with(fmt(mut allocator, "_", x)) then return some(x)
+    }
+    return none
+}
+
+// Is a file for file_os read in a build for this machine? One for every OS is.
+fn os_here(file_os: ?Str) -> bool {
+    let os = file_os orelse return true
+    return (os == build::OS) or ((os == "unix") and build::UNIX)
+}
+
+// The diagnostics of file; home takes those with no place too, and those of files that aren't open. A note goes
+// with the error before it.
+fn publish(
+    allocator: *mut mem::Allocator,
+    answers:   *mut Array[Str],
+    file:      pomarc::File,
+    home:      bool,
+    opened:    []pomarc::File,
+    utf8:      bool,
+) {
+    let lines            = Lines.from_text(mut allocator, file.text(), utf8)
+    let diagnostic_count = pomarc::diag_count()
+    notify(mut allocator, mut answers, "textDocument/publishDiagnostics", { mut w =>
+        json::object(mut w, {
+            json::field(mut w, "uri", file_uri(mut allocator, file.path()))
+            json::key(mut w, "diagnostics")
+            json::array(mut w, {
+                for i in 0..diagnostic_count {
+                    let diagnostic = pomarc::Diag(i)
+                    let here       = if let span = diagnostic.span then span.file == file else home
+                    if (diagnostic.kind == pomarc::DiagKind.Note) or not here then continue
+                    // one with no place stands at the start of home
+                    let span = diagnostic.span orelse pomarc::Span(file = file, off = 0, len = 0)
+                    json::object(mut w, {
+                        json::key(mut w, "range")
+                        put_range(mut w, &lines, span.off, span.len)
+                        json::field(mut w, "severity", severity(diagnostic.kind))
+                        json::field(mut w, "source",   "pomar")
+                        json::field(mut w, "message",  pomarc::diag_msg(i))
+                        if ((i + 1) < diagnostic_count) and (pomarc::Diag(i + 1).kind == pomarc::DiagKind.Note) {
+                            json::key(mut w, "relatedInformation")
+                            json::array(mut w, {
+                                let mut note_index = i + 1
+                                while (note_index < diagnostic_count) and
+                                    (pomarc::Diag(note_index).kind == pomarc::DiagKind.Note) {
+                                    if let note_span = pomarc::Diag(note_index).span {
+                                        let note_lines = Lines.from_text(mut allocator, note_span.file.text(), utf8)
+                                        json::object(mut w, {
+                                            json::key(mut w, "location")
+                                            put_location(mut allocator, mut w, &note_lines, note_span)
+                                            json::field(mut w, "message", pomarc::diag_msg(note_index))
+                                        })
+                                    }
+                                    set note_index += 1
+                                }
+                            })
+                        }
+                    })
+                }
+                if home {
+                    put_errors_elsewhere(mut allocator, mut w, &lines, opened, utf8)
+                }
+            })
+        })
+    })
+}
+
+// LSP's DiagnosticSeverity: 1 error, 2 warning, 3 information
+fn severity(kind: pomarc::DiagKind) -> int {
+    return if kind as pomarc::DiagKind.{
+        Error   => 1
+        Warning => 2
+        Note    => 3
+    }
+}
+
+// One error for all the errors in files that aren't open, so a program that won't build never looks clean: the first
+// one's text, and each with its place as related information. On line one of home; nothing if there are none.
+fn put_errors_elsewhere(
+    allocator: *mut mem::Allocator,
+    w:         *mut json::Writer,
+    home:      *Lines,
+    opened:    []pomarc::File,
+    utf8:      bool,
+) {
+    let diagnostic_count = pomarc::diag_count()
+    let unopened         = {
+        let mut count       = 0
+        let mut first: ?int = none
+        for i in 0..diagnostic_count {
+            let diagnostic = pomarc::Diag(i)
+            if (diagnostic.kind != pomarc::DiagKind.Error) or not is_elsewhere(diagnostic, opened) then continue
+            if first == none {
+                set first = some(i)
+            }
+            set count += 1
+        }
+        struct(count = count, first = first)
+    }
+    let first = unopened.first orelse return
+    let name  = {   // the first one's file
+        let span = pomarc::Diag(first).span orelse return
+        slashpath::base(span.file.path())
+    }
+    json::object(mut w, {
+        json::key(mut w, "range")
+        put_range(mut w, home, 0, 0)
+        json::field(mut w, "severity", 1)
+        json::field(mut w, "source", "pomar")
+        if unopened.count == 1 {
+            json::field(
+                mut w,
+                "message",
+                fmt(mut allocator, "an error in ", name, ", which is not open: ", pomarc::diag_msg(first)),
+            )
+        } else {
+            json::field(
+                mut w,
+                "message",
+                fmt(
+                    mut allocator,
+                    unopened.count,
+                    " errors in files that are not open, first in ",
+                    name,
+                    ": ",
+                    pomarc::diag_msg(first),
+                ),
+            )
+        }
+        json::key(mut w, "relatedInformation")
+        json::array(mut w, {
+            // a note follows its error; a warning and its notes stay out
+            let mut elsewhere = false
+            for i in 0..diagnostic_count {
+                let diagnostic = pomarc::Diag(i)
+                if diagnostic.kind as pomarc::DiagKind.{
+                    Error   => set elsewhere = is_elsewhere(diagnostic, opened)
+                    Warning => set elsewhere = false
+                    Note    => {}
+                }
+                let span = diagnostic.span orelse continue
+                if not elsewhere then continue
+                let lines = Lines.from_text(mut allocator, span.file.text(), utf8)
+                json::object(mut w, {
+                    json::key(mut w, "location")
+                    put_location(mut allocator, mut w, &lines, span)
+                    json::field(mut w, "message", pomarc::diag_msg(i))
+                })
+            }
+        })
+    })
+}
+
+// Is the diagnostic in a file that is not open? One with no place is not.
+fn is_elsewhere(diagnostic: pomarc::Diag, opened: []pomarc::File) -> bool {
+    let span = diagnostic.span orelse return false
+    return not opened.contains(span.file)
+}
+
+// A burst may edit independent projects before the next request.
+fn mark_root(server: *mut Server, root: Str) {
+    for mut open in &mut server.open {
+        if open.root.file == root {
+            set open.pending = true
+        }
+    }
+}
+
+// The root to check document from: the main file of a project it is in, looked for in its folder and the ones
+// above it up to a .git or a workspace folder, the topmost first, whose load reaches document. A file with its
+// alone main may be a module of a bigger program, so it is a root only when none reaches it.
+//
+// Else document, with the imports of the project its module is in: a test file, one no project imports (a
+// part a script joins into a module, say). A test file with no module file beside it (a test-only module, or a
+// file of a folder module) is found by that walk too. A std file and one for another OS are their alone.
+fn Root.project(allocator: *mut mem::Allocator, server: *mut Server, document: Str) -> Root {
+    let stem  = slashpath::stem(document)
+    let alone = Root(file = document, dir = none)
+    if server.in_std(mut allocator, document) or not os_here(os_of(mut allocator, stem.trim_suffix("_test"))) {
+        return alone
+    }
+    let module_file = slashpath::join(
+        mut allocator,
+        slashpath::dir(mut allocator, document),
+        fmt(mut allocator, stem.trim_suffix("_test"), ".pmr"),
+    )
+    if stem.ends_with("_test") and os::exists(module_file) {
+        // the program of the module it tests
+        let project = Root.project(mut allocator, mut server, module_file)
+        return Root(file = document, dir = if project.file != module_file {
+            some(slashpath::dir(mut allocator, project.file))
+        } else {
+            project.dir
+        })
+    }
+    let dirs = {
+        let mut dirs   = Array[Str].with_cap(mut allocator, 16)
+        let mut folder = slashpath::dir(mut allocator, document)
+        for _ in 0..16 {
+            mut dirs.push(mut allocator, folder)
+            let top = os::exists(slashpath::join(mut allocator, folder, ".git")) or
+                (folder == "/") or
+                (folder == slashpath::dir(mut allocator, folder)) or
+                server.folders.contains(folder)
+            if top then break
+            set folder = slashpath::dir(mut allocator, folder)
+        }
+        dirs
+    }
+    let mut outer: ?Str = none   // the topmost main's folder
+    let mut level       = dirs.len()
+    while level > 0 {
+        set level     = level - 1
+        let main_file = main_in(mut allocator, dirs[level]) orelse continue
+        if outer == none {
+            set outer = some(dirs[level])
+        }
+        if main_file == document then return alone
+        configure(mut allocator, main_file)
+        pomarc::set_import_dir("")
+        pomarc::load(main_file)
+        mut server.root.clear()   // loaded, not checked: the next answer loads again
+        if pomarc::File.find(document) != none then return Root(file = main_file, dir = none)
+    }
+    if declares_main(mut allocator, document) then return alone
+    return Root(file = document, dir = outer)
+}
+
+// Is path a file of the std folder? Never when the server has no std folder: "" + "/" would start every absolute path.
+fn in_std(server: *Server, allocator: *mut mem::Allocator, path: Str) -> bool {
+    if server.std == "" then return false
+    return path.starts_with(fmt(mut allocator, server.std, "/"))
+}
+
+// Does document declare fn main? A look at its lines, as pomar build does.
+fn declares_main(allocator: *mut mem::Allocator, document: Str) -> bool {
+    let mut text = pomarc::overlay_text(document) orelse ""
+    if text.len() == 0 {   // no buffer, or an empty one: the file on disk
+        let bytes = os::read_file(mut allocator, document) orelse return false
+        set text  = Str.from_bytes(bytes)
+    }
+    for line in text.split("\n") {
+        // the words before fn come in any order: #alloc pub fn main()
+        let mut rest = line.trim_left(" \t")
+        loop {
+            let shorter = rest.trim_prefix("pub ").trim_prefix("#alloc ").trim_prefix("#unsafe ")
+            if shorter.len() == rest.len() then break
+            set rest = shorter
+        }
+        if rest.starts_with("fn main(") or rest.starts_with("fn main (") then return true
+    }
+    return false
+}
+
+// The main file of the project in folder, as pomar build folder finds it: main.pmr, else the one file with
+// fn main. none when there is none, or several.
+fn main_in(allocator: *mut mem::Allocator, folder: Str) -> ?Str {
+    let main_file = slashpath::join(mut allocator, folder, "main.pmr")
+    if declares_main(mut allocator, main_file) then return some(main_file)
+    let entries = os::read_dir(mut allocator, folder) orelse return none
+    let mut found: ?Str = none
+    for entry in entries {
+        if entry.is_dir or not entry.name.ends_with(".pmr") or entry.name.ends_with("_test.pmr") then continue
+        if not os_here(os_of(mut allocator, slashpath::stem(entry.name))) then continue
+        let file = slashpath::join(mut allocator, folder, entry.name)
+        if not declares_main(mut allocator, file) then continue
+        if found != none then return none
+        set found = some(file)
+    }
+    return found
+}

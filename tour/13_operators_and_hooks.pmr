@@ -1,0 +1,76 @@
+// 13: operator overloading and declared hooks
+//
+// pomar run tour/13_operators_and_hooks.pmr
+//
+// #impl(module::name) attaches a declared hook to an ordinary function.
+// The left operand selects the implementation for a binary operator.
+//   arithmetic:  op::add, op::sub, op::mul, op::div, op::rem, op::neg
+//   comparison:  op::eq (==, !=), op::cmp (<, <=, >, >=, min, max, sort), op::hash (Map keys)
+//   containers:  op::index (x[i]), op::each (for x in t), iterator::iter (iterators, extend)
+//   text / JSON: core::fmt (println, fmt), json::to_json, json::from_json
+
+struct Vec2 {
+    x: f64,
+    y: f64,
+}
+
+#impl(op::add) fn add(left: Vec2, right: Vec2) -> Vec2 {
+    return Vec2(x = left.x + right.x, y = left.y + right.y)
+}
+
+#impl(op::mul) fn multiply(vec: Vec2, scale: f64) -> Vec2 {
+    return Vec2(x = vec.x * scale, y = vec.y * scale)
+}
+
+#impl(op::neg) fn neg(vec: Vec2) -> Vec2 {
+    return Vec2(x = -vec.x, y = -vec.y)
+}
+
+struct Priority {
+    level: int,
+}
+
+#impl(op::eq) fn equals(left: Priority, right: Priority) -> bool {
+    return left.level == right.level
+}
+
+#impl(op::cmp) fn compare(left: Priority, right: Priority) -> Ordering {
+    return Ordering.compare(left.level, right.level)
+}
+
+// A small fixed ring demonstrating `op::index` and `op::each` with `[m]`.
+struct Trio {
+    slots: [3]int,
+}
+
+#impl(op::index) fn at[m](trio: *m Trio, index: int) -> *m int {
+    return &m trio.slots[index]
+}
+
+#impl(op::each) fn visit[m](trio: *m Trio, body: #block(index: int, value: *m int)) {
+    for index in 0..3 {
+        body(index, &m trio.slots[index])
+    }
+}
+
+fn main() {
+    // Arithmetic operators dispatch to `op::add`, `op::mul`, `op::neg`.
+    let base    = Vec2(x = 1.0, y = 2.0)
+    let shifted = (base + Vec2(x = 3.0, y = 4.0)) * 2.0
+    let flipped = -shifted
+    println("flipped = (", flipped.x, ", ", flipped.y, ")")
+
+    // `op::cmp` powers `<`, `>`, `min`, `max`, and `sort`.
+    let mut priorities = [3]Priority[Priority(level = 3), Priority(level = 1), Priority(level = 2)]
+    mut priorities.sort()
+    println("lowest priority = ", priorities[0].level, ", highest = ", priorities[2].level)
+    println("equal check = ", priorities[0] == Priority(level = 1))
+
+    // `op::index` powers `trio[i]` for both reads and writes, and `op::each` powers `for`.
+    let mut trio = Trio(slots = [10, 20, 30])
+    set trio[1] = 25
+    for index, mut slot in &mut trio {
+        set *slot += 1
+        println("  trio[", index, "] = ", *slot)
+    }
+}

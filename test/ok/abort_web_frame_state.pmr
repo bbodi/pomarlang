@@ -1,0 +1,22 @@
+// Keeping a view across a reset is allowed until it is read; debug builds trap that read.
+import "std/web"
+
+struct State { last: Str }
+
+fn keep(state: *mut State, text: Str) {
+    set state.last = text
+}
+
+fn frame(state: *mut State, allocator: *mut mem::Allocator, elapsed: f64) -> bool {
+    println("frame")
+    keep(mut state, fmt(mut allocator, 1))
+    return false
+}
+
+#alloc fn main() {
+    let mut frame_memory_arena = #alloc mem::Arena.create(4096, name = "frame_memory")
+    let frame_memory = mut frame_memory_arena.allocator()
+    let mut state = State(last = "")
+    #alloc web::run(&mut state, &mut frame_memory_arena, frame)
+    println(state.last)
+}

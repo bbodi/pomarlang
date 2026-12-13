@@ -1,0 +1,19 @@
+// An empty file reads as an empty Array: read_file must not take the address of a first byte.
+import "std/os"
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let path = "build/pomar_test_empty.txt"
+    os::write_file(path, "") orelse {
+        println("write failed")
+        return
+    }
+    let data = os::read_file(&mut memory, path) orelse err {
+        println("read failed")
+        return
+    }
+    println(len(data), " bytes")
+    os::remove_file(path) orelse println("remove failed")
+    println(not os::exists(path))
+}

@@ -1,0 +1,53 @@
+// An Array of own elements gives its buffer back in the loop form: every element is handed out, then the buffer goes.
+// consume hands them out too but leaves the buffer with the allocator.
+import "std/heap"
+own struct Conn { fd: int }
+fn close(conn: own Conn) { #unsafe forget(own conn) }
+
+#alloc fn main() {
+    let mut h = #alloc heap::Heap.create(1 * mem::MB, name = "arrays")
+    let mut a = mut h.allocator()
+    let before = h.usage().used
+
+    let own conns = Array[own Conn].with_cap(&mut a, 2)
+    for fd in [1, 2, 4] {
+        mut conns.push(&mut a, own Conn(fd = fd))   // grows past 2: the buffer moves once
+    }
+    let mut count = 0
+    let mut fds   = 0
+    for conn in free(own conns, &mut a) {
+        set count += 1
+        set fds   += conn.fd
+        close(own conn)
+    }
+    println("own elements handed out: ", count, " fds ", fds, " bytes back: ", h.usage().used == before)
+
+    let own empty = Array[own Conn].with_cap(&mut a, 0)
+    for conn in free(own empty, &mut a) {
+        close(own conn)
+    }
+    println("empty: ", h.usage().used == before)
+
+    let own unallocated: Array[own Conn] = []   // no buffer at all: nothing to hand out, nothing to give back
+    for conn in free(own unallocated, &mut a) {
+        close(own conn)
+    }
+    println("unallocated: ", h.usage().used == before)
+
+    let own cleared = Array[own Conn].with_cap(&mut a, 4)
+    mut cleared.push(&mut a, own Conn(fd = 5))
+    for conn in drain(&mut cleared) {
+        close(own conn)
+    }
+    for conn in free(own cleared, &mut a) {   // allocated and empty: only the buffer goes back
+        close(own conn)
+    }
+    println("cleared: ", h.usage().used == before)
+
+    let own kept = Array[own Conn].with_cap(&mut a, 4)
+    mut kept.push(&mut a, own Conn(fd = 8))
+    for conn in consume(own kept) {
+        close(own conn)
+    }
+    println("consume leaves the buffer: ", h.usage().used > before)
+}

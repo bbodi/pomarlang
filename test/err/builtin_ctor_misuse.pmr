@@ -1,0 +1,12 @@
+// The constructors need the type written out, take one int, and are not functions of a value.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a = Array.with_cap(&mut memory, 4)                // error: needs its type arguments
+    let b = Array[int].with_cap(&mut memory, 1, 2)        // error: with_cap takes an allocator and a size
+    let c = Array[int].with_len(&mut memory, "x")         // error: expected int
+    let d = Array[int].with_cap(&mut memory, 2)
+    let e = d.with_cap(&mut memory, 3)                    // error: it is declared on Array: write Array.with_cap(...)
+    let f = #unsafe Array[int].with_cap(&mut memory, 2)   // error: #unsafe marks a call
+}

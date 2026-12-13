@@ -1,0 +1,52 @@
+// The prelude walks a Str by bytes and by code points, with no import: as_bytes is a view, chars decodes
+// as it goes (a bad byte is U+FFFD, one byte), and clone(s.as_bytes()) is a writable Array[u8].
+import "std/utf8"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let text = "héllo€𝄞"
+    for letter in text.chars() { print(letter, " ") }
+    println("")
+    for offset, letter in text.chars_indexed() { print(offset, ":", letter, " ") }
+    println("")
+    for byte in text.as_bytes() { print(byte, " ") }
+    println("")
+    for i, byte in "ab".as_bytes() { print(i, "=", byte, " ") }
+    println("")
+    let b = text.as_bytes()
+    println(b.len(), " ", b[1], " ", text.as_bytes()[0], " ", len(text.as_bytes()))
+    // a String has the same two views
+    let mut builder = String.with_cap(&mut memory, 8)
+    push_str(&mut builder, &mut memory, "xé")
+    for letter in builder.chars() { print(letter, " ") }
+    println(builder.as_bytes()[0], " ", builder.as_bytes().len())
+    // a copy can be written, the source stays
+    let mut a = clone(&mut memory, text.as_bytes())
+    set a[0] = c'H'
+    println(Str.from_bytes(a), " ", text)
+    // bad bytes: a lone continuation, a cut sequence, an overlong form, a surrogate, past U+10FFFF
+    let bad = [10]u8(fill = 0)
+    let mut bad_copy = clone(&mut memory, bad.slice(0, 10))
+    set bad_copy[0] = 0x80
+    set bad_copy[1] = 0xE2
+    set bad_copy[2] = 0x82
+    set bad_copy[3] = 0xC0
+    set bad_copy[4] = 0x80
+    set bad_copy[5] = 0xED
+    set bad_copy[6] = 0xA0
+    set bad_copy[7] = 0x80
+    set bad_copy[8] = 0xF4
+    set bad_copy[9] = 0x90
+    for offset, letter in Str.from_bytes(bad_copy).chars_indexed() { print(offset, ":", letter, " ") }
+    println("")
+    let decoded = utf8::decode(Str.from_bytes(bad_copy), 1)
+    println(decoded.size, " ", decoded.code_point, " ", utf8::decode("€", 0).size)
+    // a loop over any slice-valued call works the same way
+    let mut arr = Array[int].with_cap(&mut memory, 3)
+    push(&mut arr, &mut memory, 1)
+    push(&mut arr, &mut memory, 2)
+    push(&mut arr, &mut memory, 3)
+    for i, x in arr.slice(1, 3) { print(i, ":", x, " ") }
+    println("")
+}

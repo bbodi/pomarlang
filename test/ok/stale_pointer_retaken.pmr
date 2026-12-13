@@ -1,0 +1,27 @@
+// A pointer taken again after the push or put that moved its container reads the moved value.
+import "std/heap"
+
+fn grow_and_read(store: *mut mem::Allocator) {
+    let mut values = Array[int].with_cap(mut store, 1)
+    mut values.push(mut store, 5)
+    let after = Array[int].with_cap(mut store, 4)
+    let mut table = Map[int, int].with_cap(mut store, 1)
+    set table[1] = 7
+    for round in 0..3 {
+        // the same stack slots each round: the pointers of the round before are gone, not trapped
+        let first = &mut values[0]
+        let seven = &mut table[1]
+        println("${round}: ${*first} ${*seven} ${after.len()}")
+        for i in 0..100 { mut values.push(mut store, i) }
+        for key in 2..(100 * (round + 1)) { mut table.put(mut store, key, key) }
+    }
+}
+
+#alloc fn main() {
+    let mut store_heap   = #alloc heap::Heap.create(256 * mem::KB, name = "heap")
+    let mut store_arena  = #alloc mem::Arena.create(256 * mem::KB, name = "arena")
+    let mut heap_memory  = mut store_heap.allocator()
+    let mut arena_memory = mut store_arena.allocator()
+    grow_and_read(&mut heap_memory)
+    grow_and_read(&mut arena_memory)
+}

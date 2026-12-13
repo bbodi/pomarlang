@@ -1,0 +1,17 @@
+// A slice stored in a global is trapped when the underlying arena resets.
+#unsafe let mut kept: Slice[int] = []
+fn remember(allocator: *mut mem::Allocator) {
+    let mut a = Array[int].with_len(mut allocator, 4)
+    #unsafe set kept = mut a.slice(0, 2)
+}
+#alloc fn main() {
+    let mut storage_arena      = #alloc mem::Arena.create(64 * mem::KB, name = "storage")
+    let mut storage            = mut storage_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    remember(&mut storage)
+    println("stored in the outer arena")
+    remember(&mut frame_memory)
+    mut frame_memory_arena.free_all()
+    println(kept[0])
+}

@@ -1,0 +1,439 @@
+// ---- popups ----
+
+// Which popup a Popup is: a select's list by the select's focus id, a menu or a dialog by its place among the
+// menus or dialogs of the frame.
+enum PopupKind { Select, Menu, Dialog }
+
+struct PopupKey { kind: PopupKind, index: int }
+
+#impl(op::eq) fn equals(a: PopupKey, b: PopupKey) -> bool { return (a.kind == b.kind) and (a.index == b.index) }
+
+// An open popup: its highlighted item and the first item shown. seen: it was drawn this frame.
+struct Popup { key: PopupKey, lit: int, top: int, seen: bool }
+
+// An overlay's box, and its layer: what a lower layer draws after it does not land in the box.
+struct Cover { box: Rect, layer: int }
+
+// how many popups can be open at once, and overlays drawn in one frame
+let POPUPS_MAX = 8
+let COVERS_MAX = 16
+
+// Draws body above what is drawn before it and after it, outside any clipped: nothing drawn later lands in r,
+// except by a later overlay. Popups, dialogs and toasts are overlays, so a toast shows above an open menu.
+// At most 16 overlays a frame cover what comes after them. A later one still draws, but does not cover.
+pub fn overlay(frame: *mut Frame, r: Rect, body: #block()) {
+    let layer_was   = frame.layer
+    let clip_was    = frame.clip
+    set frame.layer = frame.covers.len() + 1
+    set frame.clip  = frame.area
+    let _ = mut frame.covers.try_push(Cover(box = r, layer = frame.layer))
+    body()
+    set frame.layer = layer_was
+    set frame.clip  = clip_was
+}
+
+// where the popup with key is in the terminal's list, or none when it is closed
+fn popup_slot(terminal: *Terminal, key: PopupKey) -> ?int {
+    return terminal.popups.index_of_where({ popup => popup.key == key })
+}
+
+// opens the popup with key, its item lit highlighted; none when POPUPS_MAX are open already
+fn popup_open(terminal: *mut Terminal, key: PopupKey, lit: int) -> ?int {
+    if let slot = popup_slot(terminal, key) { return some(slot) }
+    if not mut terminal.popups.try_push(Popup(key = key, lit = lit, top = 0, seen = false)) then return none
+    return some(terminal.popups.len() - 1)
+}
+
+fn popup_close(terminal: *mut Terminal, key: PopupKey) {
+    if let slot = popup_slot(terminal, key) {
+        let _ = mut terminal.popups.swap_remove(slot)
+    }
+}
+
+// a popup not drawn this frame is closed
+fn close_unseen(terminal: *mut Terminal) {
+    let mut slot = 0
+    while slot < terminal.popups.len() {
+        if terminal.popups[slot].seen {
+            set terminal.popups[slot].seen = false
+            set slot += 1
+        } else {
+            let _ = mut terminal.popups.swap_remove(slot)
+        }
+    }
+}
+
+// the event held for the popup in slot: the frame's own when it was the top popup at the last show, none for
+// the popups under it. A popup takes every event, so nothing drawn after it acts on one
+fn popup_event(frame: *mut Frame, key: PopupKey) {
+    let mine        = frame.terminal.top_popup == some(key)
+    set frame.event = if mine then frame.held else none
+    if mine {
+        set frame.held = none
+    }
+    set frame.used = false
+}
+
+// what popup returns besides an item picked
+let POP_OPEN   = -1
+let POP_CLOSED = -2
+
+// A one-line field that shows options[*sel] and opens a list to pick another option from.
+// Returns true when *sel changed.
+// Enter, space or down while the field has the focus, or a click on it, opens the list under the field, or above
+// it when the field is near the bottom of the screen.
+// While the list is open, it takes every key: up and down (k, j) move, and enter or a click picks the option.
+// Esc, or a click outside the list, closes it without a pick.
+// The list covers what was drawn before it and stays above what is drawn after it.
+pub fn select(frame: *mut Frame, r: Rect, options: []Str, sel: *mut int) -> bool {
+    let key     = PopupKey(kind = PopupKind.Select, index = frame.ids)
+    let focused = focusable(mut frame, r)
+    let mut terminal = frame.terminal
+    let option_count = len(options)
+    set *sel         = clamp(*sel, 0, max(option_count - 1, 0))
+    if (popup_slot(terminal, key) == none) and (option_count > 0) {
+        if clicked(mut frame, r) or
+            (focused and
+                (pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space) or pressed(mut frame, Key.Down))) {
+            let _ = popup_open(mut terminal, key, *sel)
+        }
+    }
+    let was = *sel
+    let mut w = r.w
+    for option in options { set w = max(w, str_width(option) + 4) }
+    let h     = min(option_count, max(frame.area.h - 2, 1)) + 2
+    let above = ((r.y + 1 + h) > (frame.area.y + frame.area.h)) and ((r.y - h) >= frame.area.y)
+    let y     = if above then r.y - h else r.y + 1
+    let box   = Rect(x = clamp(r.x, 0, max(frame.area.w - w, 0)), y = y, w = w, h = h)
+    // the list's keys before the field is drawn, so the field shows a pick at once
+    let open = {
+        let mut open = popup_slot(terminal, key) != none
+        if open {
+            let picked = popup_input(mut frame, key, box, option_count)
+            if picked != POP_OPEN {
+                popup_close(mut terminal, key)
+                set open = false
+                if picked >= 0 {
+                    set *sel = picked
+                    again(mut frame)
+                }
+            }
+        }
+        open
+    }
+    let style = if focused then frame.theme.selected else frame.theme.field
+    fill(mut frame, r, style)
+    if option_count > 0 {
+        put_in(mut frame, r.x + 1, r.y, options[*sel], style, Rect(x = r.x, y = r.y, w = r.w - 2, h = r.h))
+    }
+    if r.w >= 3 {
+        set_cell_in(mut frame, (r.x + r.w) - 2, r.y, 0x25BE, style, r)
+    }
+    if open {
+        popup_draw(mut frame, key, box, options)
+    }
+    return *sel != was
+}
+
+// A popup menu of items at x, y, shown while *open is true. It is moved as needed to fit on the screen.
+// Returns the index of the item picked, or none while nothing is picked.
+// Like the list of select, it takes every key while it is open, and stays above what is drawn after it:
+// up and down (k, j) move, and enter or a click picks an item, which also sets *open to false.
+// Esc, or a click outside the menu, closes it without a pick.
+pub fn menu(frame: *mut Frame, x: int, y: int, items: []Str, open: *mut bool) -> ?int {
+    let mut terminal = frame.terminal
+    let key = PopupKey(kind = PopupKind.Menu, index = frame.menus)
+    set frame.menus += 1
+    if not *open {
+        popup_close(mut terminal, key)
+        return none
+    }
+    if popup_open(mut terminal, key, 0) == none then return none
+    let mut w = 0
+    for item in items { set w = max(w, str_width(item) + 4) }
+    let h      = min(len(items), max(frame.area.h - 2, 1)) + 2
+    let box = Rect(x = clamp(x, 0, max(frame.area.w - w, 0)), y = clamp(y, 0, max(frame.area.h - h, 0)), w = w, h = h)
+    let picked = popup_input(mut frame, key, box, len(items))
+    if picked == POP_OPEN {
+        popup_draw(mut frame, key, box, items)
+        return none
+    }
+    popup_close(mut terminal, key)
+    set *open = false
+    if picked == POP_CLOSED then return none
+    // the program acts on the pick after drawing this frame: the next one shows it
+    again(mut frame)
+    return some(picked)
+}
+
+// the keys and clicks of the open popup key's list of item_count items in box, from the event held for it, which it
+// takes: an item picked, POP_OPEN, or POP_CLOSED
+fn popup_input(frame: *mut Frame, key: PopupKey, box: Rect, item_count: int) -> int {
+    let mut terminal = frame.terminal
+    let slot  = popup_slot(terminal, key) orelse return POP_CLOSED
+    let inner = inset(box, 1)
+    let shown = max(inner.h, 1)
+    // the frame kept this frame's event from the widgets before; the opening event, if any, is spent
+    popup_event(mut frame, key)
+    let mut popup = terminal.popups[slot]
+    let mut res   = POP_OPEN
+    if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) or pressed(mut frame, Key.Tab, shift = true) {
+        set popup.lit -= 1
+    } else if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) or pressed(mut frame, Key.Tab) {
+        set popup.lit += 1
+    } else if pressed(mut frame, Key.Home) or pressed(mut frame, Key.PageUp) {
+        set popup.lit = 0
+    } else if pressed(mut frame, Key.End) or pressed(mut frame, Key.PageDown) {
+        set popup.lit = item_count - 1
+    } else if pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space) {
+        if item_count > 0 {
+            set res = clamp(popup.lit, 0, item_count - 1)
+        }
+    } else if pressed(mut frame, Key.Esc) {
+        set res = POP_CLOSED
+    } else if let input_event = frame.event {
+        if input_event as Event.Mouse {
+            if let kind = input_event.kind as MouseKind.{
+                Down => {
+                    if contains(inner, input_event.x, input_event.y) {
+                        let item_index = popup.top + (input_event.y - inner.y)
+                        if item_index < item_count {
+                            set res = item_index
+                        }
+                    } else if not contains(box, input_event.x, input_event.y) {
+                        set res = POP_CLOSED
+                    }
+                }
+                WheelUp        => set popup.lit -= 1
+                WheelDown      => set popup.lit += 1
+                Up, Drag, Move => {}
+            }
+        }
+    }
+    // the popup takes every event, so nothing after it acts on one
+    set frame.used = true
+    if res != POP_OPEN then return res
+    set popup.lit = clamp(popup.lit, 0, max(item_count - 1, 0))
+    if popup.lit < popup.top {
+        set popup.top = popup.lit
+    }
+    if popup.lit >= (popup.top + shown) {
+        set popup.top = (popup.lit - shown) + 1
+    }
+    set popup.top             = clamp(popup.top, 0, max(item_count - shown, 0))
+    set terminal.popups[slot] = popup
+    return POP_OPEN
+}
+
+// the open popup key's list in box, kept above what is drawn after it
+fn popup_draw(frame: *mut Frame, key: PopupKey, box: Rect, items: []Str) {
+    let mut terminal = frame.terminal
+    let slot                       = popup_slot(terminal, key) orelse return
+    set terminal.popups[slot].seen = true
+    set frame.top                  = some(key)
+    let popup                      = terminal.popups[slot]
+    let item_count                 = len(items)
+    let inner                      = inset(box, 1)
+    let shown                      = max(inner.h, 1)
+    overlay(mut frame, box, {
+        fill(mut frame, box, frame.theme.surface)
+        block(mut frame, box, border = Border.Rounded)
+        for i in popup.top..min(popup.top + shown, item_count) {
+            let row   = Rect(x = inner.x, y = inner.y + (i - popup.top), w = inner.w, h = 1)
+            let style = if i == popup.lit then frame.theme.selected else frame.theme.text
+            fill(mut frame, row, style)
+            put_in(mut frame, row.x + 1, row.y, items[i], style, row)
+        }
+        if item_count > shown {
+            scrollbar(mut frame, inner, popup.top, item_count, shown)
+        }
+    })
+}
+
+// ---- dialogs ----
+
+// The answer of a dialog: Pending while it is up, Picked with the index of the button picked, or Cancelled
+// after esc.
+pub enum Reply { Pending, Picked: int, Cancelled }
+
+// A box in the middle of the screen, shown while *open is true. It has a title, the spans as its body, and a
+// row of buttons.
+// Like a popup, it takes every key and click until it closes, and stays above what is drawn after it.
+// - left, right, h, l, tab and shift+tab move the lit button. focus is the button that is lit at the start.
+// - enter or space picks the lit button, and a click on a button picks that button.
+// - esc cancels.
+// The result is Pending while the dialog is up. When a button is picked or esc is pressed, the result is
+// Picked or Cancelled once, and *open becomes false. The program acts on that answer after drawing the frame,
+// and the next frame, which comes at once, shows the effect.
+// width is the width in cells the body would like, with 0 meaning 50. The dialog can be narrower on a small
+// screen. style is the style of the box's border and title, and active is the style of the lit button: by default
+// the theme's border, and its selected style in bold.
+pub fn Reply.dialog(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    title:     Str,
+    body:      []Span,
+    buttons:   []Str,
+    open:      *mut bool,
+    focus:  int    = 0,
+    width:  int    = 0,
+    style:  ?Style = none,
+    active: ?Style = none,
+) -> Reply {
+    let active = active orelse frame.theme.selected.bold()
+    let style  = style  orelse frame.theme.border
+    let mut terminal = frame.terminal
+    let key = PopupKey(kind = PopupKind.Dialog, index = frame.dialogs)
+    set frame.dialogs += 1
+    if not *open {
+        popup_close(mut terminal, key)
+        return Reply.Pending
+    }
+    let slot         = popup_open(mut terminal, key, focus) orelse return Reply.Pending
+    let button_count = len(buttons)
+    let row          = {
+        let mut row = 0
+        for button_label in buttons { set row += str_width(button_label) + 2 }
+        row + (2 * max(button_count - 1, 0))
+    }
+    let room    = max(frame.area.w - 6, 4)
+    let inner_w = min(
+        max(
+            max(min(spans_width(mut allocator, body), min(if width > 0 then width else 50, room)), row),
+            str_width(title) + 2,
+        ),
+        room,
+    )
+    let body_h    = spans_height(mut allocator, body, inner_w)
+    let box       = place(frame.area, inner_w + 4, min(body_h + 5, frame.area.h))
+    let inner     = Rect(x = box.x + 2, y = box.y + 2, w = max(box.w - 4, 0), h = max(box.h - 5, 0))
+    let buttons_y = (box.y + box.h) - 2
+    let buttons_x = inner.x + max((inner.w - row) / 2, 0)
+    // where each button goes
+    let spots = {
+        let mut spots = Array[Rect].with_cap(mut allocator, button_count)
+        let mut x     = buttons_x
+        for button_label in buttons {
+            mut spots.push(mut allocator, Rect(x = x, y = buttons_y, w = str_width(button_label) + 2, h = 1))
+            set x += str_width(button_label) + 4
+        }
+        spots
+    }
+    // the event held for the dialog, which takes it whole
+    popup_event(mut frame, key)
+    let mut lit = terminal.popups[slot].lit
+    let answer = {
+        let mut reply = Reply.Pending
+        let mut done  = false
+        if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+            set lit = max(lit - 1, 0)
+        } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+            set lit = min(lit + 1, max(button_count - 1, 0))
+        } else if pressed(mut frame, Key.Tab, shift = true) {
+            set lit = ((lit + button_count) - 1) % max(button_count, 1)
+        } else if pressed(mut frame, Key.Tab) {
+            set lit = (lit + 1) % max(button_count, 1)
+        } else if pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space) {
+            if button_count > 0 {
+                set reply = Reply.Picked(clamp(lit, 0, button_count - 1))
+                set done  = true
+            }
+        } else if pressed(mut frame, Key.Esc) {
+            set reply = Reply.Cancelled
+            set done  = true
+        } else if let input_event = frame.event {
+            if input_event as Event.Mouse {
+                if (input_event.kind == MouseKind.Down) and (input_event.button == 0) {
+                    for i, spot in spots {
+                        if contains(spot, input_event.x, input_event.y) {
+                            set reply = Reply.Picked(i)
+                            set done  = true
+                        }
+                    }
+                }
+            }
+        }
+        struct(reply = reply, done = done)
+    }
+    // it takes every event, so nothing after it acts on one
+    set frame.used = true
+    if answer.done {
+        popup_close(mut terminal, key)
+        set *open = false
+        again(mut frame)
+        return answer.reply
+    }
+    let highlighted                = clamp(lit, 0, max(button_count - 1, 0))
+    set terminal.popups[slot].lit  = highlighted
+    set terminal.popups[slot].seen = true
+    set frame.top                  = some(key)
+    overlay(mut frame, box, {
+        fill(mut frame, box, frame.theme.surface)
+        block(mut frame, box, title = title, style = style, border = Border.Rounded)
+        spans(mut frame, mut allocator, Rect(x = inner.x, y = inner.y, w = inner.w, h = body_h), body)
+        for i, button_label in buttons {
+            let look = if i == highlighted then active else frame.theme.text
+            fill(mut frame, spots[i], look)
+            put_in(mut frame, spots[i].x + 1, buttons_y, button_label, look, spots[i])
+        }
+    })
+    return Reply.Pending
+}
+
+// A dialog whose body is plain text. Everything else is as Reply.dialog.
+pub fn Reply.dialog_text(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    title:     Str,
+    body:      Str,
+    buttons:   []Str,
+    open:      *mut bool,
+    focus:  int    = 0,
+    width:  int    = 0,
+    style:  ?Style = none,
+    active: ?Style = none,
+) -> Reply {
+    return Reply.dialog(
+        mut frame,
+        mut allocator,
+        title,
+        [span(body)],
+        buttons,
+        mut open,
+        focus  = focus,
+        width  = width,
+        style  = style,
+        active = active,
+    )
+}
+
+// A yes or no question, shown as a dialog with the buttons Yes and No while *open is true.
+// Returns some(true) for Yes, some(false) for No or esc, and none while the dialog is up.
+// With yes = false, No is the lit button at the start. Everything else is as Reply.dialog.
+pub fn confirm(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    title:     Str,
+    question:  Str,
+    open:      *mut bool,
+    yes:    bool   = true,
+    width:  int    = 0,
+    style:  ?Style = none,
+    active: ?Style = none,
+) -> ?bool {
+    let r = Reply.dialog_text(
+        mut frame,
+        mut allocator,
+        title,
+        question,
+        ["Yes", "No"],
+        mut open,
+        focus  = if yes then 0 else 1,
+        width  = width,
+        style  = style,
+        active = active,
+    )
+    if r as Reply.Picked { return some(r.value == 0) }
+    if r as Reply.Cancelled { return some(false) }
+    return none
+}

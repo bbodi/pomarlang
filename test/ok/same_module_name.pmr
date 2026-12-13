@@ -1,0 +1,12 @@
+// Two modules whose paths end in the same name, std/path and lib/same/path, both with a join and a static.
+import "std/path"
+import "lib/same/path" as mine
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // to_slash: std's join prints the same on Windows
+    let joined = path::to_slash(&mut memory, path::join(&mut memory, "a", "b"))
+    println(joined, " ", mine::join(&mut memory, "a", "b"), " ", mine::MARK)
+}

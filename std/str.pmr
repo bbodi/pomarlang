@@ -1,0 +1,735 @@
+// Str, the read-only text type, and everything a program does with text.
+// This module is part of the prelude, so it is in every program with no import and Str is visible in every module.
+// The compiler treats this declaration as the one Str type (a pointer and a length, both private to the compiler),
+// so literals, printing and the functions below all work on it. The #builtin functions are supplied by the compiler
+// and the rest is ordinary code over them.
+// Call a function as s.f(...) or f(s, ...). If your module has its own f, write str::f(s, ...).
+//
+// A Str is UTF-8, so you cannot index or iterate it as characters. s.as_bytes() gives the bytes as a Slice[u8]
+// that shares them, and s.chars() walks the code points. The constructors below do not check that the bytes are
+// valid UTF-8 yet.
+// Byte searches and ASCII transforms keep every other byte unchanged. std/utf8 decodes characters, and std/unicode
+// has case and character classes beyond ASCII.
+// A result that is a part of the input is a slice sharing the input's bytes, so it allocates nothing. A result that
+// is new text, or an Array of slices, is allocated in the allocator you pass. Each doc says which.
+//
+//     for b in s.as_bytes() { }      s.as_bytes()[i]      clone(mut allocator, s.as_bytes())   // an Array[u8] of its own
+//     for codepoint in s.chars() { }        for offset, codepoint in s.chars_indexed() { }        // offset: the byte offset
+//     s.trim()  s.index_of(sub)  s.starts_with(p)  s.split(",", { part => ... })  s.contains(sub)  s.parse_int()  s.to_upper_ascii(mut allocator)
+
+import "std/iterator"
+import "std/utf8"
+
+// Read-only UTF-8 text: a pointer and a length over bytes that the Str does not own.
+pub #builtin struct Str
+
+// A Str over the length bytes at pointer. Call it as #unsafe Str.from_ptr(pointer, length).
+// Nothing is copied or checked, so pointer must stay valid for as long as the Str is used.
+pub #unsafe #builtin fn Str.from_ptr(pointer: *u8, length: int) -> Str
+
+// The address of the first byte of text.
+pub #builtin fn ptr(text: Str) -> *u8
+
+// Gives the bytes of text back to allocator. text must have been allocated by it, for example by fmt or clone.
+pub fn free(text: Str, allocator: *mut mem::Allocator, loc: SourceCodeLocation = #caller_location) {
+    mem::free_bytes(mut allocator, mut #cast(*mut u8, text.ptr()), loc = loc)
+}
+
+// The number of bytes.
+pub #builtin fn len(text: Str) -> int
+
+// Whether text has no bytes.
+pub fn is_empty(text: Str) -> bool { return text.len() == 0 }
+
+// A Str over all of b, sharing its bytes. b can be an Array[u8], or a slice of bytes such as buf.slice(0, n) of a [N]u8.
+// cost: O(1), no allocation
+pub fn Str.from_bytes(b: Slice[u8]) -> Str {
+    return #unsafe Str.from_ptr(array::ptr(b), array::len(b))
+}
+
+// The bytes at pointer up to the first nul byte, sharing them. It reads at most maxlen bytes.
+// A pointer of none (C's NULL) gives "". Call it as #unsafe Str.from_cstr(pointer, maxlen): it is unsafe
+// because it trusts that maxlen bytes at pointer can be read.
+// cost: O(n), no allocation
+pub #unsafe fn Str.from_cstr(pointer: ?*u8, maxlen: int) -> Str {
+    let start = pointer orelse return ""
+    let mut length = 0
+    while length < maxlen {
+        if *(#unsafe mem::at(start, length)) == 0 then break
+        set length += 1
+    }
+    return #unsafe Str.from_ptr(start, length)
+}
+
+// text's bytes followed by a 0, for a C function that wants a NUL-terminated string: pass it .ptr().
+// cost: one Array of text.len() + 1 bytes in allocator
+pub fn to_cstr(text: Str, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut bytes = Array[u8].with_cap(mut allocator, text.len() + 1)
+    mut bytes.extend(mut allocator, text.as_bytes())
+    mut bytes.push(mut allocator, 0)
+    return bytes
+}
+
+// The bytes of text from index from up to, but not including, end, sharing text's bytes.
+// panics: from > end, or from or end is outside 0..len
+// cost: O(1), no allocation
+pub #builtin fn slice(text: Str, from: int, end: int) -> Str
+
+// Whether a and b hold the same bytes.
+// cost: O(n)
+pub #builtin fn equal(a: Str, b: Str) -> bool
+
+// What a == b and a != b call when both sides are a Str (or a String, which passes as a Str). It does the same as equal.
+pub #impl(op::eq) fn equals(a: Str, b: Str) -> bool { return a == b }
+
+// The bytes of text as a read-only Slice[u8] with the same pointer and length, so nothing is copied.
+// A String works too. For an Array[u8] of its own, in an allocator, use clone(text.as_bytes()).
+// cost: O(1), no allocation
+pub #builtin fn as_bytes(text: Str) -> Slice[u8]
+
+// The byte at index, the same as text.as_bytes()[index]. A Str is UTF-8, so a byte is not always a character.
+// panics: index out of range
+// cost: O(1)
+pub fn byte_at(text: Str, index: int) -> u8 { return text.as_bytes()[index] }
+
+// Calls body with each code point of text, in order. A bad byte is passed as U+FFFD.
+// Used as `for codepoint in text.chars() { }`.
+pub fn chars(text: Str, body: #block(point: u32)) {
+    for _, point in text.chars_indexed() { body(point) }
+}
+
+// Calls body with each code point of text and the byte offset where it starts, in order.
+// Used as `for offset, codepoint in text.chars_indexed() { }`.
+pub fn chars_indexed(text: Str, body: #block(offset: int, codepoint: u32)) {
+    let b      = text.as_bytes()
+    let length = b.len()
+    let mut cursor = 0
+    while cursor < length {
+        let byte = b[cursor]
+        if byte < 0x80 {
+            body(cursor, u32(byte))
+            set cursor += 1
+        } else {
+            let decoded = utf8::decode(text, cursor)
+            body(cursor, decoded.code_point)
+            set cursor += decoded.size
+        }
+    }
+}
+
+// ---- text ----
+
+// The two sides of a separator, before and after it. Both are slices of the input.
+pub struct Cut { pub before: Str, pub after: Str }
+
+// ---- bytes ----
+
+// Whether byte is ASCII whitespace: a space, tab, newline, carriage return, vertical tab or form feed.
+pub fn is_space(byte: u8) -> bool {
+    return (byte == c' ') or ((byte >= c'\t') and (byte <= c'\r'))
+}
+
+// Whether byte is an ASCII digit, 0 to 9.
+pub fn is_digit(byte: u8) -> bool { return (byte >= c'0') and (byte <= c'9') }
+
+// Whether byte is an ASCII upper case letter, A to Z.
+pub fn is_upper(byte: u8) -> bool { return (byte >= c'A') and (byte <= c'Z') }
+
+// Whether byte is an ASCII lower case letter, a to z.
+pub fn is_lower(byte: u8) -> bool { return (byte >= c'a') and (byte <= c'z') }
+
+// Whether byte is an ASCII letter.
+pub fn is_alpha(byte: u8) -> bool { return is_upper(byte) or is_lower(byte) }
+
+// Whether byte is an ASCII letter or digit.
+pub fn is_alnum(byte: u8) -> bool { return is_alpha(byte) or is_digit(byte) }
+
+fn lower_byte(byte: u8) -> u8 {
+    if is_upper(byte) then return byte + 32
+    return byte
+}
+
+fn upper_byte(byte: u8) -> u8 {
+    if is_lower(byte) then return byte - 32
+    return byte
+}
+
+// ---- searching ----
+
+// Whether text begins with prefix.
+// cost: O(len of prefix)
+pub #builtin fn starts_with(text: Str, prefix: Str) -> bool
+
+// Whether text ends with suffix.
+// cost: O(len of suffix)
+pub #builtin fn ends_with(text: Str, suffix: Str) -> bool
+
+// The index of the first occurrence of needle in text, or none when there is none.
+// cost: O(n * m)
+pub #builtin fn index_of(text: Str, needle: Str) -> ?int
+
+// Whether text contains sub. The empty sub is in every text.
+// cost: O(n * m), no allocation
+pub fn contains(text: Str, sub: Str) -> bool {
+    return text.index_of(sub) != none
+}
+
+// Whether text contains the byte b.
+// cost: O(n), no allocation
+pub fn contains_byte(text: Str, b: u8) -> bool {
+    for byte in text.as_bytes() { if byte == b then return true }
+    return false
+}
+
+// The index of the first byte b in text, or none when there is none.
+// cost: O(n), no allocation
+pub fn index_of_byte(text: Str, b: u8) -> ?int {
+    for i in 0..text.len() { if text.as_bytes()[i] == b then return some(i) }
+    return none
+}
+
+// The index of the last occurrence of sub in text, or none when there is none.
+// The empty sub is found at len(text).
+// cost: O(n * m), no allocation
+pub fn last_index_of(text: Str, sub: Str) -> ?int {
+    let length     = text.len()
+    let sub_length = sub.len()
+    if sub_length > length then return none
+    let mut cursor = length - sub_length
+    loop {
+        if text.slice(cursor, cursor + sub_length) == sub then return some(cursor)
+        if cursor == 0 then break
+        set cursor -= 1
+    }
+    return none
+}
+
+// The same as index_of_byte: the index of the first byte b in text, or none.
+pub fn find_byte(text: Str, b: u8) -> ?int { return text.index_of_byte(b) }
+
+// The same as last_index_of: the index of the last occurrence of sub in text, or none.
+pub fn find_last(text: Str, sub: Str) -> ?int { return text.last_index_of(sub) }
+
+// The index of the first occurrence of sub in s at or after from; none when there is none.
+fn find_from(text: Str, sub: Str, from: int) -> ?int {
+    let offset = text.slice(from, text.len()).index_of(sub) orelse return
+    return some(from + offset)
+}
+
+// How many times sub occurs in text, counting occurrences that do not overlap.
+// The empty sub counts len(text) + 1: one for each gap between bytes and one at each end.
+// cost: O(n * m), no allocation
+pub fn count_matches(text: Str, sub: Str) -> int {
+    let sub_length = sub.len()
+    if sub_length == 0 then return text.len() + 1
+    let mut matches = 0
+    let mut from    = 0
+    loop {
+        let found = find_from(text, sub, from) orelse break
+        set matches += 1
+        set from = found + sub_length
+    }
+    return matches
+}
+
+// text cut at the first sep, as the part before it and the part after it, both slices of text.
+// The result is none when sep is not in text. The empty sep cuts at the start, so before is "" and after is text.
+// cost: no allocation
+pub fn split_once(text: Str, sep: Str) -> ?Cut {
+    let found = text.index_of(sep) orelse return
+    return some(Cut(before = text.slice(0, found), after = text.slice(found + sep.len(), text.len())))
+}
+
+// ---- trimming (all slices of s, no allocation) ----
+
+// text without the leading prefix, or text itself when it does not start with prefix.
+pub fn trim_prefix(text: Str, prefix: Str) -> Str {
+    if text.starts_with(prefix) then return text.slice(prefix.len(), text.len())
+    return text
+}
+
+// text without the trailing suffix, or text itself when it does not end with suffix.
+pub fn trim_suffix(text: Str, suffix: Str) -> Str {
+    if text.ends_with(suffix) then return text.slice(0, text.len() - suffix.len())
+    return text
+}
+
+// text without its leading bytes that are in cutset. cutset is a set of bytes, not a prefix.
+pub fn trim_chars_left(text: Str, cutset: Str) -> Str {
+    let mut start = 0
+    while (start < text.len()) and contains_byte(cutset, text.as_bytes()[start]) { set start += 1 }
+    return text.slice(start, text.len())
+}
+
+// text without its trailing bytes that are in cutset.
+pub fn trim_chars_right(text: Str, cutset: Str) -> Str {
+    let mut end = text.len()
+    while (end > 0) and contains_byte(cutset, text.as_bytes()[end - 1]) { set end -= 1 }
+    return text.slice(0, end)
+}
+
+// The same as trim_chars_left: text without its leading bytes that are in cutset.
+pub fn trim_left(text: Str, cutset: Str) -> Str { return text.trim_chars_left(cutset) }
+
+// The same as trim_chars_right: text without its trailing bytes that are in cutset.
+pub fn trim_right(text: Str, cutset: Str) -> Str { return text.trim_chars_right(cutset) }
+
+// text without its leading and trailing bytes that are in cutset.
+pub fn trim_chars(text: Str, cutset: Str) -> Str {
+    return trim_chars_right(trim_chars_left(text, cutset), cutset)
+}
+
+// text without leading and trailing ASCII whitespace (space, \t \n \v \f \r), as a slice sharing text's bytes.
+// cost: O(n), no allocation
+pub #builtin fn trim(text: Str) -> Str
+
+// text without leading ASCII whitespace (see is_space). It is the left half of trim.
+pub fn trim_space_left(text: Str) -> Str {
+    let mut start = 0
+    while (start < text.len()) and is_space(text.as_bytes()[start]) { set start += 1 }
+    return text.slice(start, text.len())
+}
+
+// text without trailing ASCII whitespace (see is_space). It is the right half of trim.
+pub fn trim_space_right(text: Str) -> Str {
+    let mut end = text.len()
+    while (end > 0) and is_space(text.as_bytes()[end - 1]) { set end -= 1 }
+    return text.slice(0, end)
+}
+
+// ---- splitting ----
+
+// The runs of non-whitespace in text, as slices of text.
+// An empty text, or one of only whitespace, gives an empty Array.
+// cost: one Array in allocator; the pieces share text's bytes
+pub fn split_whitespace_collect(text: Str, allocator: *mut mem::Allocator) -> Array[Str] {
+    let length = text.len()
+    let mut words  = 0
+    let mut inside = false
+    for byte in text.as_bytes() {
+        if is_space(byte) {
+            set inside = false
+        } else if not inside {
+            set inside = true
+            set words += 1
+        }
+    }
+    let mut out   = Array[Str].with_cap(mut allocator, words)
+    let mut start = 0
+    set inside = false
+    for i in 0..length {
+        if is_space(text.as_bytes()[i]) {
+            if inside {
+                mut out.push(mut allocator, text.slice(start, i))
+            }
+            set inside = false
+        } else if not inside {
+            set inside = true
+            set start  = i
+        }
+    }
+    if inside {
+        mut out.push(mut allocator, text.slice(start, length))
+    }
+    return out
+}
+
+// Calls body with each piece of text between the non-overlapping occurrences of sep, in order, as slices of text.
+// The pieces at both ends are included, so split_each("a,", ",") gives "a" and "".
+// Used as `for part in split_each(text, ",") { }`.
+// panics: sep is empty
+// cost: no allocation
+pub fn split_each(text: Str, sep: Str, body: #block(part: Str)) {
+    let sep_length = sep.len()
+    if sep_length == 0 then panic("split_each: empty separator")
+    let mut from = 0
+    loop {
+        let found = find_from(text, sep, from) orelse break
+        body(text.slice(from, found))
+        set from = found + sep_length
+    }
+    body(text.slice(from, text.len()))
+}
+
+// The pieces of text between the separator byte sep, as Strs sharing text, including the pieces at both ends.
+// Only a for loop can call it: `for part in split_byte(text, c',') { }`.
+// For an Array of the same pieces use `text.split_collect(mut allocator, ",")`, and for an iterator chain use
+// `text.split_iter(",")`. split_each does the same with a Str as the separator.
+pub #builtin fn split_byte(text: Str, sep: u8, body: #block(part: Str))
+
+// The pieces of text between the non-overlapping occurrences of sep, as slices of text.
+// A sep that is not in text gives one piece, text; the empty text gives one empty piece.
+// panics: sep is empty
+// cost: one Array in allocator; the pieces share text's bytes
+pub fn split_collect(text: Str, allocator: *mut mem::Allocator, sep: Str) -> Array[Str] {
+    if sep.len() == 0 then panic("split: empty separator")
+    let mut out = Array[Str].with_cap(mut allocator, count_matches(text, sep) + 1)
+    for part in split_each(text, sep) { mut out.push(mut allocator, part) }
+    return out
+}
+
+// The lines of text, as slices of text.
+// A line ends at \n, and a \r just before the \n is dropped. A final line with no \n still counts, but a trailing
+// \n adds no empty line, so "" has no lines and "a\n" has one.
+// cost: one Array in allocator; the lines share text's bytes
+pub fn lines_collect(text: Str, allocator: *mut mem::Allocator) -> Array[Str] {
+    let length = text.len()
+    let mut line_count = count_matches(text, "\n")
+    if (length > 0) and (text.as_bytes()[length - 1] != c'\n') {
+        set line_count += 1
+    }
+    let mut out  = Array[Str].with_cap(mut allocator, line_count)
+    let mut from = 0
+    while from < length {
+        let newline  = find_from(text, "\n", from)
+        let next     = if let found = newline then found + 1 else length
+        let line_end = {
+            let end = newline orelse length
+            if (end > from) and (text.as_bytes()[end - 1] == c'\r') then end - 1 else end
+        }
+        mut out.push(mut allocator, text.slice(from, line_end))
+        set from = next
+    }
+    return out
+}
+
+// ---- building (new text, allocated in allocator) ----
+
+// The parts joined into one new Str, with sep between each two of them.
+// No parts give "".
+// cost: one Str in allocator
+pub fn join(parts: []Str, allocator: *mut mem::Allocator, sep: Str) -> Str {
+    let count = parts.len()
+    if count == 0 then return ""
+    let mut total = sep.len() * (count - 1)
+    for part in parts { set total += part.len() }
+    let mut out = String.with_cap(mut allocator, total)
+    for i in 0..count {
+        if i > 0 {
+            mut out.push_str(mut allocator, sep)
+        }
+        mut out.push_str(mut allocator, parts[i])
+    }
+    return out.as_str()
+}
+
+// text with fill bytes added before it until it is width code points wide, for right-aligned columns.
+// pad_left("7", 3, fill = c'0') is "007". If text is already that wide, the result is text itself.
+// cost: one Str in allocator; no allocation when text is returned
+pub fn pad_left(text: Str, allocator: *mut mem::Allocator, width: int, fill: u8 = c' ') -> Str {
+    let missing = width - text.chars_count()
+    if missing <= 0 then return text
+    let mut out = String.with_cap(mut allocator, text.len() + missing)
+    for _ in 0..missing { mut out.push(mut allocator, fill) }
+    mut out.push_str(mut allocator, text)
+    return out.as_str()
+}
+
+// text with fill bytes added after it until it is width code points wide, for left-aligned columns.
+// If text is already that wide, the result is text itself.
+// cost: one Str in allocator; no allocation when text is returned
+pub fn pad_right(text: Str, allocator: *mut mem::Allocator, width: int, fill: u8 = c' ') -> Str {
+    let missing = width - text.chars_count()
+    if missing <= 0 then return text
+    let mut out = String.with_cap(mut allocator, text.len() + missing)
+    mut out.push_str(mut allocator, text)
+    for _ in 0..missing { mut out.push(mut allocator, fill) }
+    return out.as_str()
+}
+
+// The number of code points in text. Each bad byte counts as one replacement character.
+// cost: O(n), no allocation
+pub fn chars_count(text: Str) -> int {
+    let mut count = 0
+    for _ in text.chars() { set count += 1 }
+    return count
+}
+
+// text repeated count times, as a new Str.
+// The result is "" when count is 0 or text is empty.
+// panics: count is negative; len(text) * count overflows
+// cost: one Str in allocator
+pub fn repeat(text: Str, allocator: *mut mem::Allocator, count: int) -> Str {
+    if count < 0 then panic("repeat: negative count ", count)
+    if (count == 0) or (text.len() == 0) then return ""
+    let mut out = String.with_cap(mut allocator, text.len() * count)
+    for _ in 0..count { mut out.push_str(mut allocator, text) }
+    return out.as_str()
+}
+
+// text with the first limit occurrences of old replaced by new, as a new Str. A negative limit replaces all of them.
+// If nothing is replaced, the result is text itself.
+// panics: old is empty
+// cost: one Str in allocator; no allocation when nothing is replaced
+pub fn replace_n(text: Str, allocator: *mut mem::Allocator, old: Str, new: Str, limit: int) -> Str {
+    let old_length = old.len()
+    if old_length == 0 then panic("replace: empty old")
+    let mut hits = count_matches(text, old)
+    if (limit >= 0) and (limit < hits) {
+        set hits = limit
+    }
+    if hits == 0 then return text
+    let mut out  = String.with_cap(mut allocator, (text.len() - (hits * old_length)) + (hits * new.len()))
+    let mut from = 0
+    for _ in 0..hits {
+        let found = find_from(text, old, from) orelse break
+        mut out.push_str(mut allocator, text.slice(from, found))
+        mut out.push_str(mut allocator, new)
+        set from = found + old_length
+    }
+    mut out.push_str(mut allocator, text.slice(from, text.len()))
+    return out.as_str()
+}
+
+// text with every occurrence of old replaced by new, as a new Str.
+// If old does not occur, the result is text itself.
+// panics: old is empty
+// cost: one Str in allocator; no allocation when nothing is replaced
+pub fn replace(text: Str, allocator: *mut mem::Allocator, old: Str, new: Str) -> Str {
+    return replace_n(text, mut allocator, old, new, -1)
+}
+
+// text with its ASCII letters made upper case, as a new Str. Every other byte, UTF-8 included, is kept.
+// If text has no lower case letter, the result is text itself.
+// cost: one Str in allocator; no allocation when text is returned
+pub fn to_upper_ascii(text: Str, allocator: *mut mem::Allocator) -> Str {
+    let mut any = false
+    for byte in text.as_bytes() {
+        if is_lower(byte) {
+            set any = true
+        }
+    }
+    if not any then return text
+    let mut out = String.with_cap(mut allocator, text.len())
+    for byte in text.as_bytes() { mut out.push(mut allocator, upper_byte(byte)) }
+    return out.as_str()
+}
+
+// text with its ASCII letters made lower case, as a new Str. Every other byte, UTF-8 included, is kept.
+// If text has no upper case letter, the result is text itself.
+// cost: one Str in allocator; no allocation when text is returned
+pub fn to_lower_ascii(text: Str, allocator: *mut mem::Allocator) -> Str {
+    let mut any = false
+    for byte in text.as_bytes() {
+        if is_upper(byte) {
+            set any = true
+        }
+    }
+    if not any then return text
+    let mut out = String.with_cap(mut allocator, text.len())
+    for byte in text.as_bytes() { mut out.push(mut allocator, lower_byte(byte)) }
+    return out.as_str()
+}
+
+// Whether a and b are equal when the case of ASCII letters is ignored.
+// cost: O(n), no allocation
+pub fn equal_fold_ascii(a: Str, b: Str) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() {
+        if lower_byte(a.as_bytes()[i]) != lower_byte(b.as_bytes()[i]) then return false
+    }
+    return true
+}
+
+// The index of the first occurrence of sub in text when the case of ASCII letters is ignored, or none.
+// The empty sub is found at 0.
+// cost: O(n * m), no allocation
+pub fn index_of_fold_ascii(text: Str, sub: Str) -> ?int {
+    if sub.len() > text.len() then return none
+    for start in 0..=(text.len() - sub.len()) {
+        if text.slice(start, start + sub.len()).equal_fold_ascii(sub) then return start
+    }
+    return none
+}
+
+// Whether text contains sub when the case of ASCII letters is ignored. The empty sub is in every text.
+// cost: O(n * m), no allocation
+pub fn contains_fold_ascii(text: Str, sub: Str) -> bool { return text.index_of_fold_ascii(sub) != none }
+
+// ---- numbers ----
+
+let ZERO: u64 = 0
+
+// The value of the digit byte in bases up to 36 (0-9, a-z, A-Z), or 99 when byte is no digit.
+fn digit_value(byte: u8) -> u64 {
+    if is_digit(byte) then return u64(byte - c'0')
+    if is_lower(byte) then return u64((byte - c'a') + 10)
+    if is_upper(byte) then return u64((byte - c'A') + 10)
+    return 99
+}
+
+// The digits of text in base, no sign, no prefix. none for no digits, a bad digit or a value past max.
+fn parse_digits(text: Str, base: u64, max: u64) -> ?u64 {
+    if text.len() == 0 then return none
+    let mut acc: u64 = 0
+    for byte in text.as_bytes() {
+        let digit = digit_value(byte)
+        if digit >= base then return none
+        // acc * base + d <= max, without overflowing
+        if acc > ((max - digit) / base) then return none
+        set acc = (acc * base) + digit
+    }
+    return some(acc)
+}
+
+// With base 0, as Go: 0x, 0b, 0o or a bare leading 0 (octal) pick the base and are cut off, else 10.
+// Otherwise text and base unchanged.
+fn base_prefix(text: Str, base: int) -> Cut2 {
+    if base != 0 then return Cut2(rest = text, base = base)
+    if (text.len() > 2) and (text.as_bytes()[0] == c'0') {
+        let marker = lower_byte(text.as_bytes()[1])
+        if marker == {
+            c'x' => return Cut2(rest = text.slice(2, text.len()), base = 16)
+            c'b' => return Cut2(rest = text.slice(2, text.len()), base = 2)
+            c'o' => return Cut2(rest = text.slice(2, text.len()), base = 8)
+            else => {}
+        }
+    }
+    if (text.len() > 1) and (text.as_bytes()[0] == c'0') then return Cut2(rest = text.slice(1, text.len()), base = 8)
+    return Cut2(rest = text, base = 10)
+}
+
+struct Cut2 { rest: Str, base: int }
+
+// The integer that text spells (an optional + or -, then digits), or none when text spells anything else or overflows int.
+// cost: O(n)
+pub #builtin fn parse_int(text: Str) -> ?int
+
+// The f64 that text spells, or none when text does not spell a number.
+// cost: O(n)
+pub #builtin fn parse_float(text: Str) -> ?f64
+
+// The unsigned integer that text spells in base 2..36 (digits 0-9, a-z, A-Z), or none.
+// The result is none for an empty text, a bad digit, a sign, or a value past u64.
+// Base 0 picks the base from a prefix: 0x is 16, 0b is 2, and 0o or a bare leading 0 is 8. With no prefix it means 10.
+// With any other base, text is read as plain digits with no prefix.
+// panics: base is not 0 or 2..36
+pub fn parse_uint_base(text: Str, base: int) -> ?u64 {
+    if (base < 0) or (base == 1) or (base > 36) then panic("parse_uint_base: bad base ", base)
+    let prefix = base_prefix(text, base)
+    return parse_digits(prefix.rest, #cast(u64, prefix.base), 18446744073709551615)
+}
+
+// The integer that text spells in base 2..36, with an optional leading - or +, or none.
+// The result is none for no digits, a bad digit, or a value outside int.
+// Base 0 picks the base from a prefix after the sign: 0x is 16, 0b is 2, and 0o or a bare leading 0 is 8.
+// With no prefix it means 10.
+// panics: base is not 0 or 2..36
+pub fn parse_int_base(text: Str, base: int) -> ?int {
+    if (base < 0) or (base == 1) or (base > 36) then panic("parse_int_base: bad base ", base)
+    let neg = (text.len() > 0) and (text.as_bytes()[0] == c'-')
+    let mut body = text
+    if (text.len() > 0) and ((text.as_bytes()[0] == c'-') or (text.as_bytes()[0] == c'+')) {
+        set body = text.slice(1, text.len())
+    }
+    let prefix = base_prefix(body, base)
+    // the magnitude of the smallest int is one more than the largest int
+    let limit: u64 = if neg then 9223372036854775808 else 9223372036854775807
+    let mag        = parse_digits(prefix.rest, #cast(u64, prefix.base), limit) orelse return
+    if neg then return some(#cast(int, wrapping_sub(ZERO, mag)))
+    return some(#cast(int, mag))
+}
+
+// value written in base 2..36 as a new Str, with lower case letters and a leading - when negative.
+// panics: base is not 2..36
+// cost: one Str in allocator
+pub fn format_int(value: int, allocator: *mut mem::Allocator, base: int) -> Str {
+    if value < 0 {
+        return format_digits(wrapping_sub(ZERO, #cast(u64, value)), mut allocator, base, neg = true)
+    }
+    return format_digits(#cast(u64, value), mut allocator, base, neg = false)
+}
+
+// value written in base 2..36 as a new Str, with lower case letters.
+// panics: base is not 2..36
+// cost: one Str in allocator
+pub fn format_uint(value: u64, allocator: *mut mem::Allocator, base: int) -> Str {
+    return format_digits(value, mut allocator, base, neg = false)
+}
+
+fn format_digits(magnitude: u64, allocator: *mut mem::Allocator, base: int, neg: bool) -> Str {
+    if (base < 2) or (base > 36) then panic("format: bad base ", base)
+    let b = #cast(u64, base)
+    let mut buf      = [64]u8(fill = 0)
+    let mut position = 64
+    let mut rest     = magnitude
+    loop {
+        set position -= 1
+        let digit         = #cast(u8, rest % b)
+        set buf[position] = if digit < 10 then digit + c'0' else (digit - 10) + c'a'
+        set rest          = rest / b
+        if rest == 0 then break
+    }
+    let digits = buf.slice(position, 64)
+    let mut out = String.with_cap(mut allocator, len(digits) + 1)
+    if neg {
+        mut out.push(mut allocator, c'-')
+    }
+    for digit in digits { mut out.push(mut allocator, digit) }
+    return out.as_str()
+}
+
+// The bool that text spells: true for 1, t, T, true, TRUE and True; false for 0, f, F, false, FALSE and False.
+// Any other text gives none.
+pub fn parse_bool(text: Str) -> ?bool {
+    return if text == {
+        "1", "t", "T", "true", "TRUE", "True"    => some(true)
+        "0", "f", "F", "false", "FALSE", "False" => some(false)
+        else                                     => none
+    }
+}
+
+// Calls body with each piece of text between the occurrences of sep, as split_each does, with no result Array.
+// panics: sep is empty
+// cost: no allocation
+pub fn split(text: Str, sep: Str, body: #block(part: Str)) {
+    for part in split_each(text, sep) { body(part) }
+}
+// Calls body with each run of non-whitespace in text, in order, as slices of text, with no result Array.
+// cost: no allocation
+pub fn split_whitespace(text: Str, body: #block(part: Str)) {
+    let mut cursor = 0
+    while cursor < text.len() {
+        while (cursor < text.len()) and is_space(text.as_bytes()[cursor]) { set cursor += 1 }
+        let start = cursor
+        while (cursor < text.len()) and (not is_space(text.as_bytes()[cursor])) { set cursor += 1 }
+        if cursor > start {
+            body(text.slice(start, cursor))
+        }
+    }
+}
+// Calls body with each line of text, without its \n or \r\n, as lines_collect splits them, with no result Array.
+// cost: no allocation
+pub fn lines(text: Str, body: #block(line: Str)) {
+    let mut from = 0
+    while from < text.len() {
+        let newline = find_from(text, "\n", from) orelse text.len()
+        let end     = if (newline > from) and (text.as_bytes()[newline - 1] == c'\r') then newline - 1 else newline
+        body(text.slice(from, end))
+        set from = newline + 1
+    }
+}
+
+// A view of the pieces of text between occurrences of sep, empty pieces included.
+pub struct Pieces { text: Str, sep: Str }
+
+// The pieces of text between occurrences of sep, as an iterator of slices sharing text's bytes.
+// Splitting happens as the iterator is walked.
+// panics: sep is empty, when the iterator is walked
+pub fn split_iter(text: Str, sep: Str) -> iterator::Iter[Pieces, Str] {
+    return iterator::Iter.from(Pieces(text = text, sep = sep))
+}
+
+// Calls body with each piece, including the empty piece after a trailing separator.
+pub #impl(op::each) fn visit(parts: *Pieces, body: #block(part: Str)) {
+    for part in parts.text.split(parts.sep) { body(part) }
+}
+
+// A view of the lines of text.
+pub struct Lines { text: Str }
+
+// The lines of text as an iterator, split the same way as by lines.
+pub fn lines_iter(text: Str) -> iterator::Iter[Lines, Str] { return iterator::Iter.from(Lines(text = text)) }
+
+// Calls body with each line, without its line ending.
+pub #impl(op::each) fn visit(lines: *Lines, body: #block(line: Str)) { for line in lines.text.lines() { body(line) } }

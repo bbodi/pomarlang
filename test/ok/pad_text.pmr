@@ -1,0 +1,32 @@
+// pad_left and pad_right count code points; os::read_text is read_file as a Str
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println(
+        "[",
+        "apple".pad_left(&mut memory, 8),
+        "] [",
+        "pear".pad_right(&mut memory, 6),
+        "] [",
+        "7".pad_left(&mut memory, 3, fill = c'0'),
+        "]",
+    )
+    println(
+        "[",
+        "héllo".pad_left(&mut memory, 6),
+        "] [",
+        "toolong".pad_left(&mut memory, 3),
+        "] ",
+        "héllo".chars_count(),
+    )
+    let text = os::read_text(&mut memory, "test/ok/pad_text.pmr") orelse err { panic(err) }
+    println(text.lines_collect(&mut memory)[0])
+    let missing_text = os::read_text(&mut memory, "test/ok/no_such_file") orelse err {
+        println("missing: ", err)
+        return
+    }
+    println(missing_text)
+}

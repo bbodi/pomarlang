@@ -1,0 +1,11 @@
+// A send on a closed channel panics.
+import "std/thread"
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let channel = thread::Channel[int].make(&mut memory, 2)
+    channel.send(1)
+    channel.close()
+    println("closed")
+    channel.send(2)
+}

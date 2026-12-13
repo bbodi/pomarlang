@@ -1,0 +1,49 @@
+// every inline function on a cycle is reported once, at the call that closes its cycle; one that only
+// leads into a cycle, or that a cycle leads out to, is not
+fn alone(x: int, body: #block(x: int)) {
+    alone(x, { y => body(y) })   // error once: inline function alone calls itself
+}
+
+fn ring_a(x: int, body: #block(x: int)) {
+    ring_b(x, { y => body(y) })   // error once: inline function ring_b calls itself
+}
+
+fn ring_b(x: int, body: #block(x: int)) {
+    leaf(x, { y => body(y) })
+    ring_c(x, { y => body(y) })   // error once: inline function ring_c calls itself
+}
+
+fn ring_c(x: int, body: #block(x: int)) {
+    ring_a(x, { y => body(y) })   // error once: inline function ring_a calls itself
+}
+
+// no error: inline function enters calls itself
+fn enters(x: int, body: #block(x: int)) {
+    ring_a(x, { y => body(y) })
+    leaf(x, { y => body(y) })
+}
+
+// no error: inline function leaf calls itself
+fn leaf(x: int, body: #block(x: int)) {
+    body(x)
+}
+
+// two cycles through one function
+fn hub(x: int, body: #block(x: int)) {
+    left(x, { y => body(y) })    // error once: inline function left calls itself
+    right(x, { y => body(y) })   // error once: inline function right calls itself
+}
+
+fn left(x: int, body: #block(x: int)) {
+    hub(x, { y => body(y) })
+}
+
+fn right(x: int, body: #block(x: int)) {
+    hub(x, { y => body(y) })   // error once: inline function hub calls itself
+}
+
+fn main() {
+    alone(1, { x => print(x) })
+    enters(1, { x => print(x) })
+    hub(1, { x => print(x) })
+}

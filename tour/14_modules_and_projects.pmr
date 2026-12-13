@@ -1,0 +1,41 @@
+// 14: modules, project layout and avoiding import cycles
+//
+// pomar run tour/14_modules_and_projects.pmr
+//
+// A folder is a project, with no build file: `pomar build .` finds the file
+// with `fn main` and compiles the modules it imports.
+//
+// Module layout:
+// - Single-file module: `lib/greet.pmr` is imported as `"lib/greet"` and
+//   referenced through its short name `greet::...`.
+// - Folder module: once a module grows, make a folder `ui/` with `ui/ui.pmr`
+//   and sibling `.pmr` files (`ui/layout.pmr`, `ui/draw.pmr`). All files in
+//   that folder share one module and one private namespace.
+// - OS-specific files: `sys_linux.pmr`, `sys_macos.pmr`, `sys_windows.pmr`,
+//   `sys_unix.pmr`, `sys_wasm.pmr` are picked automatically for the target OS.
+// - Tests: put `foo_test.pmr` beside `foo.pmr` with `fn test_...()` functions
+//   and run `pomar test .`.
+//
+// Avoiding import cycles:
+// Imports form a directed acyclic graph; if `a` imports `b`, `b` cannot import
+// `a`. When two modules need the same types or constants, move the shared types
+// into a small bottom module (e.g. `types.pmr`) that both import. When a lower
+// module needs to notify a higher one, pass a `(state, *fn)` callback instead
+// of importing back upward.
+
+import "lib/greet"
+
+// An import can also be aliased when two modules share a short name:
+//   import "lib/greet" as banner
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::KB, name = "modules")
+    let mut allocator = mut arena.allocator()
+
+    // `Banner.make` and `format_line` are `pub` in `lib/greet.pmr`.
+    // `banner.title` is `pub`, while `banner.width` and `padding` stay private.
+    let banner = greet::Banner.make("pomar project", width = 18)
+    let line   = greet::format_line(banner, &mut allocator)
+    println("title = ", banner.title)
+    println(line)
+}

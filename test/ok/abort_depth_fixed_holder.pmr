@@ -1,0 +1,12 @@
+// A fixed array nested in a struct records each stored pointer.
+struct Holder { grid: [2]Str }
+#unsafe let mut kept = Holder(grid = ["", ""])
+fn remember(text: Str) { #unsafe set kept = Holder(grid = ["lit", text]) }
+#alloc fn main() {
+    println("start")
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    remember(fmt(&mut frame_memory, "a", 1))
+    mut frame_memory_arena.free_all()
+    println(kept.grid[1])
+}

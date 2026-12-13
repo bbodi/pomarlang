@@ -1,0 +1,18 @@
+// The recorder walks nested fields of a struct stored into a global.
+struct Inner { tag: int, names: Array[Str] }
+struct Outer { id: int, inner: Inner }
+#unsafe let mut current = Outer(id = 0, inner = Inner(tag = 0, names = []))
+fn load(names: Array[Str]) {
+    let outer = Outer(id = 1, inner = Inner(tag = 2, names = names))
+    #unsafe set current = outer
+}
+#alloc fn main() {
+    println("start")
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut names              = Array[Str].with_cap(&mut frame_memory, 2)
+    push(&mut names, &mut frame_memory, "saved")
+    load(names)
+    mut frame_memory_arena.free_all()
+    println(current.inner.names[0])
+}

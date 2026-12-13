@@ -1,0 +1,36 @@
+// &mut buf converts to []mut T only from a *mut to plain T, and the view still may not outlive a local
+own struct Conn { fd: int }
+struct Holder { view: []mut int }
+fn read_only(p: *[4]int) -> int {
+    let view: []mut int = p   // error: a read-only pointer gives no writable view, write &mut
+    return view[0]
+}
+fn read_only_addr() -> int {
+    let buf = [4]int(fill = 0)
+    let view: []mut int = &buf   // error: a read-only pointer gives no writable view, write &mut
+    return view[0]
+}
+fn own_elements(conns: *mut Array[own Conn]) {
+    let view: []mut own Conn = conns   // error: no view of own elements: Conn is own
+}
+fn read_only_view(p: *mut []int) -> int {
+    let view: []mut int = p   // error: expected Slice[int, mut], found *mut Slice[int]
+    return view[0]
+}
+fn whole_array(xs: Array[int]) -> int {
+    let view: []mut int = xs   // error: a writable view of all of it is &mut xs, of a part mut xs.slice(i, j)
+    return view[0]
+}
+fn escape_direct() -> []mut int {
+    let mut buf = [4]int(fill = 0)
+    return &mut buf   // error: this points into a local variable, which ends with the function
+}
+fn escape_let() -> []mut int {
+    let mut buf = [4]int(fill = 0)
+    let view: []mut int = &mut buf
+    return view   // error: this points into a local variable, which ends with the function
+}
+fn escape_set(h: *mut Holder) {
+    let mut buf = [4]int(fill = 0)
+    set h.view = &mut buf   // error: a pointer into a local variable cannot be stored here
+}

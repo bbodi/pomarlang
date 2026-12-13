@@ -1,0 +1,215 @@
+// Doom's fire and a plasma in 24-bit color, two pixels a cell with half blocks, under a card with a gradient title.
+// space puts the fire out and lights it again, m switches effect, q quits. Smoothest with --release.
+//
+//     build/pomar run examples/tui/fire.pmr --release
+import "./theme"
+import "std/os"
+import "std/rand"
+import "std/tui"
+
+use tui
+
+// Doom's 37 fire colors, black to white
+let PALETTE: Array[int] = [
+    0x070707, 0x1F0707, 0x2F0F07, 0x470F07, 0x571707, 0x671F07, 0x771F07, 0x8F2707, 0x9F2F07, 0xAF3F07,
+    0xBF4707, 0xC74707, 0xDF4F07, 0xDF5707, 0xDF5707, 0xD75F07, 0xD7670F, 0xCF6F0F, 0xCF770F, 0xCF7F0F,
+    0xCF8717, 0xC78717, 0xC78F17, 0xC7971F, 0xBF9F1F, 0xBF9F1F, 0xBFA727, 0xBFA727, 0xBFAF2F, 0xB7AF2F,
+    0xB7B72F, 0xB7B737, 0xCFCF6F, 0xDFDF9F, 0xEFEFC7, 0xFFFFFF, 0xFFFFFF,
+]
+
+struct App {
+    // fire heat per pixel, w by h pixels (h is twice the rows)
+    heat:   Array[int],
+    w:      int,
+    h:      int,
+    lit:    bool,
+    plasma: bool,
+    rng:    rand::Rng,
+    start:  f64,
+    // frames counted over the last second, for the fps shown
+    frames: int,
+    since:  f64,
+    fps:    int,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("fire: ", err.why)
+        return
+    }
+    let now = os::now()
+    let mut app = App(
+        heat   = Array[int].with_len(&mut session_memory, 512 * 512),
+        w      = 0,
+        h      = 0,
+        lit    = true,
+        plasma = false,
+        rng    = rand::Rng(1),
+        start  = now,
+        frames = 0,
+        since  = now,
+        fps    = 0,
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = some(1.0 / 40.0))
+        // the heat lives in the outer arena; it is made again only when the size changes
+        if (frame.area.w != app.w) or ((frame.area.h * 2) != app.h) {
+            set app.w = frame.area.w
+            set app.h = frame.area.h * 2
+            for mut cell in &mut app.heat { set *cell = 0 }
+        }
+        let mut quit = false
+        {
+            set quit = draw(&mut frame_memory, &mut frame, &mut app)
+            show(&mut frame)
+        }
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc) {
+        return true
+    }
+    if pressed(mut frame, Key.Space) {
+        set app.lit = not app.lit
+    }
+    if pressed(mut frame, Key.M) {
+        set app.plasma = not app.plasma
+    }
+    let now = os::now()
+    set app.frames += 1
+    if (now - app.since) >= 1.0 {
+        set app.fps    = app.frames
+        set app.frames = 0
+        set app.since  = now
+    }
+    if app.plasma {
+        plasma(mut frame, app.w, app.h, now - app.start)
+    } else {
+        spread(mut app)
+        fire(mut frame, app)
+    }
+    card(mut allocator, mut frame, app, now - app.start)
+    return false
+}
+
+// one step of the fire: the bottom row burns while lit, each pixel takes the heat below it, a little cooler and
+// blown sideways
+fn spread(app: *mut App) {
+    let w   = app.w
+    let h   = app.h
+    let top = len(PALETTE) - 1
+    for x in 0..w { set app.heat[((h - 1) * w) + x] = if app.lit then top else max(app.heat[((h - 1) * w) + x] - 2, 0) }
+    // cooling per row, so the flames reach three quarters of the way up whatever the height
+    let cool  = f64(top) / (f64(h) * 0.75)
+    let whole = int(cool)
+    let part  = cool - f64(whole)
+    for y in 1..h {
+        for x in 0..w {
+            let src           = (y * w) + x
+            let jitter        = rand::intn(&mut app.rng, 3)
+            let dst           = clamp((src - w) - (jitter - 1), 0, (w * h) - 1)
+            let cooling       = whole + (if rand::float(&mut app.rng) < part then 1 else 0)
+            set app.heat[dst] = clamp(app.heat[src] - max(cooling, 0), 0, top)
+        }
+    }
+}
+
+// heat to cells: the upper pixel is the half block's color, the lower one its background
+fn fire(frame: *mut Frame, app: *App) {
+    let w = app.w
+    for row in 0..(app.h / 2) {
+        for x in 0..w {
+            let upper = app.heat[((row * 2) * w) + x]
+            let lower = app.heat[(((row * 2) + 1) * w) + x]
+            pixels(mut frame, x, row, upper, lower)
+        }
+    }
+}
+
+fn pixels(frame: *mut Frame, x: int, y: int, upper: int, lower: int) {
+    if (upper == 0) and (lower == 0) then return
+    if upper == 0 {
+        tui::put(mut frame, x, y, "▄", style = Style().fg(tui::hex_rgb(PALETTE[lower])))
+    } else if lower == 0 {
+        tui::put(mut frame, x, y, "▀", style = Style().fg(tui::hex_rgb(PALETTE[upper])))
+    } else {
+        tui::put(
+            mut frame,
+            x,
+            y,
+            "▀",
+            style = Style().fg(tui::hex_rgb(PALETTE[upper])).bg(tui::hex_rgb(PALETTE[lower])),
+        )
+    }
+}
+
+// the old demo-scene plasma: sines of position and time, as hues
+fn plasma(frame: *mut Frame, w: int, h: int, time: f64) {
+    for row in 0..(h / 2) {
+        for x in 0..w {
+            let top = wave(f64(x), f64(row * 2), time)
+            let low = wave(f64(x), f64((row * 2) + 1), time)
+            tui::put(mut frame, x, row, "▀", style = Style().fg(tui::hsv(top, 0.65, 0.9)).bg(tui::hsv(low, 0.65, 0.9)))
+        }
+    }
+}
+
+fn wave(x: f64, y: f64, time: f64) -> f64 {
+    let horizontal = sin((x / 9.0) + time)
+    let vertical   = sin(((y / 5.0) + (time * 0.7)) * 1.3)
+    let radial     = sin((sqrt(((x - 40.0) * (x - 40.0)) + ((y - 30.0) * (y - 30.0))) / 7.0) - (time * 1.5))
+    return ((horizontal + vertical + radial) / 6.0) + (time * 0.03)
+}
+
+fn card(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, time: f64) {
+    let area = place(frame.area, 40, 7)
+    if (area.w < 20) or (area.h < 5) then return
+    fill(mut frame, area, Style().bg(tui::hex_rgb(0x161616)).fg(RESET))
+    // the border's color goes round with time
+    let inner = block(
+        mut frame,
+        area,
+        style  = theme::colored(tui::hsv(time * 0.1, 0.5, 1.0)).bg(tui::hex_rgb(0x161616)),
+        border = Border.Rounded,
+    )
+    let title   = "pomarlang × std/tui"
+    let title_x = inner.x + ((inner.w - str_width(title)) / 2)
+    // a gradient that slides back and forth
+    let slide = (sin(time * 1.5) + 1.0) / 2.0
+    tui::gradient_text(
+        mut frame,
+        title_x,
+        inner.y + 1,
+        title,
+        blend(theme::indigo(), theme::pink(), slide),
+        blend(theme::pink(), theme::yellow(), slide),
+        style = Style().bold(),
+    )
+    let what = if app.plasma then "plasma" else if app.lit then "fire" else "embers"
+    let info = fmt(mut allocator, what, " · ", app.w, "×", app.h, " px · ", app.fps, " fps")
+    text(
+        mut frame,
+        Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = 1),
+        info,
+        style = theme::colored(theme::dim()),
+        align = Align.Center,
+    )
+    let keys = ["space", "fire", "m", "effect", "q", "quit"]
+    // "space fire • m effect • q quit" is 30 cells
+    help(
+        mut frame,
+        place(Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1), 30, 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+}

@@ -1,0 +1,538 @@
+// Bindings to stb_truetype, which reads TrueType fonts and rasterizes glyphs into 8-bit coverage bitmaps.
+// Most programs need only the pomar layer: Font.load or Font.load_system reads a font, Glyph renders one
+// character, draw_text draws a string into a canvas, and Atlas.bake renders a range of characters into a texture.
+// The raw stbtt calls take the font's bytes and a FontInfo. Font bundles both.
+import "std/os"
+#c_source("c/impl_truetype.c", include = "c")
+
+#link("stbtt_GetNumberOfFonts")          pub extern fn get_number_of_fonts      (data: *u8)                                   -> i32
+#link("stbtt_GetFontOffsetForIndex")     pub extern fn get_font_offset_for_index(data: *u8, index: i32)                       -> i32
+#link("stbtt_InitFont")                  pub extern fn init_font                (info: *mut FontInfo, data: *u8, offset: i32) -> i32
+#link("stbtt_FindGlyphIndex")            pub extern fn find_glyph_index         (info: *FontInfo, codepoint: i32)             -> i32
+#link("stbtt_ScaleForPixelHeight")       pub extern fn scale_for_pixel_height   (info: *FontInfo, pixels: f32)                -> f32
+#link("stbtt_ScaleForMappingEmToPixels") pub extern fn scale_for_mapping_em_to_pixels(
+    info:   *FontInfo,
+    pixels: f32,
+) -> f32
+#link("stbtt_GetFontVMetrics") pub extern fn get_font_v_metrics(
+    info:     *FontInfo,
+    ascent:   *mut i32,
+    descent:  *mut i32,
+    line_gap: *mut i32,
+)
+#link("stbtt_GetFontBoundingBox") pub extern fn get_font_bounding_box(
+    info: *FontInfo,
+    x0:   *mut i32,
+    y0:   *mut i32,
+    x1:   *mut i32,
+    y1:   *mut i32,
+)
+#link("stbtt_GetCodepointHMetrics") pub extern fn get_codepoint_h_metrics(
+    info:              *FontInfo,
+    codepoint:         i32,
+    advance_width:     *mut i32,
+    left_side_bearing: *mut i32,
+)
+#link("stbtt_GetGlyphHMetrics") pub extern fn get_glyph_h_metrics(
+    info:              *FontInfo,
+    glyph:             i32,
+    advance_width:     *mut i32,
+    left_side_bearing: *mut i32,
+)
+#link("stbtt_GetCodepointKernAdvance") pub extern fn get_codepoint_kern_advance(
+    info: *FontInfo,
+    ch1:  i32,
+    ch2:  i32,
+) -> i32
+#link("stbtt_GetGlyphKernAdvance") pub extern fn get_glyph_kern_advance(info: *FontInfo, g1: i32, g2: i32) -> i32
+#link("stbtt_GetCodepointBox")     pub extern fn get_codepoint_box(
+    info:      *FontInfo,
+    codepoint: i32,
+    x0:        *mut i32,
+    y0:        *mut i32,
+    x1:        *mut i32,
+    y1:        *mut i32,
+) -> i32
+#link("stbtt_IsGlyphEmpty")          pub extern fn is_glyph_empty(info: *FontInfo, glyph: i32) -> i32
+#link("stbtt_GetCodepointBitmapBox") pub extern fn get_codepoint_bitmap_box(
+    info:      *FontInfo,
+    codepoint: i32,
+    scale_x:   f32,
+    scale_y:   f32,
+    ix0:       *mut i32,
+    iy0:       *mut i32,
+    ix1:       *mut i32,
+    iy1:       *mut i32,
+)
+#link("stbtt_GetCodepointBitmapBoxSubpixel") pub extern fn get_codepoint_bitmap_box_subpixel(
+    info:      *FontInfo,
+    codepoint: i32,
+    scale_x:   f32,
+    scale_y:   f32,
+    shift_x:   f32,
+    shift_y:   f32,
+    ix0:       *mut i32,
+    iy0:       *mut i32,
+    ix1:       *mut i32,
+    iy1:       *mut i32,
+)
+#link("stbtt_GetGlyphBitmapBox") pub extern fn get_glyph_bitmap_box(
+    info:    *FontInfo,
+    glyph:   i32,
+    scale_x: f32,
+    scale_y: f32,
+    ix0:     *mut i32,
+    iy0:     *mut i32,
+    ix1:     *mut i32,
+    iy1:     *mut i32,
+)
+#link("stbtt_GetCodepointBitmap") pub #alloc extern fn get_codepoint_bitmap(
+    info:      *FontInfo,
+    scale_x:   f32,
+    scale_y:   f32,
+    codepoint: i32,
+    width:     *mut i32,
+    height:    *mut i32,
+    xoff:      *mut i32,
+    yoff:      *mut i32,
+) -> ?*u8
+#link("stbtt_GetGlyphBitmap") pub #alloc extern fn get_glyph_bitmap(
+    info:    *FontInfo,
+    scale_x: f32,
+    scale_y: f32,
+    glyph:   i32,
+    width:   *mut i32,
+    height:  *mut i32,
+    xoff:    *mut i32,
+    yoff:    *mut i32,
+) -> ?*u8
+#link("stbtt_FreeBitmap")          pub extern fn free_bitmap(bitmap: *u8, userdata: ?*u8)
+#link("stbtt_MakeCodepointBitmap") pub #alloc extern fn make_codepoint_bitmap(
+    info:       *FontInfo,
+    output:     *mut u8,
+    out_w:      i32,
+    out_h:      i32,
+    out_stride: i32,
+    scale_x:    f32,
+    scale_y:    f32,
+    codepoint:  i32,
+)
+#link("stbtt_MakeCodepointBitmapSubpixel") pub #alloc extern fn make_codepoint_bitmap_subpixel(
+    info:       *FontInfo,
+    output:     *mut u8,
+    out_w:      i32,
+    out_h:      i32,
+    out_stride: i32,
+    scale_x:    f32,
+    scale_y:    f32,
+    shift_x:    f32,
+    shift_y:    f32,
+    codepoint:  i32,
+)
+#link("stbtt_MakeGlyphBitmap") pub #alloc extern fn make_glyph_bitmap(
+    info:       *FontInfo,
+    output:     *mut u8,
+    out_w:      i32,
+    out_h:      i32,
+    out_stride: i32,
+    scale_x:    f32,
+    scale_y:    f32,
+    glyph:      i32,
+)
+#link("stbtt_GetCodepointSDF") pub #alloc extern fn get_codepoint_sdf(
+    info:             *FontInfo,
+    scale:            f32,
+    codepoint:        i32,
+    padding:          i32,
+    onedge_value:     u8,
+    pixel_dist_scale: f32,
+    width:            *mut i32,
+    height:           *mut i32,
+    xoff:             *mut i32,
+    yoff:             *mut i32,
+) -> ?*u8   // none for a glyph with no outline, such as a space
+#link("stbtt_FreeSDF")           pub extern fn free_sdf(bitmap: *u8, userdata: ?*u8)
+#link("stbtt_GetFontNameString") pub extern fn get_font_name_string(
+    info:        *FontInfo,
+    length:      *mut i32,
+    platform_id: i32,
+    encoding_id: i32,
+    language_id: i32,
+    name_id:     i32,
+) -> ?*u8
+
+// The simple baking API: one call renders a range of characters into an atlas. Atlas.bake wraps it.
+#link("stbtt_BakeFontBitmap") pub #alloc extern fn bake_font_bitmap(
+    data:         *u8,
+    offset:       i32,
+    pixel_height: f32,
+    pixels:       *mut u8,
+    pw:           i32,
+    ph:           i32,
+    first_char:   i32,
+    num_chars:    i32,
+    chardata:     *mut BakedChar,
+) -> i32
+#link("stbtt_GetBakedQuad") pub extern fn get_baked_quad(
+    chardata:        *BakedChar,
+    pw:              i32,
+    ph:              i32,
+    char_index:      i32,
+    xpos:            *mut f32,
+    ypos:            *mut f32,
+    q:               *mut AlignedQuad,
+    opengl_fillrule: i32,
+)
+#link("stbtt_GetScaledFontVMetrics") pub extern fn get_scaled_font_v_metrics(
+    data:     *u8,
+    index:    i32,
+    size:     f32,
+    ascent:   *mut f32,
+    descent:  *mut f32,
+    line_gap: *mut f32,
+)
+
+// The packing API, built on stb_rect_pack. It can oversample glyphs and pack several ranges into one atlas.
+#link("stbtt_PackBegin") pub #alloc extern fn pack_begin(
+    spc:             *mut PackContext,
+    pixels:          *mut u8,
+    width:           i32,
+    height:          i32,
+    stride_in_bytes: i32,
+    padding:         i32,
+    alloc_context:   ?*u8,   // usually none
+) -> i32
+#link("stbtt_PackEnd")             pub extern fn pack_end(spc: *mut PackContext)
+#link("stbtt_PackSetOversampling") pub extern fn pack_set_oversampling(
+    spc:          *mut PackContext,
+    h_oversample: u32,
+    v_oversample: u32,
+)
+#link("stbtt_PackSetSkipMissingCodepoints") pub extern fn pack_set_skip_missing_codepoints(
+    spc:  *mut PackContext,
+    skip: i32,
+)
+#link("stbtt_PackFontRange") pub #alloc extern fn pack_font_range(
+    spc:                     *mut PackContext,
+    fontdata:                *u8,
+    font_index:              i32,
+    font_size:               f32,
+    first_unicode_codepoint: i32,
+    num_chars:               i32,
+    chardata:                *mut PackedChar,
+) -> i32
+#link("stbtt_GetPackedQuad") pub extern fn get_packed_quad(
+    chardata:         *PackedChar,
+    pw:               i32,
+    ph:               i32,
+    char_index:       i32,
+    xpos:             *mut f32,
+    ypos:             *mut f32,
+    q:                *mut AlignedQuad,
+    align_to_integer: i32,
+)
+
+// The state of a parsed font and of a packing run. Each is a block of bytes larger than the C struct it holds
+// (stbtt_fontinfo is 160 bytes and stbtt_pack_context is 64 on 64-bit), so C can fill them in place.
+pub struct FontInfo    { raw: [32]u64 }
+pub struct PackContext { raw: [16]u64 }
+
+// A zeroed PackContext. Pass it to pack_begin to set it up.
+pub fn PackContext() -> PackContext { return PackContext.with_fields(raw = [16]u64(fill = 0)) }
+
+// Where one baked character is in the atlas, and how to place it. It has the same layout as C's stbtt_bakedchar.
+// x0, y0, x1 and y1 are the character's box in the atlas, in pixels. xoff and yoff are the offset from the pen
+// to the box's top left corner. xadvance is how far the pen moves after the character.
+pub struct BakedChar {
+    pub x0:       u16,
+    pub y0:       u16,
+    pub x1:       u16,
+    pub y1:       u16,
+    pub xoff:     f32,
+    pub yoff:     f32,
+    pub xadvance: f32,
+}
+// Where one packed character is in the atlas. It has the same layout as C's stbtt_packedchar.
+// The fields are those of BakedChar, plus xoff2 and yoff2, the offset from the pen to the box's far corner.
+pub struct PackedChar {
+    pub x0:       u16,
+    pub y0:       u16,
+    pub x1:       u16,
+    pub y1:       u16,
+    pub xoff:     f32,
+    pub yoff:     f32,
+    pub xadvance: f32,
+    pub xoff2:    f32,
+    pub yoff2:    f32,
+}
+// A glyph's rectangle on screen (x0, y0, x1, y1) and its rectangle in the atlas texture (s0, t0, s1, t1).
+pub struct AlignedQuad {
+    pub x0: f32,
+    pub y0: f32,
+    pub s0: f32,
+    pub t0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub s1: f32,
+    pub t1: f32,
+}
+
+// A font could not be read or parsed. path is the file, or "(memory)" if the font came from bytes.
+// Font.load_system puts the message "no system font found" in path when it finds no font at all.
+pub error FontError { path: Str }
+
+// A parsed font. It keeps the font file's bytes in data, because info points into them.
+pub struct Font {
+    pub data: Array[u8],
+    pub info: FontInfo,
+}
+
+// Parses the bytes of a font file. If the file holds a collection of fonts, it takes the first one.
+// The Font keeps data, so data must not be changed or freed while the Font is in use.
+pub fn Font.parse(data: Array[u8]) -> Font | FontError {
+    let mut info = FontInfo(raw = [32]u64(fill = 0))
+    if data.len() == 0 then return FontError(path = "(memory)")
+    let off = #unsafe get_font_offset_for_index(data.ptr(), 0)
+    if off < 0 then return FontError(path = "(memory)")
+    if (#unsafe init_font(&mut info, data.ptr(), off)) == 0 then return FontError(path = "(memory)")
+    return Font(data = data, info = info)
+}
+
+// Reads a font file and parses it. If the file holds a collection of fonts, it takes the first one.
+// Any failure, including one reading the file, gives a FontError with path.
+// cost: reads the whole file into one Array in allocator, which the Font keeps
+pub fn Font.load(allocator: *mut mem::Allocator, path: Str) -> Font | FontError {
+    let data = os::read_file(mut allocator, path) orelse return FontError(path = path)
+    let font = Font.parse(data) orelse return FontError(path = path)
+    return font
+}
+
+// Loads the first font it finds: the file `fallback` if it is not empty, then a list of usual system fonts
+// (DejaVu Sans, Liberation Sans, FreeSans, Arial) in the folders of Linux, macOS and Windows.
+// Gives a FontError if none of them loads.
+pub fn Font.load_system(allocator: *mut mem::Allocator, fallback: Str) -> Font | FontError {
+    let paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+    ]
+    if fallback.len() > 0 {
+        if let font = Font.load(mut allocator, fallback) { return font }
+    }
+    for candidate in paths {
+        if let font = Font.load(mut allocator, candidate) { return font }
+    }
+    return FontError(path = "no system font found")
+}
+
+// The scale factor that makes the font's height from ascent to descent equal `pixel_height` pixels.
+// Pass it as `scale` to v_metrics, Glyph and the other pixel functions.
+pub fn scale(font: *Font, pixel_height: f32) -> f32 {
+    return #unsafe scale_for_pixel_height(&font.info, pixel_height)
+}
+
+// The font's ascent, descent and line gap, in pixels at `scale`.
+// The ascent is the height above the baseline and is positive. The descent is the depth below it and is negative.
+pub fn v_metrics(font: *Font, scale: f32) -> struct { ascent: f32, descent: f32, line_gap: f32 } {
+    let mut raw_ascent: i32  = 0
+    let mut raw_descent: i32 = 0
+    let mut raw_gap: i32     = 0
+    #unsafe get_font_v_metrics(&font.info, &mut raw_ascent, &mut raw_descent, &mut raw_gap)
+    return struct(ascent = f32(raw_ascent) * scale, descent = f32(raw_descent) * scale, line_gap = f32(raw_gap) * scale)
+}
+
+// How far the pen moves right after the codepoint, in font units. Multiply by a `scale` to get pixels.
+pub fn advance(font: *Font, codepoint: int) -> int {
+    let mut adv: i32 = 0
+    let mut lsb: i32 = 0
+    #unsafe get_codepoint_h_metrics(&font.info, #cast(i32, codepoint), &mut adv, &mut lsb)
+    return int(adv)
+}
+
+// One rasterized glyph. pixels holds w * h coverage values from 0 to 255, top row first.
+// The box's top left corner is at (xoff, yoff) from the pen on the baseline. The y axis points down.
+pub struct Glyph {
+    pub w:      int,
+    pub h:      int,
+    pub xoff:   int,
+    pub yoff:   int,
+    pub pixels: Array[u8],
+}
+
+// Renders a codepoint at the given scale (see `scale`). A blank glyph such as a space has w = h = 0.
+// cost: one Array in allocator for the pixels
+pub #alloc fn Glyph(allocator: *mut mem::Allocator, font: *Font, codepoint: int, scale: f32) -> Glyph {
+    let bitmap = {
+        let mut w: i32        = 0
+        let mut h: i32        = 0
+        let mut x_offset: i32 = 0
+        let mut y_offset: i32 = 0
+        let src = #alloc #unsafe get_codepoint_bitmap(
+            &font.info,
+            scale,
+            scale,
+            #cast(i32, codepoint),
+            &mut w,
+            &mut h,
+            &mut x_offset,
+            &mut y_offset,
+        )
+        let width  = int(w)
+        let height = int(h)
+        let left   = int(x_offset)
+        let top    = int(y_offset)
+        struct(src = src, w = width, h = height, x_offset = left, y_offset = top)
+    }
+    let src         = bitmap.src
+    let pixel_count = bitmap.w * bitmap.h
+    let coverage    = {
+        let mut bytes = Array[u8].with_len(mut allocator, pixel_count)
+        if pixel_count > 0 {
+            if let pixels = src {
+                #unsafe mem::copy(&mut bytes[0], pixels, pixel_count)
+            }
+        }
+        bytes
+    }
+    if let pixels = src {
+        #unsafe free_bitmap(pixels, none)
+    }
+    return Glyph.with_fields(
+        w      = bitmap.w,
+        h      = bitmap.h,
+        xoff   = bitmap.x_offset,
+        yoff   = bitmap.y_offset,
+        pixels = coverage,
+    )
+}
+
+// The width of `text` in pixels at `scale`, with the kerning between characters.
+pub fn text_width(font: *Font, text: Str, scale: f32) -> f32 {
+    let mut x: f32 = 0.0
+    let mut prev   = 0
+    for point in text.chars() {
+        let codepoint = int(point)
+        set x += f32(advance(font, codepoint)) * scale
+        if prev != 0 {
+            set x += f32(#unsafe get_codepoint_kern_advance(&font.info, #cast(i32, prev), #cast(i32, codepoint))) *
+                scale
+        }
+        set prev = codepoint
+    }
+    return x
+}
+
+// Draws `text` into a canvas of w x h one-channel pixels, scaled to `pixel_height`.
+// The pen starts at (x, baseline) in pixels. Each canvas pixel becomes the larger of its old value and the
+// glyph's coverage, so overlapping glyphs do not erase each other. Parts outside the canvas are clipped.
+// cost: allocates one Glyph in allocator for each character
+pub #alloc fn draw_text(
+    allocator:    *mut mem::Allocator,
+    font:         *Font,
+    mut canvas:   []mut u8,
+    w:            int,
+    h:            int,
+    x:            int,
+    baseline:     int,
+    text:         Str,
+    pixel_height: f32,
+) {
+    let scale_factor = scale(font, pixel_height)
+    let mut pen: f32 = f32(x)
+    let mut prev     = 0
+    for point in text.chars() {
+        let codepoint = int(point)
+        if prev != 0 {
+            set pen += f32(#unsafe get_codepoint_kern_advance(&font.info, #cast(i32, prev), #cast(i32, codepoint))) *
+                scale_factor
+        }
+        let glyph   = #alloc Glyph(mut allocator, font, codepoint, scale_factor)
+        let glyph_x = #cast(int, round(pen)) + glyph.xoff
+        let glyph_y = baseline + glyph.yoff
+        for row in 0..glyph.h {
+            for col in 0..glyph.w {
+                let canvas_x = glyph_x + col
+                let canvas_y = glyph_y + row
+                if (canvas_x >= 0) and (canvas_x < w) and (canvas_y >= 0) and (canvas_y < h) {
+                    let coverage = glyph.pixels[(row * glyph.w) + col]
+                    if coverage > canvas[(canvas_y * w) + canvas_x] {
+                        set canvas[(canvas_y * w) + canvas_x] = coverage
+                    }
+                }
+            }
+        }
+        set pen += f32(advance(font, codepoint)) * scale_factor
+        set prev = codepoint
+    }
+}
+
+// A baked font atlas. pixels is the one-channel image, w x h.
+// chars holds the placement of each baked character, starting at the codepoint `first`.
+pub struct Atlas {
+    pub w:      int,
+    pub h:      int,
+    pub first:  int,
+    pub pixels: Array[u8],
+    pub chars:  Array[BakedChar],
+}
+
+// The characters did not all fit in the atlas. fitted is how many did.
+pub error AtlasTooSmall { fitted: int }
+
+// Renders `count` characters, the codepoints from `first` on, at `pixel_height` pixels into an atlas of w x h.
+// Fails with AtlasTooSmall if they do not all fit, or if w or h is not positive.
+// panics: count is not positive
+// cost: two Arrays in allocator, for the pixels and for the characters' placement
+pub #alloc fn Atlas.bake(
+    allocator:    *mut mem::Allocator,
+    font:         *Font,
+    pixel_height: f32,
+    w:            int,
+    h:            int,
+    first:        int,
+    count:        int,
+) -> Atlas | AtlasTooSmall {
+    assert(count > 0, "Atlas.bake: count is ${count}, at least one character is needed")
+    if (w <= 0) or (h <= 0) then return AtlasTooSmall(fitted = 0)
+    let mut pixels = Array[u8].with_len(mut allocator, w * h)
+    let mut chars  = Array[BakedChar].with_len(mut allocator, count)
+    let rows_used = #alloc #unsafe bake_font_bitmap(
+        font.data.ptr(),
+        0,
+        pixel_height,
+        &mut pixels[0],
+        #cast(i32, w),
+        #cast(i32, h),
+        #cast(i32, first),
+        #cast(i32, count),
+        &mut chars[0],
+    )
+    // r > 0: rows used, all fit. r <= 0: -r characters fit
+    if rows_used <= 0 then return AtlasTooSmall(fitted = -int(rows_used))
+    return Atlas(w = w, h = h, first = first, pixels = pixels, chars = chars)
+}
+
+// The screen quad and the texture coordinates of a character, with its pixels' rows running down.
+// x and y are the pen position: the call reads them, then moves them on past the character.
+// panics: character is not one of the atlas's
+pub fn baked_quad(a: *Atlas, character: int, x: *mut f32, y: *mut f32) -> AlignedQuad {
+    let index = character - a.first
+    assert((index >= 0) and (index < a.chars.len()), "baked_quad: ${character} is not in the atlas")
+    let mut quad = AlignedQuad(x0 = 0.0, y0 = 0.0, s0 = 0.0, t0 = 0.0, x1 = 0.0, y1 = 0.0, s1 = 0.0, t1 = 0.0)
+    #unsafe get_baked_quad(
+        a.chars.ptr(),
+        #cast(i32, a.w),
+        #cast(i32, a.h),
+        #cast(i32, index),
+        mut x,
+        mut y,
+        &mut quad,
+        1,
+    )
+    return quad
+}

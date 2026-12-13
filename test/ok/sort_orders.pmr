@@ -1,0 +1,54 @@
+// sort and sort_by: sorted, reversed, duplicates, already sorted, single and empty arrays, floats, Str, by key.
+struct Item { key: int, tag: int }
+
+fn show(numbers: *Array[int]) {
+    for x in numbers { print(x, " ") }
+    println("|")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = clone(&mut memory, [5, 2, 9, 2, 7, 1, 1])
+    sort(&mut a)
+    show(&a)
+    sort_by(&mut a, { x, y => x > y })
+    show(&a)
+    let mut sorted = clone(&mut memory, [1, 2, 3, 4])
+    sort(&mut sorted)
+    show(&sorted)
+    let mut rev = clone(&mut memory, [4, 3, 2, 1])
+    sort(&mut rev)
+    show(&rev)
+    let mut one = clone(&mut memory, [42])
+    sort(&mut one)
+    show(&one)
+    let mut empty = Array[int].with_cap(&mut memory, 3)
+    sort(&mut empty)
+    show(&empty)
+    let mut neg = clone(&mut memory, [3, -1, -20, 0, 7])
+    sort(&mut neg)
+    show(&neg)
+    let mut fs = clone(&mut memory, [2.5, -1.5, 0.0, 10.25])
+    sort(&mut fs)
+    for number in fs { print(number, " ") }
+    println("|")
+    let big = {
+        let mut values = Array[int].with_cap(&mut memory, 500)
+        for i in 0..500 { push(&mut values, &mut memory, (i * 7919) % 500) }
+        sort(&mut values)
+        values
+    }
+    let mut ok = true
+    for i in 1..500 {
+        if big[i - 1] > big[i] {
+            set ok = false
+        }
+    }
+    println("big sorted ", ok, " first ", big[0], " last ", big[499])
+    let mut items = clone(&mut memory, [Item(key = 3, tag = 0), Item(key = 1, tag = 1), Item(key = 2, tag = 2)])
+    sort_by(&mut items, { left, right => left.key < right.key })
+    for item in items { print(item.key, ":", item.tag, " ") }
+    println("|")
+}

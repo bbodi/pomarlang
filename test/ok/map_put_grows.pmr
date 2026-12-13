@@ -1,0 +1,36 @@
+// put(m, allocator, k, v) grows a full Map; try_put never allocates.
+struct Place { file: int, name: Str }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    grows_from(&mut memory, 0)
+    grows_from(&mut memory, 8)
+    tries(&mut memory)
+}
+
+fn grows_from(memory: *mut mem::Allocator, cap: int) {
+    let places = {
+        let mut made = Map[Place, int].with_cap(mut memory, cap)
+        for i in 0..3000 { let _ = mut made.put(mut memory, Place(file = i % 7, name = fmt(mut memory, "n${i}").as_str()), i) }
+        let replaced = mut made.put(mut memory, Place(file = 0, name = "n0"), -1)
+        println("from ", cap, ": replaced ", replaced orelse 99, ", len ", made.len(), ", cap ", made.cap())
+        made
+    }
+    let mut found = 0
+    for i in 0..3000 {
+        if places.get(Place(file = i % 7, name = fmt(mut memory, "n${i}").as_str())) == some(i) { set found += 1 }
+    }
+    println("  found ", found, ", n0 ", places[Place(file = 0, name = "n0")])
+}
+
+fn tries(memory: *mut mem::Allocator) {
+    let mut counts = Map[Str, int].with_cap(mut memory, 2)
+    let first  = mut counts.try_put("a", 1)
+    let second = mut counts.try_put("b", 2)
+    let third  = mut counts.try_put("c", 3)
+    let again  = mut counts.try_put("a", 10)
+    println("try_put: ", first, " ", second, " ", third, " ", again, ", len ", counts.len(), ", a ", counts["a"], ", has c ", counts.has("c"))
+    let old = mut counts.put(mut memory, "b", 20)
+    println("put over b: ", old orelse 0, " ", counts["b"])
+}

@@ -1,0 +1,26 @@
+// Everything evaluates left to right, as written: places before values, fields and named arguments in the order written.
+#unsafe let mut log = 0
+fn note(x: int) -> int {
+    #unsafe set log = (log * 10) + x
+    return x
+}
+struct Pt { a: int, b: int }
+fn two(first: int, second: int) -> int { return first + second }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut arr = clone(&mut memory, [0, 0, 0])
+    #unsafe set log = 0
+    set arr[note(1)] = note(2)
+    println("set: ", log)
+    #unsafe set log = 0
+    let point = Pt(b = note(1), a = note(2))
+    println("literal: ", log, " ", point.a, " ", point.b)
+    #unsafe set log = 0
+    let total = two(second = note(1), first = note(2))
+    println("named: ", log, " ", total)
+    #unsafe set log = 0
+    let result = note(1) + (note(2) * note(3))
+    println("operands: ", log, " ", result)
+}

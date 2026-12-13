@@ -1,0 +1,68 @@
+// An op::cmp returns an Ordering, and < <= > >= read it. Ordering.compare gives the Ordering of numbers, of Str and of
+// a type with a pub op::cmp, so one op::cmp is written with the next.
+struct Ver { major: int, minor: int }
+pub #impl(op::cmp) fn compare(a: Ver, b: Ver) -> Ordering {
+    if a.major != b.major then return Ordering.compare(a.major, b.major)
+    return Ordering.compare(a.minor, b.minor)
+}
+struct Release { ver: Ver, name: Str }
+pub #impl(op::cmp) fn compare(a: Release, b: Release) -> Ordering { return Ordering.compare(a.ver, b.ver) }
+// an op::cmp is free to name the variants itself
+struct Backwards { rank: int }
+#impl(op::cmp) fn compare(a: Backwards, b: Backwards) -> Ordering {
+    if a.rank > b.rank then return Ordering.Less
+    if a.rank < b.rank then return Ordering.Greater
+    return Ordering.Equal
+}
+fn word(order: Ordering) -> Str {
+    if order as Ordering.{ Less => return "less", Equal => return "equal", Greater => return "greater" }
+}
+fn main() {
+    let old = Ver(major = 1, minor = 9)
+    let new = Ver(major = 1, minor = 10)
+    println(
+        word(Ordering.compare(old, new)),
+        " ",
+        word(Ordering.compare(new, old)),
+        " ",
+        word(Ordering.compare(old, old)),
+        " ",
+        word(op::cmp(old, new)),
+    )
+    println(old < new, " ", old <= new, " ", old > new, " ", old >= new)
+    println(new < old, " ", new <= old, " ", new > old, " ", new >= old)
+    println(old < old, " ", old <= old, " ", old > old, " ", old >= old)
+    let first  = Release(ver = old, name = "first")
+    let second = Release(ver = new, name = "second")
+    println(
+        first < second,
+        " ",
+        max(first, second).name,
+        " ",
+        min(first, second).name,
+        " ",
+        word(Ordering.compare(second, first)),
+    )
+    let low  = Backwards(rank = 1)
+    let high = Backwards(rank = 2)
+    println(low < high, " ", low > high, " ", max(low, high).rank, " ", low >= low)
+    println(
+        word(Ordering.compare(1, 2)),
+        " ",
+        word(Ordering.compare(2.5, 1.5)),
+        " ",
+        word(Ordering.compare("pear", "pear")),
+        " ",
+        word(Ordering.compare("apple", "pear")),
+    )
+    println(
+        Ordering.compare(3, 3) == Ordering.Equal,
+        " ",
+        int(Ordering.Less),
+        int(Ordering.Equal),
+        int(Ordering.Greater),
+    )
+    // a.major - b.major would overflow here; Ordering.compare does not subtract
+    let far = Ver(major = -9223372036854775807, minor = 0)
+    println(far < new, " ", new > far)
+}

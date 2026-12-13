@@ -1,0 +1,52 @@
+// A call written with its last argument hugging the parentheses stays so; a list written over
+// several lines gets one item a line.
+struct Inner  { width: int, height: int, depth: int }
+struct Outer  { label: Str, first: Inner, second: Inner, third: Inner }
+struct Holder { label: Str, first_arena: mem::Arena, second_arena: mem::Arena, third_arena: mem::Arena }
+
+#alloc fn main() {
+    let holder = Holder(
+        label        = "a label",
+        first_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "map"),
+        second_arena = #alloc mem::Arena.create(64 * mem::MB, name = "other"),
+        third_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "third"),
+    )
+    let outer = Outer(
+        label  = "a label that is fairly long",
+        first  = Inner(width = 1000000, height = 2000000, depth = 3000000),
+        second = Inner(width = 1000000, height = 2000000, depth = 3000000),
+        third  = Inner(width = 1, height = 2, depth = 3),
+    )
+    configure_everything(
+        "a label that is fairly long",
+        setting(1000000, name = "first setting value"),
+        setting(2000000, name = "second setting value"),
+        setting(3, name = "third"),
+    )
+    // the controls: the last argument is no literal, or the arguments before it cannot break
+    let zeroed = Holder(
+        label        = "a label",
+        first_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "map"),
+        second_arena = #alloc mem::Arena.create(64 * mem::MB, name = "other"),
+        third_arena  = mem::Arena.zero(),
+    )
+    let unnamed = Holder(
+        label        = "a label",
+        first_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "map"),
+        second_arena = #alloc mem::Arena.create(64 * mem::MB, name = "other"),
+        third_arena  = #alloc mem::Arena.create(64 * mem::MB),
+    )
+    configure_everything(
+        "a label that is fairly long",
+        "another label that is long",
+        "yet another label that is long, really",
+        setting(3, name = "third"),
+    )
+    // a short head still hugs a literal written broken
+    mut rows.push(mut allocator, Outer(
+        label  = "a label that is fairly long",
+        first  = first_inner,
+        second = second_inner,
+        third  = third_inner,
+    ))
+}

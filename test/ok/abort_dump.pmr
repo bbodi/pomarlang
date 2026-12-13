@@ -1,0 +1,52 @@
+// #dump e writes e and each part of it to stderr, as a failing assert does, and has e's value:
+// it goes in front of any expression, and the program runs as it would without it.
+struct P { x: int, y: int }
+own struct Conn { id: int }
+
+fn square(value: int)      -> int { return value * value }
+fn peek  (conn: *Conn) -> int { return conn.id }
+fn close(conn: own Conn) -> int {
+    let conn_id = conn.id
+    #unsafe forget(own conn)
+    return conn_id
+}
+fn Conn.open(id: int) -> own Conn {
+    let own conn = Conn(id = id)
+    return #dump own conn
+}
+fn bump_all(allocator: *mut mem::Allocator, numbers: *mut Array[int]) -> int {
+    let long_flag        = if #dump numbers.len() > 2 then 1 else 0
+    set #dump numbers[0] = 40
+    push(#dump mut numbers, mut allocator, 7)
+    return #dump long_flag + numbers[0]
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let a        = 3
+    let point    = P(x = 4, y = 5)
+    let greeting = "hi"
+    let message  = fmt(&mut memory, "own ", a)
+    #dump a
+    #dump a + square(point.x) * 2
+    #dump false and a > 1
+    let y     = #dump greeting.len() * 2
+    let b: u8 = #dump 7
+    if #dump greeting.len() > 1 and point.y == 5 {
+        println("in if ", y, " ", b)
+    }
+    let mut step = 0
+    while #dump step < 1 { set step += 1 }
+    println(square(#dump point.x) + #dump y)
+    #dump message
+    println("still mine: ", message)
+    let own conn = #dump Conn.open(9)
+    println(peek(#dump &conn), " ", close(#dump own conn))
+    let mut numbers = #alloc Array[int].with_cap(&mut memory, 4)
+    push(&mut numbers, &mut memory, 1)
+    push(&mut numbers, &mut memory, 2)
+    push(&mut numbers, &mut memory, 3)
+    println(bump_all(&mut memory, &mut numbers), " ", numbers)
+    panic("end")
+}

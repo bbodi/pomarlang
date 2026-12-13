@@ -1,0 +1,17 @@
+// Optional raw pointers in fields participate in the debug reset check.
+struct Holder { pointer: ?*mut int }
+fn save(h: *mut Holder, allocator: *mut mem::Allocator) {
+    set h.pointer = some(#unsafe mem::alloc[int](mut allocator, 1))
+}
+#alloc fn main() {
+    println("start")
+    let mut storage_arena      = #alloc mem::Arena.create(64 * mem::KB, name = "storage")
+    let mut storage            = mut storage_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut holders            = Array[Holder].with_len(&mut storage, 1)
+    save(&mut holders[0], &mut frame_memory)
+    mut frame_memory_arena.free_all()
+    let target = holders[0].pointer orelse panic("missing pointer")
+    println(*target)
+}

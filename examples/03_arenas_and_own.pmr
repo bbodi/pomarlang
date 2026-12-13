@@ -1,0 +1,50 @@
+// 03_arenas_and_own: #alloc setup, explicit bounded arenas, temp scratch, and linear own handles.
+//
+// Run (it reads data/alice.txt): cd examples && pomar run 03_arenas_and_own.pmr
+
+import "std/os"
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB, name = "work")
+    let mut allocator = mut arena.allocator()
+
+    let stats = count_words(&mut arena, &mut allocator, "data/alice.txt") orelse err {
+        println("failed to read data/alice.txt: ${err}")
+        return
+    }
+    println("lines=${stats.lines} words=${stats.words} bytes=${stats.bytes}")
+}
+
+struct Stats {
+    lines: int,
+    words: int,
+    bytes: int,
+}
+
+fn count_words(arena: *mut mem::Arena, allocator: *mut mem::Allocator, path: Str) -> Stats | os::FsError {
+    let own file    = os::File.open(path) orelse return
+    let own scratch = mut arena.temp_begin()
+    let raw = mut file.read_all(mut allocator) orelse err {
+        mem::temp_end(own scratch)
+        os::close(own file)
+        return err
+    }
+    os::close(own file)
+
+    let text  = Str.from_bytes(raw)
+    let stats = {
+        let mut lines = 0
+        let mut words = 0
+        for line in text.lines() {
+            set lines += 1
+            for word in line.split_byte(c' ') {
+                if word.len() > 0 {
+                    set words += 1
+                }
+            }
+        }
+        Stats(lines = lines, words = words, bytes = raw.len())
+    }
+    mem::temp_end(own scratch)
+    return stats
+}

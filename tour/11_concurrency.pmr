@@ -1,0 +1,57 @@
+// 11: threads and synchronization
+//
+// pomar run tour/11_concurrency.pmr
+//
+// Synchronization types (`Mutex`, `WaitGroup`, `AtomicInt`, `Channel`) embed
+// `NoCopy` so they cannot be copied by value, and operate through `*T` so
+// threads can share them. `spawn` returns `own Thread[R]` and `lock` returns
+// `own Guard`, so joining and unlocking are checked at compile time.
+
+import "std/thread"
+
+struct Hub {
+    lock:      thread::Mutex,
+    done:      thread::WaitGroup,
+    processed: thread::AtomicInt,
+    sum:       int,
+}
+
+struct Task {
+    hub:   *mut Hub,
+    first: int,
+    count: int,
+}
+
+#alloc fn main() {
+    let mut hub = Hub(lock = thread::Mutex(), done = thread::WaitGroup(), processed = thread::AtomicInt(0), sum = 0)
+
+    hub.done.add(2)
+    let own first_worker  = #alloc thread::spawn(worker, Task(hub = &mut hub, first = 1, count = 25))
+    let own second_worker = #alloc thread::spawn(worker, Task(hub = &mut hub, first = 26, count = 25))
+
+    hub.done.wait()
+
+    let a               = thread::join(own first_worker)
+    let b               = thread::join(own second_worker)
+    let total_processed = hub.processed.load()
+    println("workers returned (", a, ", ", b, ")")
+    println("hub.sum = ", hub.sum, ", processed = ", total_processed)
+}
+
+fn worker(mut task: Task) -> int {
+    let partial = {
+        let mut total = 0
+        for offset in 0..task.count {
+            set total += task.first + offset
+            let _ = task.hub.processed.add(1)
+        }
+        total
+    }
+
+    let own guard = task.hub.lock.lock()
+    set task.hub.sum += partial
+    thread::unlock(own guard)
+
+    task.hub.done.done()
+    return partial
+}

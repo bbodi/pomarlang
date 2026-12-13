@@ -1,0 +1,74 @@
+// three or more one-line calls to the same callee line up their arguments in columns
+fn levels(ui: *mut int, status: int) {
+    level_box(ui, "Healthy", "all good", 1, status == 1)
+    level_box(ui, "Watch", "look at it", 2, status == 2)   // a trailing comment stays after the run
+    level_box(ui, "Critical", "act now", 3, status == 3)
+}
+
+// named arguments line up when the names match; a column of numbers lines up to the right
+fn sizes(ui: *mut int) {
+    label(ui, 7, text = "a", size = 12)
+    label(ui, 100, text = "bbbb", size = 9)
+    label(ui, -3, text = "cc", size = 100)
+}
+
+// two calls stay as they are, and so do calls to other callees, lets and blank-line splits
+fn left_alone(a: int, bbbbb: int) {
+    pair(a, 1)
+    pair(bbbbb, 2)
+
+    pair(a, 1)
+    other(bbbbb, 2)
+    pair(a, 3)
+    let sum = add(a, bbbbb)
+}
+
+// a line with an argument far wider than the rest leaves the run, and the pieces around it are runs
+fn outlier() {
+    put("aa", 1)
+    put("bbb", 2)
+    put("c", 3)
+    put("a string much much wider than the others", 4)
+    put("dd", 5)
+    put("e", 6)
+}
+
+// arguments padded must be plain values: a literal, a name or a path, after -, & or mut; the last may be anything
+fn checks(a: int, b: int) {
+    expect(a == 1, "one")
+    expect(near(a, add(b, 1000)), "near")
+    expect(b, "b")
+    put(&mut a, -1, Color.Red)
+    put(&mut b, 22, near(a, b))
+    put(&mut a, 333, a + b)
+}
+
+// array items that are one-line calls line up like call statements
+struct Want { env: Str, r: int }
+let WANTS: Array[Want] = [
+    Want(env = "PGUSER", r = 1),
+    Want(env = "PGPASSWORD", r = 22),
+    Want(env = "CH_USER", r = 333),
+    Want(env = "CH_PASSWORD", r = 4),
+    Want(env = "BETH_PGPASSWORD", r = 55),
+]
+fn rows() {
+    let xs = [
+        row("apple", 1, true),
+        row("banana", 22, false),
+        row("cherry", 3, true),
+        row("dragonfruit", 44, false),
+        row("elderberry", 5, true),
+    ]
+}
+
+// a blank line between items stays and ends the run: each group lines up alone
+let GROUPS: Array[Want] = [
+    Want(env = "PGUSER", r = 1),
+    Want(env = "PGPASSWORD", r = 22),
+    Want(env = "PG2USER", r = 3),
+
+    Want(env = "BETH_CH_PASSWORD", r = 4),
+    Want(env = "BETH_CH_USER", r = 55),
+    Want(env = "BETH_PGUSER", r = 6),
+]

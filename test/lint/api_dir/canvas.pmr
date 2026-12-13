@@ -1,0 +1,27 @@
+// canvas: another module that takes and returns shape::Shape.
+import "shape"
+
+// Where shapes are drawn.
+pub struct Canvas { pub drawn: int }
+
+// Draws shape on canvas: a header too long for one line, which pomar api still prints on one.
+pub fn paint(
+    canvas:                       *mut Canvas,
+    shape:                        shape::Shape,
+    times_to_repeat_the_painting: int,
+    offset_from_the_left_edge:    int,
+) {
+    set canvas.drawn += shape.area() * times_to_repeat_the_painting + offset_from_the_left_edge
+}
+// The biggest shape that fits.
+pub fn biggest(canvas: *Canvas) -> shape::Shape { return shape::Shape(side = canvas.drawn) }
+// Adds shape to canvas: a hook on Canvas, which only also takes a Shape.
+pub #impl(op::add) fn add(canvas: Canvas, shape: shape::Shape) -> Canvas {
+    return Canvas(drawn = canvas.drawn + shape.area())
+}
+
+// A frame drawn around a shape.
+pub struct Frame { pub margin: int }
+
+// The frame around shape: declared on Frame, so not called on a Shape.
+pub fn Frame.around(shape: shape::Shape) -> Frame { return Frame(margin = shape.side) }

@@ -1,0 +1,67 @@
+// []T is Slice[T] and []mut T is Slice[T, mut]: the element type follows the brackets, as in [4]int.
+
+import "std/os"
+
+error Empty {}
+
+struct Window { cells: []mut int, rows: [][]int }
+
+fn total(numbers: []int) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+fn bump(mut numbers: []mut int) { for mut item in mut numbers { set *item += 1 } }
+fn head    (numbers: []int)         -> []int     { return numbers.slice(0, 2) }
+fn tail_mut(mut numbers: []mut int) -> []mut int { return mut numbers.slice(1, numbers.len) }
+fn first(numbers: []int) -> int | Empty {
+    if numbers.len == 0 { return Empty() }
+    return numbers[0]
+}
+fn longest(words: []Str) -> ?[]u8 {
+    let mut best: ?[]u8 = none
+    for word in words {
+        if let b = best {
+            if b.len >= word.len() { continue }
+        }
+        set best = some(word.as_bytes())
+    }
+    return best
+}
+fn shrink(view: *mut []int) { set view.len -= 1 }   // a pointer to a slice: the header itself
+fn count(entries: []os::DirEntry) -> int { return entries.len }
+
+// generic over the slice's own mutability
+fn at2[T, m](mut items: []m T, index: int) -> *m T { return &m items[index] }
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(mem::MB)
+    let mut arena_allocator = mut arena.allocator()
+    let mut a               = Array[int].with_cap(&mut arena_allocator, 8)
+    for i in 0..6 { mut a.push(&mut arena_allocator, i) }
+    println(total(a), " ", total(head(a)), " ", first(a) orelse -1, " ", first(a.slice(0, 0)) orelse -1)
+    bump(&mut a)
+    let mut w = tail_mut(mut a.slice(0, 4))
+    set *at2(mut w, 0) = 50
+    println(a[0], " ", a[1], " ", *at2(a, 2), " ", w.len)
+    shrink(&mut w)
+    println(w.len, " ", a.len())
+
+    let fixed            = [3]int[7, 8, 9]
+    let read_only: []int = fixed.slice(0, 3)
+    let pair             = [2][]int[read_only, head(a)]
+    let mut win = Window(cells = mut a.slice(0, 2), rows = pair.slice(0, 2))
+    set win.cells[1] = 99
+    println(a[1], " ", win.rows[0][2], " ", win.rows[1].len, " ", total(win.rows[1]))
+
+    let mut kept = Array[[]int].with_cap(&mut arena_allocator, 2)
+    mut kept.push(&mut arena_allocator, clone(&mut arena_allocator, read_only))
+    println(kept[0][1], " ", #sizeof([]int) == #sizeof(Slice[int]))
+
+    let words = [3]Str["a", "pear", "fig"]
+    if let b = longest(words) {
+        println(Str.from_bytes(b))
+    }
+    let entries = Array[os::DirEntry].with_cap(&mut arena_allocator, 1)
+    println(count(entries))
+}

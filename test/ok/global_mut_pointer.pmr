@@ -1,0 +1,40 @@
+// A *mut kept in a global reads as *T; read through #unsafe &mut it comes back as *mut.
+// mem::new takes a plain struct that holds a *mut, and an own value.
+struct Counter { hits: int }
+struct Hook    { counter: *mut Counter, step: int }
+own struct Guard { counter: *mut Counter }
+
+#unsafe let mut SHARED: ?*mut Counter = none
+#unsafe let mut HOOK: ?*mut Hook      = none
+
+fn shared() -> *mut Counter {
+    return *(#unsafe &mut SHARED) orelse panic("not set")
+}
+
+fn hook() -> *mut Hook {
+    let mut slot = #unsafe &mut HOOK
+    return *slot orelse panic("not set")
+}
+
+fn bump(counter: *mut Counter, step: int) { set counter.hits += step }
+
+fn release(guard: own Guard) {
+    let mut counter = guard.counter
+    bump(mut counter, 100)
+    #unsafe forget(own guard)
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::KB, name = "test")
+    let mut allocator = mut arena.allocator()
+    let mut counter   = #unsafe mem::new(&mut allocator, Counter(hits = 0))
+    #unsafe set SHARED = some(counter)
+    #unsafe set HOOK   = some(#unsafe mem::new(&mut allocator, Hook(counter = counter, step = 10)))
+
+    bump(mut shared(), 1)
+    let mut fired = hook()
+    bump(mut fired.counter, fired.step)
+    let mut guard = #unsafe mem::new(&mut allocator, own Guard(counter = counter))
+    release(own #unsafe mem::move_out(guard))
+    println(SHARED == none, " ", counter.hits)
+}

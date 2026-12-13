@@ -1,0 +1,56 @@
+// Array, Map and String are made with functions of the type: with_cap and with_len, declared #builtin in the prelude.
+fn make[T](allocator: *mut mem::Allocator, capacity: int) -> Array[T] {
+    return Array[T].with_cap(mut allocator, capacity)
+}
+
+fn zeros[T](allocator: *mut mem::Allocator, count: int) -> Array[T] { return Array[T].with_len(mut allocator, count) }
+
+struct Holder { items: Array[Str], names: Map[Str, int] }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a = {
+        let mut a = Array[int].with_cap(&mut memory, 8)
+        push(&mut a, &mut memory, 5)
+        a
+    }
+    println(len(a), " ", cap(a))
+
+    let mut z = Array[u8].with_len(&mut memory, 4)
+    set z[2] = 9
+    println(len(z), " ", cap(z), " ", z[0], " ", z[2])
+
+    let mut nested = Array[Array[int]].with_cap(&mut memory, 2)
+    push(&mut nested, &mut memory, make[int](&mut memory, 3))
+    push(&mut nested[0], &mut memory, 7)
+    println(len(nested), " ", nested[0][0])
+    println(len(zeros[f64](&mut memory, 3)), " ", cap(zeros[i32](&mut memory, 5)))
+
+    let mut table = Map[Str, int].with_cap(&mut memory, 16)
+    put(&mut table, &mut memory, "x", 1)
+    put(&mut table, &mut memory, "y", 2)
+    println(len(table), " ", get(table, "y") orelse 0)
+
+    let mut text = String.with_cap(&mut memory, 32)
+    push_str(&mut text, &mut memory, "hello")
+    push(&mut text, &mut memory, 33)
+    println(text, " ", len(text), " ", cap(text))
+
+    // a size that is computed, in a struct literal, as an argument
+    let h = Holder(
+        items = Array[Str].with_cap(&mut memory, len(a) + 2),
+        names = Map[Str, int].with_cap(&mut memory, cap(a)),
+    )
+    println(cap(h.items), " ", len(h.names))
+    println(cap(Array[int].with_cap(&mut memory, len(Array[u8].with_len(&mut memory, 6)))))
+
+    // a constructor in temporary memory
+    let own before = mut memory_arena.temp_begin()
+    let tmp = String.with_cap(&mut memory, 8)
+    println(cap(tmp))
+    mem::temp_end(own before)
+    let empty = Array[int].with_cap(&mut memory, 0)
+    println(len(empty), " ", cap(empty))
+}

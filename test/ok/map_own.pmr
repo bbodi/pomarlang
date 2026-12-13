@@ -1,0 +1,21 @@
+// A Map of own values: set m[k] = own v fills a new key, replace swaps, for k, v in consume(own m) empties it.
+own struct Conn { fd: int }
+fn close(conn: own Conn) {
+    println("close ", conn.fd)
+    #unsafe forget(own conn)
+}
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own conns = Map[Str, own Conn].with_cap(&mut memory, 4)
+    set conns["a"] = own Conn(fd = 1)
+    set conns["b"] = own Conn(fd = 2)
+    let own old = mem::replace(&mut conns["a"], own Conn(fd = 3))
+    close(own old)
+    println(conns["a"].fd, " ", conns["b"].fd, " ", len(conns))
+    for k, conn in consume(own conns) {
+        print(k, ": ")
+        close(own conn)
+    }
+}

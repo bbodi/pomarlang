@@ -1,0 +1,129 @@
+// Large structs passed and returned by value, many arguments of mixed widths, anonymous struct results.
+struct Big {
+    a:          int,
+    b:          int,
+    third:      int,
+    fourth:     int,
+    fifth:      int,
+    sixth:      int,
+    g:          int,
+    h:          int,
+    ninth:      int,
+    tenth:      int,
+    eleventh:   int,
+    twelfth:    int,
+    thirteenth: int,
+    fourteenth: int,
+    fifteenth:  int,
+    sixteenth:  int,
+    tag:        u8,
+    ratio:      f64,
+    name:       Str,
+}
+
+fn Big(seed: int) -> Big {
+    return Big.with_fields(
+        a          = seed,
+        b          = seed + 1,
+        third      = seed + 2,
+        fourth     = seed + 3,
+        fifth      = seed + 4,
+        sixth      = seed + 5,
+        g          = seed + 6,
+        h          = seed + 7,
+        ninth      = seed + 8,
+        tenth      = seed + 9,
+        eleventh   = seed + 10,
+        twelfth    = seed + 11,
+        thirteenth = seed + 12,
+        fourteenth = seed + 13,
+        fifteenth  = seed + 14,
+        sixteenth  = seed + 15,
+        tag        = 9,
+        ratio      = 0.5,
+        name       = "big",
+    )
+}
+
+fn sum(x: Big) -> int {
+    return x.a +
+        x.b +
+        x.third +
+        x.fourth +
+        x.fifth +
+        x.sixth +
+        x.g +
+        x.h +
+        x.ninth +
+        x.tenth +
+        x.eleventh +
+        x.twelfth +
+        x.thirteenth +
+        x.fourteenth +
+        x.fifteenth +
+        x.sixteenth
+}
+
+fn modify(x: Big) -> Big {
+    let mut y = x
+    set y.a         = -1
+    set y.sixteenth = -2
+    set y.tag       = 200
+    return y
+}
+
+fn through(x: Big, y: Big) -> Big {
+    return modify(if x.a > y.a then x else y)
+}
+
+fn many(
+    a:            int,
+    b:            u8,
+    short_value:  i16,
+    double_value: f64,
+    flag:         bool,
+    int_value:    i32,
+    g:            Str,
+    h:            u64,
+    float_value:  f32,
+    plain_int:    int,
+    ushort_value: u16,
+    byte_value:   i8,
+) -> int {
+    let mut r = a + b + short_value + int_value + plain_int + ushort_value + byte_value
+    if flag {
+        set r += 1000
+    }
+    set r += #cast(int, double_value)
+    set r += g.len()
+    set r += #cast(int, h)
+    set r += #cast(int, float_value)
+    return r
+}
+
+fn bounds(numbers: *Array[int]) -> struct { lo: int, hi: int } {
+    let mut lo = numbers[0]
+    let mut hi = numbers[0]
+    for x in numbers {
+        if x < lo {
+            set lo = x
+        }
+        if x > hi {
+            set hi = x
+        }
+    }
+    return struct(lo = lo, hi = hi)
+}
+
+fn main() {
+    let x = Big(1)
+    let y = Big(100)
+    println(sum(x), " ", sum(y))
+    let z = through(x, y)
+    println(z.a, " ", z.b, " ", z.sixteenth, " ", z.tag, " ", z.name)
+    println(x.a, " ", y.a, " ", y.tag)
+    println(sum(modify(x)))
+    println(many(1, 2, -3, 4.9, true, 5, "abcdef", 7, 8.5, 9, 10, -11))
+    let limits = bounds(&[5, -2, 9, 3])
+    println(limits.lo, " ", limits.hi)
+}

@@ -1,0 +1,10 @@
+// A bad type in a generic signature or in a generic struct's fields is reported per instance, with a note naming it.
+fn gen[T](a: Foo, b: T) {}       // error: unknown type Foo
+struct Box[T] { x: T, y: Bar }   // error: unknown type Bar
+
+fn main() {
+    gen(1, 2)                     // error: in gen[int], instantiated here
+    gen(1, "s")                   // error: in gen[Str], instantiated here
+    let a = Box(x = 1, y = 2)     // error: in Box[int], instantiated here
+    let b = Box(x = "s", y = 2)   // error: in Box[Str], instantiated here
+}

@@ -1,0 +1,37 @@
+// Matching mistakes on enums and error sets.
+error NotFound
+error Permission
+error BadLine { line: int }
+error IoError = NotFound | Permission
+error Other
+
+enum Dir { North, South, East }
+enum Packet { Empty, Ping: int }
+
+fn missing_arm(d: Dir) -> int {
+    return if d as Dir.{   // error: Dir.East not handled
+        North => 1
+        South => 2
+    }
+}
+
+fn error_arm(e: IoError) -> int {
+    return if e as IoError.{   // error: Permission not handled
+        NotFound => 1
+    }
+}
+
+fn not_a_member() -> int | IoError {
+    return BadLine(line = 1)   // error: BadLine is not in IoError
+}
+
+fn wrong_arm(d: Dir) -> int {
+    return if d as Dir.{
+        North => 1
+        South => 2
+        East  => 3
+        West  => 4   // error: West
+    }
+}
+
+fn main() {}

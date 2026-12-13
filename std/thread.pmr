@@ -1,0 +1,279 @@
+// Threads and channels, with atomics, a mutex, a condition variable and a wait group.
+//
+//     struct Job { jobs: Channel[int], rows: Channel[Row] }
+//     fn work(j: Job) -> int { ... }                       // a plain function of one parameter
+//
+//     let own t = #alloc thread::spawn(work, Job(jobs = jobs, rows = rows))   // work runs on a thread of its own
+//     let n = thread::join(own t)                          // waits, and hands over work's result
+//
+// A thread runs a named function with one argument. There are no closures, so a thread shares only what
+// its argument carries, and the argument must carry every allocator or arena the thread uses: no thread has
+// an implicit arena. A pointer to the caller's memory is fine as long as the caller joins the thread
+// before that memory ends. A Thread is own, so the compiler makes sure it is joined or detached, but keeping
+// the memory alive is the caller's job.
+//
+// join and channels copy only the bits of a value, so a pointer inside it still points into its original
+// allocator. The sender must keep that memory alive until the receiver has finished with it.
+//
+// A value that several threads change should be an AtomicInt or an AtomicBool. Every read and write of one
+// is whole, so threads share it by a plain pointer or as a plain global, with no mut and no #unsafe.
+//
+//     let STOP = thread::AtomicBool(false)                 // a global any thread may set
+//     fn work(j: Job) -> int { while not STOP.load() { j.done.add(1) }  return 0 }   // done: *thread::AtomicInt
+//
+// Under --target wasm there is only one thread. spawn runs the function to its end before it returns, and
+// join hands over the result. A channel operation that would make a thread wait there panics with
+// "deadlock".
+//
+// The compiler implements Thread, Channel and every function marked #builtin here itself, so these
+// declarations are their only reference.
+
+import "std/math"
+
+#link("rt_atomic_add")   extern fn rt_atomic_add (p: *mut int, n: int) -> int
+#link("rt_atomic_load")  extern fn rt_atomic_load(p: *int)             -> int
+#link("rt_atomic_store") extern fn rt_atomic_store(p: *mut int, v: int)
+#link("rt_atomic_swap")  extern fn rt_atomic_swap(p: *mut int, v: int)                -> int
+#link("rt_atomic_cas")   extern fn rt_atomic_cas (p: *mut int, expected: int, v: int) -> int
+
+#link("rt_wait_word") extern fn rt_wait_word(word: *int, expected: int)
+#link("rt_wake_word") extern fn rt_wake_word(word: *int, all: int)
+
+// A running thread whose function returns R.
+// Thread is own: call join or detach on every path.
+pub #builtin own struct Thread[R]
+
+// A queue of messages passed between threads, with room for a fixed number of them.
+// A Channel is a handle: copies of it are the same channel. Its queue lives in the arena it was made in.
+// A channel of own messages (Channel[own File], Channel[own Conn | DbError]) is itself own. Threads share
+// it as a *Channel, send takes own x, and the receiver must consume each message it gets. End the channel with
+// for message in consume(own channel) { }, which hands out what is left until the channel is closed and
+// empty.
+pub #builtin struct Channel[T]
+
+// Starts a new thread that runs work(arg), and returns its Thread.
+// Write it as #alloc thread::spawn(work, job), where work is a function's name or any *fn of one parameter.
+// arg is passed as in a call of work, with its marks: own x when work takes own A, &mut x when it takes *mut A.
+// panics: 63 threads are already running, or the OS cannot start one
+// cost: the OS allocates a 64 MiB stack for the thread
+pub #alloc #builtin fn spawn[A, R](work: *fn(A) -> R, arg: A) -> own Thread[R]
+
+// Waits for the thread to end and returns its function's result.
+// The result is copied as bits, so its buffers are not moved.
+// cost: a bit copy of the result, no allocation
+pub #builtin fn join[R](thread: own Thread[R]) -> R
+
+// Lets the thread run on with nobody to join it; its slot and record go back when it ends.
+// For a worker that runs until the program exits, or one stuck in a call that cannot be cancelled.
+// Its result is dropped, so R cannot be own, and its argument cannot point into the caller's frame.
+// cost: no allocation
+pub #builtin fn detach[R](thread: own Thread[R])
+
+// Makes a channel with room for cap messages, with its queue in allocator.
+// Copies of the channel share the same queue.
+// panics: cap is below 1
+// cost: cap slots in allocator; no per-message buffers
+pub #builtin fn Channel.make[T](allocator: *mut mem::Allocator, cap: int) -> Channel[T]
+
+// Puts x on the channel, waiting while the channel is full.
+// A plain x is copied; an own x is handed over (write own x).
+// panics: the channel is closed; under wasm, the channel is full (deadlock)
+// cost: a bit copy of x, no allocation
+pub #builtin fn send[T](channel: *Channel[T], x: T)
+
+// Takes the oldest message, waiting while the channel is empty. Gives none once the channel is closed and
+// empty.
+// panics: under wasm, the channel is empty and open (deadlock)
+// cost: a bit copy of the message, no allocation
+pub #builtin fn recv[T](channel: *Channel[T]) -> ?T
+
+// Takes the oldest message, or gives none if there is none right now. Never waits.
+pub #builtin fn try_recv[T](channel: *Channel[T]) -> ?T
+
+// Closes the channel, so no more messages can be sent.
+// After that, recv on the empty channel gives none and a for loop over the channel ends.
+// panics: the channel is closed already
+pub #builtin fn close[T](channel: *Channel[T])
+
+// Returns the number of messages waiting in the channel.
+pub #builtin fn len[T](channel: *Channel[T]) -> int
+
+// Runs body on every message, as recv gives them, until the channel is closed and empty.
+// This is the loop for x in channel { }.
+// panics: under wasm, the channel is empty and open (deadlock)
+pub #builtin fn each[T](channel: *Channel[T], body: #block(x: T))
+
+// Returns the number of processors that can run threads (1 under wasm).
+pub fn cpu_count() -> int { return cpus() }   // cpus: in thread_unix.pmr, thread_windows.pmr, thread_wasm.pmr
+
+// Adds amount to the int at target as one step that no other thread can split, and returns the value from
+// before the addition.
+pub fn atomic_add(target: *mut int, amount: int) -> int { return #unsafe rt_atomic_add(mut target, amount) }
+
+// Returns the int at target, as the last atomic_add or atomic_store of any thread left it.
+pub fn atomic_load(target: *int) -> int { return #unsafe rt_atomic_load(target) }
+
+// Sets the int at target so that other threads' atomic_load sees the whole new value.
+pub fn atomic_store(target: *mut int, value: int) { #unsafe rt_atomic_store(mut target, value) }
+
+// An int that threads read and change in whole steps.
+// Its functions write through a read-only pointer, so threads share it as a *AtomicInt or a global let, and
+// no write needs a mut mark. It cannot be copied: share it by pointer so every thread uses the same word.
+pub struct AtomicInt { value: int, no_copy: NoCopy }
+
+// A bool that threads read and change in whole steps. Share it like an AtomicInt.
+pub struct AtomicBool { value: int, no_copy: NoCopy }   // 0 or 1
+
+// Makes an AtomicInt that starts at value.
+pub fn AtomicInt(value: int) -> AtomicInt { return AtomicInt.with_fields(value = value, no_copy = NoCopy()) }
+
+// Makes an AtomicBool that starts at value.
+pub fn AtomicBool(value: bool) -> AtomicBool {
+    return AtomicBool.with_fields(value = if value then 1 else 0, no_copy = NoCopy())
+}
+
+// The one place the atomics write through a read-only pointer.
+fn cell(value: *int) -> *mut int { return #cast(*mut int, value) }
+
+// Returns the value, as the last store, add, swap or compare_exchange of any thread left it.
+pub fn load(atomic: *AtomicInt) -> int { return #unsafe rt_atomic_load(&atomic.value) }
+
+// Sets the value so that the next load of every thread sees the whole new value.
+pub fn store(atomic: *AtomicInt, value: int) { #unsafe rt_atomic_store(mut cell(&atomic.value), value) }
+
+// Adds amount as one step that no other thread can split, and returns the value from before the addition.
+pub fn add(atomic: *AtomicInt, amount: int) -> int { return #unsafe rt_atomic_add(mut cell(&atomic.value), amount) }
+
+// Stores value and returns the one it replaced, as one step.
+pub fn swap(atomic: *AtomicInt, value: int) -> int { return #unsafe rt_atomic_swap(mut cell(&atomic.value), value) }
+
+// Stores value only if the atomic still holds expected, as one step. Returns true when it stored.
+pub fn compare_exchange(atomic: *AtomicInt, expected: int, value: int) -> bool {
+    return #unsafe rt_atomic_cas(mut cell(&atomic.value), expected, value) != 0
+}
+
+// Returns the value, as the last store, swap or compare_exchange of any thread left it.
+pub fn load(atomic: *AtomicBool) -> bool { return #unsafe rt_atomic_load(&atomic.value) != 0 }
+
+// Sets the value so that the next load of every thread sees the whole new value.
+pub fn store(atomic: *AtomicBool, value: bool) {
+    #unsafe rt_atomic_store(mut cell(&atomic.value), if value then 1 else 0)
+}
+
+// Stores value and returns the one it replaced, as one step.
+// `if not BUSY.swap(true)` lets only one thread in.
+pub fn swap(atomic: *AtomicBool, value: bool) -> bool {
+    return #unsafe rt_atomic_swap(mut cell(&atomic.value), if value then 1 else 0) != 0
+}
+
+// Stores value only if the atomic still holds expected, as one step. Returns true when it stored.
+pub fn compare_exchange(atomic: *AtomicBool, expected: bool, value: bool) -> bool {
+    return #unsafe rt_atomic_cas(mut cell(&atomic.value), if expected then 1 else 0, if value then 1 else 0) != 0
+}
+
+// A mutual exclusion lock.
+// Share it by pointer, and do not move it while any thread uses it.
+pub struct Mutex { state: AtomicInt }
+
+// Makes an unlocked Mutex.
+pub fn Mutex() -> Mutex { return Mutex.with_fields(state = AtomicInt(0)) }
+
+// A held lock. Guard is own: release it with unlock on every path.
+pub own struct Guard { mutex: *Mutex }
+
+// Acquires the mutex, sleeping while another thread holds it, and returns the Guard that holds it.
+// panics: a wait would deadlock under wasm
+pub fn lock(mutex: *Mutex) -> own Guard {
+    acquire(mutex)
+    return Guard(mutex = mutex)
+}
+
+fn acquire(mutex: *Mutex) {
+    // 0 unlocked, 1 locked, 2 locked with possible sleepers. A woken waiter carries the wake forward.
+    if mutex.state.compare_exchange(0, 1) then return
+    while mutex.state.swap(2) != 0 { #unsafe rt_wait_word(&mutex.state.value, 2) }
+}
+
+// Releases the mutex that guard holds.
+pub fn unlock(guard: own Guard) {
+    release(guard.mutex)
+    #unsafe forget(own guard)
+}
+
+fn release(mutex: *Mutex) {
+    if mutex.state.swap(0) == 2 {
+        #unsafe rt_wake_word(&mutex.state.value, 0)
+    }
+}
+
+// A condition variable. Every thread must guard the condition it waits for with the same mutex.
+pub struct Condvar { generation: AtomicInt }
+
+// Makes a Condvar with no waiters.
+pub fn Condvar() -> Condvar { return Condvar.with_fields(generation = AtomicInt(0)) }
+
+// Waits for a notify, releasing guard's mutex meanwhile and reacquiring it before it returns.
+// Recheck the condition in a loop, because returning does not promise that it holds.
+// panics: a wait would deadlock under wasm
+pub fn wait(condition: *Condvar, guard: *Guard) {
+    let generation = condition.generation.load()
+    release(guard.mutex)
+    #unsafe rt_wait_word(&condition.generation.value, generation)
+    acquire(guard.mutex)
+}
+
+// Wakes one waiting thread, if any.
+pub fn notify_one(condition: *Condvar) {
+    condition.generation.add(1)
+    #unsafe rt_wake_word(&condition.generation.value, 0)
+}
+
+// Wakes every waiting thread.
+pub fn notify_all(condition: *Condvar) {
+    condition.generation.add(1)
+    #unsafe rt_wake_word(&condition.generation.value, 1)
+}
+
+// A counter of outstanding tasks. Register tasks with add before you wait for them.
+pub struct WaitGroup { count: AtomicInt }
+
+// Makes a WaitGroup with no outstanding tasks.
+pub fn WaitGroup() -> WaitGroup { return WaitGroup.with_fields(count = AtomicInt(0)) }
+
+// Registers count more tasks. Call done once for each of them when it finishes.
+// panics: count is negative or the counter overflows
+pub fn add(group: *WaitGroup, count: int) {
+    assert(count >= 0, "negative task count")
+    loop {
+        let before = group.count.load()
+        if count > math::MAX_INT - before then panic("task count overflow")
+        let after = before + count
+        if group.count.compare_exchange(before, after) then return
+    }
+}
+
+// Marks one task finished, and wakes the waiting threads if it was the last one.
+// panics: no task is outstanding
+pub fn done(group: *WaitGroup) {
+    loop {
+        let before = group.count.load()
+        assert(before > 0, "no outstanding task")
+        if group.count.compare_exchange(before, before - 1) {
+            if before == 1 {
+                #unsafe rt_wake_word(&group.count.value, 1)
+            }
+            return
+        }
+    }
+}
+
+// Waits until every registered task is done.
+// Register new tasks on the group only after every waiter has returned.
+// panics: a wait would deadlock under wasm
+pub fn wait(group: *WaitGroup) {
+    loop {
+        let count = group.count.load()
+        if count == 0 then return
+        #unsafe rt_wait_word(&group.count.value, count)
+    }
+}

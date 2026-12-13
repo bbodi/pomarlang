@@ -1,0 +1,74 @@
+// The sieve of Eratosthenes: one byte per candidate in a fixed-capacity array,
+// crossed out in place, then a few statistics over the primes.
+import "std/os"
+
+let LIMIT = 10000000
+
+fn print_list(label: Str, numbers: []int) {
+    print(label, "[")
+    for i, x in numbers {
+        if i > 0 {
+            print(", ")
+        }
+        print(x)
+    }
+    println("]")
+}
+
+#alloc fn main() {
+    let mut sieve_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "sieve_memory")
+    let mut sieve_memory       = mut sieve_memory_arena.allocator()
+
+    let sieved = {
+        let mut flags = Array[u8].with_len(&mut sieve_memory, LIMIT + 1)
+        for k in 2..(LIMIT + 1) { set flags[k] = 1 }
+        let started = os::now()
+        let mut candidate = 2
+        while (candidate * candidate) <= LIMIT {
+            if flags[candidate] == 1 {
+                // Smaller multiples were crossed out by a smaller prime already.
+                let mut multiple = candidate * candidate
+                while multiple <= LIMIT {
+                    set flags[multiple] = 0
+                    set multiple += candidate
+                }
+            }
+            set candidate += 1
+        }
+        struct(flags = flags, started = started)
+    }
+    let finished = os::now()
+
+    let found = {
+        let mut primes        = Array[i32].with_cap(&mut sieve_memory, 700000)
+        let mut by_last_digit = Array[int].with_len(&mut sieve_memory, 10)
+        for k, flag in sieved.flags {
+            if flag == 1 {
+                mut primes.push(&mut sieve_memory, #cast(i32, k))
+                set by_last_digit[k % 10] += 1
+            }
+        }
+        struct(primes = primes, by_last_digit = by_last_digit)
+    }
+    let primes = found.primes
+    let twins  = {
+        let mut twins = 0
+        for k in 1..primes.len() {
+            if (primes[k] - primes[k - 1]) == 2 {
+                set twins += 1
+            }
+        }
+        twins
+    }
+    println(primes.len(), " primes up to ", LIMIT)
+    eprintln("sieve took ", Fixed.from((finished - sieved.started) * 1000.0, 1), " ms")
+    let mut last = Array[int].with_cap(&mut sieve_memory, 10)
+    for k in (primes.len() - 10)..primes.len() { mut last.push(&mut sieve_memory, primes[k]) }
+    print_list("last ten: ", last)
+    println("twin pairs: ", twins)
+    print_list("by last digit: ", found.by_last_digit)
+    // Unsigned arithmetic wraps: a checksum with no overflow checks.
+    let mut h: u32 = 0
+    for prime in primes { set h = wrapping_add(wrapping_mul(h, 31), #cast(u32, prime)) }
+    println("hash ", h)
+}

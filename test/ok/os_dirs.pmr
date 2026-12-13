@@ -1,0 +1,226 @@
+// std/os folders: read_dir, exists, is_dir, is_file, rename, remove_dir, remove_all, make_dir_all,
+// append_file, copy_file, cwd and chdir, getenv and setenv, temp_dir
+import "std/os"
+
+fn why(allocator: *mut mem::Allocator, failure: os::FsError) -> Str {
+    if failure as os::FsError.{
+        NotFound    => return "not found"
+        WriteFailed => return "write failed"
+        OpFailed    => return fmt(mut allocator, failure.op, " failed")
+        DirFailed   => return "dir failed"
+    }
+    return "?"
+}
+
+fn show(allocator: *mut mem::Allocator, path: Str) {
+    let entries = os::read_dir(mut allocator, path) orelse err {
+        println("read_dir: ", why(mut allocator, err))
+        return
+    }
+    let mut line = String.with_cap(mut allocator, 200)
+    for entry in entries {
+        push_str(&mut line, mut allocator, entry.name)
+        if entry.is_dir {
+            push_str(&mut line, mut allocator, "/")
+        }
+        push_str(&mut line, mut allocator, " ")
+    }
+    println("[", entries.len(), "] ", line.as_str())
+}
+
+fn text(allocator: *mut mem::Allocator, path: Str) -> Str {
+    let b = os::read_file(mut allocator, path) orelse err { return "<missing>" }
+    return Str.from_bytes(b)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let root = fmt(&mut memory, os::temp_dir(&mut memory), "/pomar_test_dirs")
+    os::remove_all(&mut memory, root) orelse err {
+        println("cleanup: ", why(&mut memory, err))
+        return
+    }
+    println("fresh: exists ", os::exists(root), ", dir ", os::is_dir(root), ", file ", os::is_file(root))
+
+    // make_dir_all: several levels, twice, a trailing slash
+    let deep = fmt(&mut memory, root, "/a/b/c")
+    os::make_dir_all(deep) orelse {
+        println("make_dir_all failed")
+        return
+    }
+    os::make_dir_all(deep) orelse {
+        println("make_dir_all again failed")
+        return
+    }
+    os::make_dir_all(fmt(&mut memory, root, "/t/")) orelse {
+        println("make_dir_all slash failed")
+        return
+    }
+    println(
+        "a/b dir ",
+        os::is_dir(fmt(&mut memory, root, "/a/b")),
+        ", file ",
+        os::is_file(fmt(&mut memory, root, "/a/b")),
+    )
+
+    // read_dir sorts by bytes: Z before _x before a10 before a2 before the folder b
+    for name in ["a2", "a10", "_x", "Z"] {
+        os::write_file(fmt(&mut memory, root, "/a/", name), name) orelse {
+            println("write failed")
+            return
+        }
+    }
+    show(&mut memory, root)
+    show(&mut memory, fmt(&mut memory, root, "/a"))
+    show(&mut memory, deep)
+    show(&mut memory, fmt(&mut memory, root, "/nope"))
+    show(&mut memory, fmt(&mut memory, root, "/a/b"))
+    os::write_file(fmt(&mut memory, root, "/f.txt"), "x") orelse panic("write_file")
+    show(&mut memory, fmt(&mut memory, root, "/f.txt"))
+    println(
+        "file: exists ",
+        os::exists(fmt(&mut memory, root, "/f.txt")),
+        ", dir ",
+        os::is_dir(fmt(&mut memory, root, "/f.txt")),
+        ", file ",
+        os::is_file(fmt(&mut memory, root, "/f.txt")),
+    )
+
+    // append_file makes the file, then adds
+    let log = fmt(&mut memory, root, "/log.txt")
+    os::append_file(log, "one\n") orelse {
+        println("append failed")
+        return
+    }
+    os::append_file(log, "two\n") orelse {
+        println("append failed")
+        return
+    }
+    os::append_file(log, "") orelse {
+        println("append failed")
+        return
+    }
+    println("log: ", text(&mut memory, log).trim())
+    os::append_file(fmt(&mut memory, root, "/nope/x"), "x") orelse err {
+        println("append: ", why(&mut memory, err))
+    }
+
+    // copy_file: a copy, over an existing file, an empty file, a big one, a missing source
+    let copy_path = fmt(&mut memory, root, "/copy.txt")
+    os::copy_file(&mut memory, log, copy_path) orelse {
+        println("copy failed")
+        return
+    }
+    println("copy: ", text(&mut memory, copy_path).trim())
+    os::write_file(copy_path, "old content that is longer than the new one") orelse panic("write_file")
+    os::copy_file(&mut memory, fmt(&mut memory, root, "/f.txt"), copy_path) orelse {
+        println("copy failed")
+        return
+    }
+    println("over: ", text(&mut memory, copy_path))
+    os::write_file(fmt(&mut memory, root, "/empty"), "") orelse panic("write_file")
+    os::copy_file(&mut memory, fmt(&mut memory, root, "/empty"), copy_path) orelse {
+        println("copy failed")
+        return
+    }
+    println("empty copy: ", os::file_size(copy_path) orelse -1, " bytes")
+    let big = {
+        let mut big = String.with_cap(&mut memory, 200000)
+        for i in 0..200000 { push(&mut big, &mut memory, #cast(u8, 97 + (i % 26))) }
+        big
+    }
+    os::write_file(fmt(&mut memory, root, "/big"), big.as_str()) orelse panic("write_file")
+    os::copy_file(&mut memory, fmt(&mut memory, root, "/big"), copy_path) orelse {
+        println("copy failed")
+        return
+    }
+    println("big copy same: ", text(&mut memory, copy_path) == big.as_str())
+    os::copy_file(&mut memory, fmt(&mut memory, root, "/nope"), copy_path) orelse err {
+        println("copy: ", why(&mut memory, err))
+    }
+
+    // rename: a file, a folder with its content, onto a missing parent, a missing source
+    os::rename(copy_path, fmt(&mut memory, root, "/moved.txt")) orelse {
+        println("rename failed")
+        return
+    }
+    println("renamed: old ", os::exists(copy_path), ", new ", os::exists(fmt(&mut memory, root, "/moved.txt")))
+    os::rename(fmt(&mut memory, root, "/a"), fmt(&mut memory, root, "/z")) orelse {
+        println("rename dir failed")
+        return
+    }
+    println("dir moved: ", os::exists(fmt(&mut memory, root, "/a")), " ", os::is_file(fmt(&mut memory, root, "/z/a10")))
+    os::rename(fmt(&mut memory, root, "/gone"), fmt(&mut memory, root, "/x")) orelse err {
+        println("rename: ", why(&mut memory, err))
+    }
+    os::rename(log, fmt(&mut memory, root, "/no/parent/log")) orelse err {
+        println("rename: ", why(&mut memory, err))
+    }
+
+    // remove_dir: only an empty one
+    os::remove_dir(fmt(&mut memory, root, "/z")) orelse err {
+        println("remove_dir: ", why(&mut memory, err))
+    }
+    os::remove_dir(fmt(&mut memory, root, "/z/b/c")) orelse {
+        println("remove_dir failed")
+        return
+    }
+    os::remove_dir(fmt(&mut memory, root, "/z/b/c")) orelse err {
+        println("remove_dir again: ", why(&mut memory, err))
+    }
+    os::remove_dir(fmt(&mut memory, root, "/t")) orelse {
+        println("remove_dir failed")
+        return
+    }
+    show(&mut memory, root)
+
+    // cwd and chdir: relative paths follow
+    let before = os::cwd(&mut memory) orelse err {
+        println("cwd failed")
+        return
+    }
+    os::chdir(fmt(&mut memory, root, "/z")) orelse {
+        println("chdir failed")
+        return
+    }
+    println("in z: ", os::is_file("a10"), ", b is dir ", os::is_dir("b"), ", root dir ", os::is_dir(root))
+    let inside = os::cwd(&mut memory) orelse err {
+        println("cwd failed")
+        return
+    }
+    println("cwd ends with z: ", inside.ends_with("z"))
+    os::chdir("nope") orelse err {
+        println("chdir: ", why(&mut memory, err))
+    }
+    os::chdir(before) orelse {
+        println("chdir back failed")
+        return
+    }
+    println("back: ", (os::cwd(&mut memory) orelse "") == before)
+
+    // the environment
+    println("unset: ", (os::getenv(&mut memory, "POMAR_TEST_NO_SUCH_VAR") orelse "none"))
+    #alloc os::setenv("POMAR_TEST_VAR", "va lue=1") orelse println("setenv failed")
+    println("set: ", (os::getenv(&mut memory, "POMAR_TEST_VAR") orelse "") == "va lue=1")
+    println("get: ", os::getenv(&mut memory, "POMAR_TEST_VAR") orelse "none")
+    #alloc os::setenv("POMAR_TEST_VAR", "second") orelse println("setenv failed")
+    println("again: ", os::getenv(&mut memory, "POMAR_TEST_VAR") orelse "none")
+    println("temp_dir is a folder: ", os::is_dir(os::temp_dir(&mut memory)))
+
+    // remove_all: a tree, one already gone, a plain file
+    os::remove_all(&mut memory, root) orelse err {
+        println("remove_all: ", why(&mut memory, err))
+        return
+    }
+    println("removed: ", os::exists(root))
+    os::remove_all(&mut memory, root) orelse err {
+        println("remove_all again: ", why(&mut memory, err))
+    }
+    os::write_file(root, "file") orelse panic("write_file")
+    os::remove_all(&mut memory, root) orelse err {
+        println("remove_all file: ", why(&mut memory, err))
+    }
+    println("removed file: ", os::exists(root))
+}

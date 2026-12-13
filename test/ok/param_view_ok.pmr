@@ -1,0 +1,39 @@
+// Next to the view rule: a function may hand back a part of the []T it was given, an element of a parameter's
+// buffer may leave, and a view of one element type cannot come back as a value that holds no such view.
+struct Row { items: Slice[int], count: int }
+
+fn items_in(allocator: *mut mem::Allocator, items: []int) -> Slice[int] {
+    let out: Array[int] = items.iter().map_into_array(mut allocator, { item => item * 10 })
+    return out
+}
+fn Row(allocator: *mut mem::Allocator, count: int, items: []int) -> Row {
+    return Row.with_fields(items = items_in(mut allocator, items), count = count)
+}
+fn first (names: []Str)      -> Str        { return names[0] }
+fn middle(items: Slice[int]) -> Slice[int] { return items.slice(1, len(items) - 1) }
+fn joined(allocator: *mut mem::Allocator, parts: Slice[Str]) -> Str {
+    let mut text = String.with_cap(mut allocator, 16)
+    for part in parts { push_str(&mut text, mut allocator, part) }
+    return text.as_str()
+}
+fn all_but_first(allocator: *mut mem::Allocator, parts: []Str) -> Str {
+    return joined(mut allocator, parts.slice(1, len(parts)))   // a Str holds no view of a buffer of Strs
+}
+fn identity(x: int) -> int { return x }
+
+#alloc fn main() {
+    let mut arena   = #alloc mem::Arena.create(64 * mem::KB)
+    let mut a       = mut arena.allocator()
+    let mut rows    = Array[Row].with_cap(&mut a, 2)
+    let mut numbers = Array[int].with_cap(&mut a, 2)
+    push(&mut numbers, &mut a, identity(4))
+    push(&mut numbers, &mut a, identity(5))
+    push(&mut rows,    &mut a, Row(&mut a, 1, numbers))
+    println(rows[0].items[0], " ", rows[0].items[1], " ", rows[0].count)
+    let names = ["ab", "cd", "ef"]
+    println(first(names), " ", all_but_first(&mut a, names))
+    let mut buf = Array[int].with_cap(&mut a, 4)
+    for i in 0..4 { push(&mut buf, &mut a, i) }
+    let inner = middle(buf)
+    println(len(inner), " ", inner[0])
+}

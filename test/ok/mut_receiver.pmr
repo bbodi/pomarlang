@@ -1,0 +1,50 @@
+// mut x.f() marks x, the receiver of the chain's first call: &mut x for a value, mut p for a *mut pointer
+struct P { x: int }
+struct Bag { items: Array[int] }
+struct Grid { rows: Array[Array[int]] }
+
+fn bump(point: *mut P) { set point.x += 1 }
+fn add(allocator: *mut mem::Allocator, numbers: *mut Array[int], value: int) { mut numbers.push(mut allocator, value) }
+fn fill_bag(allocator: *mut mem::Allocator, b: *mut Bag) { mut b.items.push(mut allocator, 7) }
+fn row_mut  (g: *mut Grid, index: int) -> *mut Array[int] { return &mut g.rows[index] }
+fn first_mut(points: *mut Array[P])    -> *mut P          { return &mut points[0] }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut numbers = Array[int].with_cap(&mut memory, 8)
+    mut numbers.push(&mut memory, 1)
+    add(&mut memory, &mut numbers, 2)
+    mut numbers.push(&mut memory, 3)
+    mut numbers.sort_by({ left, right => left > right })
+    println(numbers)
+
+    let mut b = Bag(items = Array[int].with_cap(&mut memory, 4))
+    fill_bag(&mut memory, &mut b)
+    mut b.items.push(&mut memory, 8)
+    println(b.items)
+
+    let mut points = clone(&mut memory, [P(x = 1), P(x = 2)])
+    bump(mut points.first_mut())   // the mut also hands on the *mut the chain gives
+    println(points[0].x, " ", points[1].x)
+
+    let mut g = Grid(
+        rows = clone(&mut memory, [Array[int].with_cap(&mut memory, 2), Array[int].with_cap(&mut memory, 2)]),
+    )
+    (mut g.row_mut(1)).push(&mut memory, 5)   // the parentheses keep the mut on row_mut; push takes the *mut it gives
+    mut g.rows[0].push(&mut memory, 4)
+    println(g.rows)
+
+    let mut counts = Map[Str, int].with_cap(&mut memory, 4)
+    let old = mut counts.put(&mut memory, "a", 1)
+    mut counts.put(&mut memory, "a", 2)
+    println(old == none, " ", counts["a"])
+
+    (mut numbers.slice(0, 2)).fill(0)     // the writable view slice gives, written by fill
+    println(numbers)
+    let mut w = mut numbers.slice(0, 2)   // a writable view
+    set w[0]   = 9
+    let popped = mut numbers.pop() orelse -1
+    println(numbers, " ", popped)
+}

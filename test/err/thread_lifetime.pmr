@@ -1,0 +1,12 @@
+// A Thread must be joined, and cannot outlive the memory its argument may point into.
+import "std/thread"
+
+struct Acc { total: *mut int }
+fn add(a: *mut Acc) { set *a.total += 1 }
+fn work(x: int) -> int { return x }
+
+#alloc fn forgotten() {
+    let own t = #alloc thread::spawn(work, 1)   // error: t not consumed
+}
+
+#alloc fn main() { #alloc forgotten() }

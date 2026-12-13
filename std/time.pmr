@@ -1,0 +1,195 @@
+// A monotonic clock for measuring time, after Go's time.Since and Rust's Instant, plus the wall clock and
+// calendar dates.
+//
+// An Instant is a point on the clock and a Duration is a length of time. Both hold whole nanoseconds, so the
+// difference of two Instants loses nothing, and a Duration prints itself in the unit that fits.
+// The clock is the one os::now reads, which gives seconds as an f64. Use os::now for a plain number and this
+// module for arithmetic and output.
+// unix_nanos and utc_offset give the wall clock and the time zone, for dates and log lines. A Date is a
+// calendar day (proleptic Gregorian, no time zone), and Date.today reads it from them.
+//
+//     import "std/time"
+//     let start = time::Instant.now()
+//     work()
+//     let took = time::Instant.now() - start          // Duration; or start.elapsed()
+//     println("work took ", took)           // 1.52ms
+//     if took > time::Duration.from_ms(16) { slow() }
+//     took.ms()  took.secs()  took.nanos()
+//
+// Reading the clock costs one call. In a browser the clock is the page's performance.now, which the browser
+// rounds to between 5 and 100 microseconds. Natively and under node it is as fine as the OS gives.
+
+#link("rt_now_ns") extern fn rt_now_ns() -> int
+
+// Returns the wall clock as nanoseconds since 1970-01-01 UTC.
+// Changing the system clock moves it, so measure elapsed time with Instant.now() instead.
+pub fn unix_nanos() -> int { return wall_nanos() }
+
+// Returns how many seconds local time is ahead of UTC right now, negative when it is behind: 3600 in Berlin
+// in winter, -18000 in New York.
+pub fn utc_offset() -> int { return zone_offset() }
+
+// A point on the monotonic clock.
+// Only the difference between two Instants means anything, because an Instant is not a date.
+pub struct Instant { nanoseconds: int }
+
+// A length of time in whole nanoseconds, which may be negative.
+pub struct Duration { nanoseconds: int }
+
+// Reads the monotonic clock.
+pub fn Instant.now() -> Instant { return Instant(nanoseconds = #unsafe rt_now_ns()) }
+
+// Returns the Duration from start until now. Call it as start.elapsed().
+pub fn elapsed(start: Instant) -> Duration { return Duration(nanoseconds = (#unsafe rt_now_ns()) - start.nanoseconds) }
+
+// Returns a - b, the Duration from b to a.
+pub #impl(op::sub) fn sub(a: Instant, b: Instant) -> Duration {
+    return Duration(nanoseconds = a.nanoseconds - b.nanoseconds)
+}
+
+// Returns a + duration, the Instant that lies duration after a.
+pub #impl(op::add) fn add(a: Instant, duration: Duration) -> Instant {
+    return Instant(nanoseconds = a.nanoseconds + duration.nanoseconds)
+}
+
+// Instants compare by their place on the clock: the earlier one is less.
+pub #impl(op::eq) fn equals(a: Instant, b: Instant) -> bool { return a.nanoseconds == b.nanoseconds }
+pub #impl(op::cmp) fn compare(a: Instant, b: Instant) -> Ordering { return Ordering.compare(a.nanoseconds, b.nanoseconds) }
+
+// Makes a Duration from a count of nanoseconds, microseconds, milliseconds or seconds (from_nanos, from_us,
+// from_ms, from_secs). Only the seconds may be fractional.
+// panics: the length does not fit in int nanoseconds (about 292 years), or seconds is NaN
+pub fn Duration.from_nanos(count: int)   -> Duration { return Duration(nanoseconds = count) }
+pub fn Duration.from_us   (count: int)   -> Duration { return Duration(nanoseconds = count * 1000) }
+pub fn Duration.from_ms   (count: int)   -> Duration { return Duration(nanoseconds = count * 1000000) }
+pub fn Duration.from_secs (seconds: f64) -> Duration { return Duration(nanoseconds = int(seconds * 1000000000.0)) }
+
+// Returns the length as whole nanoseconds (nanos), or as microseconds, milliseconds and seconds with a
+// fraction (us, ms, secs).
+pub fn nanos(duration: Duration) -> int { return duration.nanoseconds }
+pub fn us   (duration: Duration) -> f64 { return f64(duration.nanoseconds) / 1000.0 }
+pub fn ms   (duration: Duration) -> f64 { return f64(duration.nanoseconds) / 1000000.0 }
+pub fn secs (duration: Duration) -> f64 { return f64(duration.nanoseconds) / 1000000000.0 }
+
+// Duration arithmetic: a + b, a - b, -duration, the comparisons, and duration * factor and duration / factor
+// with an int factor. The division rounds toward zero, like /.
+// panics: factor is 0 in duration / factor; the result overflows int nanoseconds
+pub #impl(op::add) fn add(a: Duration, b: Duration) -> Duration { return Duration(nanoseconds = a.nanoseconds + b.nanoseconds) }
+pub #impl(op::sub) fn sub(a: Duration, b: Duration) -> Duration { return Duration(nanoseconds = a.nanoseconds - b.nanoseconds) }
+pub #impl(op::eq) fn equals(a: Duration, b: Duration) -> bool { return a.nanoseconds == b.nanoseconds }
+pub #impl(op::cmp) fn compare(a: Duration, b: Duration) -> Ordering { return Ordering.compare(a.nanoseconds, b.nanoseconds) }
+pub #impl(op::neg) fn neg(duration: Duration) -> Duration { return Duration(nanoseconds = 0 - duration.nanoseconds) }
+pub #impl(op::mul) fn multiply(duration: Duration, factor: int) -> Duration { return Duration(nanoseconds = duration.nanoseconds * factor) }
+pub #impl(op::div) fn div(duration: Duration, factor: int) -> Duration { return Duration(nanoseconds = duration.nanoseconds / factor) }
+
+// Prints a Duration in the unit that fits, with up to three decimals and no trailing zeros.
+// Examples: 830ns, 12.5us, 1.52ms, 2.001s, -4ms.
+pub #impl(core::fmt) fn format(duration: Duration, w: *mut Writer) {
+    let neg = duration.nanoseconds < 0
+    // Unsigned magnitude also handles the most negative duration.
+    let magnitude = if neg then uint(0 - (duration.nanoseconds + 1)) + 1 else uint(duration.nanoseconds)
+    if neg {
+        mut w.put_str("-")
+    }
+    if magnitude < 1000 {
+        write(mut w, magnitude)
+        mut w.put_str("ns")
+    } else if magnitude < 1000000 {
+        scaled(mut w, magnitude, 1000, "us")
+    } else if magnitude < 1000000000 {
+        scaled(mut w, magnitude, 1000000, "ms")
+    } else {
+        scaled(mut w, magnitude, 1000000000, "s")
+    }
+}
+
+fn scaled(w: *mut Writer, magnitude: uint, scale: uint, unit: Str) {
+    write(mut w, magnitude / scale)
+    let frac = ((magnitude % scale) * 1000) / scale
+    if frac > 0 {
+        mut w.put_str(".")
+        write(mut w, frac / 100)
+        if (frac % 100) != 0 {
+            write(mut w, (frac / 10) % 10)
+            if (frac % 10) != 0 {
+                write(mut w, frac % 10)
+            }
+        }
+    }
+    mut w.put_str(unit)
+}
+
+// ---- dates ----
+
+// A calendar day, with the month from 1 to 12 and the day from 1 to 31.
+// Compare two Dates with ==.
+pub struct Date { pub year: int, pub month: int, pub day: int }
+
+// Makes the Date for year-month-day, and tells whether two Dates are the same day (the == operator).
+// The parts are not checked.
+pub fn Date(year: int, month: int, day: int) -> Date { return Date.with_fields(year = year, month = month, day = day) }
+pub #impl(op::eq) fn equals(a: Date, b: Date) -> bool { return (a.year == b.year) and (a.month == b.month) and (a.day == b.day) }
+
+// Returns today's date by the local clock, using the time zone offset from utc_offset.
+pub fn Date.today() -> Date { return Date.from_unix((unix_nanos() / 1000000000) + utc_offset()) }
+
+// Returns the date of the UTC day that contains the moment secs seconds after 1970-01-01 00:00 UTC
+// (secs may be negative). The local time zone is not applied.
+pub fn Date.from_unix(secs: int) -> Date {
+    let days = (if secs >= 0 then secs else secs - 86399) / 86400
+    return Date.from_days(days)
+}
+
+// Reports whether year is a leap year.
+pub fn is_leap(year: int) -> bool { return ((year % 4) == 0) and (((year % 100) != 0) or ((year % 400) == 0)) }
+
+// Returns how many days month (1 to 12) of year has.
+pub fn days_in_month(year: int, month: int) -> int {
+    if month == 2 then return if is_leap(year) then 29 else 28
+    return if (month == 4) or (month == 6) or (month == 9) or (month == 11) then 30 else 31
+}
+
+// Returns the day of the week of date: 0 is Sunday and 6 is Saturday.
+pub fn weekday(date: Date) -> int {
+    let w = (to_days(date) + 4) % 7
+    return if w < 0 then w + 7 else w
+}
+
+// Returns the date that many days after date, or before it when days is negative.
+pub fn add_days(date: Date, days: int) -> Date { return Date.from_days(to_days(date) + days) }
+
+// Returns how many days there are from a to b, negative when b is earlier.
+pub fn days_between(a: Date, b: Date) -> int { return to_days(b) - to_days(a) }
+
+// Returns the date that many months after date, or before it when months is negative.
+// A day past the end of the new month is cut to its last day: Jan 31 plus one month is Feb 28 or 29.
+pub fn add_months(date: Date, months: int) -> Date {
+    let total_months = (date.year * 12) + (date.month - 1) + months
+    let year         = (if total_months >= 0 then total_months else total_months - 11) / 12
+    let month        = (total_months - (year * 12)) + 1
+    return Date.with_fields(year = year, month = month, day = min(date.day, days_in_month(year, month)))
+}
+
+// days since 1970-01-01 (negative before it), for any date
+fn to_days(date: Date) -> int {
+    let y   = if date.month <= 2 then date.year - 1 else date.year
+    let era = (if y >= 0 then y else y - 399) / 400
+    let yoe = y - (era * 400)
+    let doy = (((153 * (if date.month > 2 then date.month - 3 else date.month + 9)) + 2) / 5) + (date.day - 1)
+    let doe = ((yoe * 365) + (yoe / 4) + doy) - (yoe / 100)
+    return ((era * 146097) + doe) - 719468
+}
+
+// the date n days after 1970-01-01
+fn Date.from_days(days: int) -> Date {
+    let shifted_days  = days + 719468
+    let era           = (if shifted_days >= 0 then shifted_days else shifted_days - 146096) / 146097
+    let doe           = shifted_days - (era * 146097)
+    let yoe           = ((doe + (doe / 36524)) - ((doe / 1460) + (doe / 146096))) / 365
+    let doy           = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100))
+    let shifted_month = ((5 * doy) + 2) / 153
+    let day           = (doy - (((153 * shifted_month) + 2) / 5)) + 1
+    let month         = if shifted_month < 10 then shifted_month + 3 else shifted_month - 9
+    let year          = yoe + (era * 400) + (if month <= 2 then 1 else 0)
+    return Date.with_fields(year = year, month = month, day = day)
+}

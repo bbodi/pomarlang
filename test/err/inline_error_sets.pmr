@@ -1,0 +1,11 @@
+error ErrA
+error ErrB
+error Pair = ErrA | ErrB
+
+fn wrong_order() -> ErrA | int        { return 7 }   // error: write int | ErrA
+fn duplicate  () -> int | ErrA | ErrA { return 7 }   // error: duplicate error ErrA
+fn overlap    () -> int | Pair | ErrB { return 7 }   // error: duplicate error ErrB
+fn bad_tail   () -> int | ErrA | Str  { return 7 }   // error: Str is not an error; use an enum for general unions
+fn error_first() -> ErrA | Nothing    {}             // error: the value goes before the error: write Nothing | ErrA
+
+fn main() {}

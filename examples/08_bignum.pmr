@@ -1,0 +1,193 @@
+// Arbitrary-precision integers on an array of 32-bit limbs, least
+// significant first. Multiplying two limbs needs a 64-bit product and a
+// carry: `u32 * u32` would wrap at 32 bits, so the code widens to `u64`
+// where it wants the wide one, and the carries are visible instead of
+// accidental. Computes 100!, the 500th Fibonacci number and 2^1000, and
+// prints them in decimal with repeated division. Arrays have a fixed
+// capacity here, so every number is created with room to spare.
+
+let MASK: u64 = 4294967295
+let CAP       = 64
+
+// A number is its limbs; the value 0 is an empty array.
+fn from_int(allocator: *mut mem::Allocator, value: u64) -> Array[u32] {
+    let mut limbs = Array[u32].with_cap(mut allocator, CAP)
+    let mut x     = value
+    while x > 0 {
+        mut limbs.push(mut allocator, #cast(u32, x & MASK))
+        set x = x >> 32
+    }
+    return limbs
+}
+
+// n = n * m + a, in place: one pass over the limbs with a running carry.
+fn mul_add_small(allocator: *mut mem::Allocator, limbs: *mut Array[u32], multiplier: u32, addend: u32) {
+    let mut carry: u64 = addend
+    for mut slot in mut limbs {
+        let limb: u64    = *slot
+        let product: u64 = (limb * multiplier) + carry   // a 64-bit multiply
+        set *slot        = #cast(u32, product & MASK)    // the low half stays, the rest carries
+        set carry        = product >> 32
+    }
+    if carry > 0 {
+        mut limbs.push(mut allocator, #cast(u32, carry))
+    }
+}
+
+fn add(allocator: *mut mem::Allocator, left: []u32, right: []u32) -> Array[u32] {
+    let mut sum        = Array[u32].with_cap(mut allocator, CAP)
+    let mut carry: u64 = 0
+    for i in 0..max(left.len(), right.len()) {
+        let mut x: u64 = 0
+        let mut y: u64 = 0
+        if i < left.len() {
+            set x = left[i]
+        }
+        if i < right.len() {
+            set y = right[i]
+        }
+        let total = x + y + carry
+        mut sum.push(mut allocator, #cast(u32, total & MASK))
+        set carry = total >> 32
+    }
+    if carry > 0 {
+        mut sum.push(mut allocator, #cast(u32, carry))
+    }
+    return sum
+}
+
+// Schoolbook multiplication: r[i + j] accumulates a[i] * b[j].
+fn mul(allocator: *mut mem::Allocator, left: []u32, right: []u32) -> Array[u32] {
+    let mut product = Array[u32].with_len(mut allocator, left.len() + right.len())
+    for i in 0..left.len() {
+        let mut carry: u64 = 0
+        let left_limb: u64 = left[i]
+        for j in 0..right.len() {
+            let rij: u64        = product[i + j]
+            let right_limb: u64 = right[j]
+            let total           = (rij + (left_limb * right_limb)) + carry
+            set product[i + j]  = #cast(u32, total & MASK)
+            set carry           = total >> 32
+        }
+        set product[i + right.len()] = #cast(u32, carry)
+    }
+    while (product.len() > 0) and (product[product.len() - 1] == 0) { mut product.pop() }   // drop leading zeros
+    return product
+}
+
+// n / d in place, returning the remainder: the step decimal printing needs.
+fn div_small(limbs: *mut Array[u32], divisor: u32) -> u32 {
+    let mut rem: u64 = 0
+    let mut top      = limbs.len()
+    while top > 0 {
+        set top -= 1
+        let limb: u64  = limbs[top]
+        let cur        = (rem << 32) | limb
+        set limbs[top] = #cast(u32, cur / divisor)
+        set rem        = cur % divisor
+    }
+    while (limbs.len() > 0) and (limbs[limbs.len() - 1] == 0) { mut limbs.pop() }
+    return #cast(u32, rem)
+}
+
+fn limbs_equal(left: []u32, right: []u32) -> bool {
+    if left.len() != right.len() then return false
+    for i in 0..left.len() {
+        if left[i] != right[i] then return false
+    }
+    return true
+}
+
+// A working copy, since division consumes its input.
+fn dup(allocator: *mut mem::Allocator, limbs: []u32) -> Array[u32] {
+    let mut copy = Array[u32].with_cap(mut allocator, CAP)
+    mut copy.extend(mut allocator, limbs)
+    return copy
+}
+
+// Decimal text: peel off nine digits at a time from a working copy, then
+// write the chunks out most significant first, the rest padded to nine.
+fn format(allocator: *mut mem::Allocator, limbs: []u32) -> String {
+    let mut out = String.with_cap(mut allocator, 1024)
+    if limbs.len() == 0 {
+        mut out.push(mut allocator, c'0')
+        return out
+    }
+    let mut work = dup(mut allocator, limbs)
+    let chunks = {
+        let mut chunks = Array[u32].with_cap(mut allocator, 256)
+        while work.len() > 0 {
+            mut chunks.push(mut allocator, div_small(&mut work, 1000000000))
+        }
+        chunks
+    }
+    let mut first     = true
+    let mut remaining = chunks.len()
+    while remaining > 0 {
+        set remaining -= 1
+        let chunk = chunks[remaining]
+        let text  = fmt(mut allocator, chunk)
+        if first {
+            mut out.push_str(mut allocator, text)
+            set first = false
+        } else {
+            for _ in text.len()..9 { mut out.push(mut allocator, c'0') }
+            mut out.push_str(mut allocator, text)
+        }
+    }
+    return out
+}
+
+fn factorial(allocator: *mut mem::Allocator, limit: int) -> Array[u32] {
+    let mut product = from_int(mut allocator, 1)
+    for i in 2..(limit + 1) { mul_add_small(mut allocator, &mut product, #cast(u32, i), 0) }
+    return product
+}
+
+fn fib(allocator: *mut mem::Allocator, position: int) -> Array[u32] {
+    let mut previous = from_int(mut allocator, 0)
+    let mut current  = from_int(mut allocator, 1)
+    for _ in 0..position {
+        let next     = add(mut allocator, previous, current)
+        set previous = current
+        set current  = next
+    }
+    return previous
+}
+
+fn pow2(allocator: *mut mem::Allocator, exponent: int) -> Array[u32] {
+    let mut power = from_int(mut allocator, 1)
+    for _ in 0..exponent { mul_add_small(mut allocator, &mut power, 2, 0) }
+    return power
+}
+
+fn digits(allocator: *mut mem::Allocator, limbs: []u32) -> int { return format(mut allocator, limbs).len() }
+
+#alloc fn main() {
+    let mut number_memory_arena = #alloc mem::Arena.create(512 * mem::KB, name = "number_memory")
+    let mut number_memory       = mut number_memory_arena.allocator()
+
+    let f100 = factorial(&mut number_memory, 100)
+    println("100! = ", format(&mut number_memory, f100))
+    println("  ", f100.len(), " limbs, ", digits(&mut number_memory, f100), " digits")
+    let f500 = fib(&mut number_memory, 500)
+    println("fib(500) = ", format(&mut number_memory, f500))
+    let power      = pow2(&mut number_memory, 1000)
+    let power_text = format(&mut number_memory, power)
+    println(
+        "2^1000 has ",
+        power_text.len(),
+        " digits and ends in ...",
+        power_text.slice(power_text.len() - 12, power_text.len()),
+    )
+    // (2^500)^2 == 2^1000, through the general multiply.
+    let h      = pow2(&mut number_memory, 500)
+    let square = mul(&mut number_memory, h, h)
+    println("2^500 squared matches: ", limbs_equal(square, power))
+    // 100! / (99 * 100) == 98!
+    let mut quotient = dup(&mut number_memory, f100)
+    div_small(&mut quotient, 99)
+    div_small(&mut quotient, 100)
+    let f98 = factorial(&mut number_memory, 98)
+    println("100! / 9900 == 98!: ", limbs_equal(quotient, f98))
+}

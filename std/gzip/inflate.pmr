@@ -1,0 +1,286 @@
+// The RFC 1951 DEFLATE decompressor: stored, fixed and dynamic Huffman blocks, after zlib's puff.c.
+
+// Base length and extra bits of the length symbols 257 to 285.
+let LENGTH_BASE: Array[int] = [
+     3,  4,  5,   6,   7,   8,   9,  10,  11, 13,
+    15, 17, 19,  23,  27,  31,  35,  43,  51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258,
+]
+let LENGTH_EXTRA: Array[int] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+    1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+    4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+// Base distance and extra bits of the distance symbols 0 to 29.
+let DIST_BASE: Array[int] = [
+       1,    2,    3,    4,    5,    7,    9,    13,    17,    25,
+      33,   49,   65,   97,  129,  193,  257,   385,   513,   769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+let DIST_EXTRA: Array[int] = [
+    0, 0,  0,  0,  1,  1,  2,  2,  3,  3,
+    4, 4,  5,  5,  6,  6,  7,  7,  8,  8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+]
+
+// The order a dynamic block lists the code length code's lengths in.
+let CODE_LENGTH_ORDER: Array[int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+let MAX_BITS = 15
+
+// A canonical Huffman code: how many codes have each length, and the symbols ordered by code.
+struct Huffman {
+    count:  [16]int,
+    symbol: [288]u16,
+}
+
+// One inflation: the input, read LSB first as DEFLATE packs it, and the output. bitcnt bits of bitbuf are read from
+// data but not yet used. out[0..len] is the output so far. With grow, out is all of *grow.out and grows when full;
+// without, out is the caller's buffer and a full one ends with OutputFull.
+struct Inflater {
+    data:   []u8,
+    pos:    int,
+    bitbuf: u64,
+    bitcnt: int,
+    out:    []mut u8,
+    len:    int,
+    grow:   ?Growth,
+}
+
+struct Growth {
+    out:       *mut Array[u8],
+    allocator: *mut mem::Allocator,
+}
+
+error InflateError = BadStream | Truncated | OutputFull | MemoryFull
+
+// Inflates the DEFLATE stream that starts at inf.data[start] onto inf's output: the offset of the first byte after
+// the stream.
+fn inflate_stream(inf: *mut Inflater, start: int) -> int | InflateError {
+    set inf.pos    = start
+    set inf.bitbuf = 0
+    set inf.bitcnt = 0
+    loop {
+        let last = read_bits(mut inf, 1) orelse return
+        inflate_block(mut inf)           orelse return
+        if last == 1 then break
+    }
+    // Whole bytes still buffered belong to whatever follows the stream (a trailer).
+    return inf.pos - (inf.bitcnt / 8)
+}
+
+fn inflate_block(inf: *mut Inflater) -> Nothing | InflateError {
+    let block_type = read_bits(mut inf, 2) orelse return
+    if block_type == {
+        0    => return stored(mut inf)
+        1    => return fixed(mut inf)
+        2    => return dynamic(mut inf)
+        else => return BadStream(why = "invalid deflate block type 3")
+    }
+}
+
+// The next n bits, the first read in the lowest bit.
+fn read_bits(inf: *mut Inflater, n: int) -> int | Truncated {
+    while inf.bitcnt < n {
+        if inf.pos >= inf.data.len() then return Truncated(written = inf.len)
+        set inf.bitbuf = inf.bitbuf | (u64(inf.data[inf.pos]) << inf.bitcnt)
+        set inf.pos    += 1
+        set inf.bitcnt += 8
+    }
+    let value      = int(inf.bitbuf & ((#cast(u64, 1) << n) - 1))
+    set inf.bitbuf = inf.bitbuf >> n
+    set inf.bitcnt -= n
+    return value
+}
+
+// How many of extra more bytes the output has room for: all of them once a growing output has grown, and what is
+// left of the caller's buffer otherwise.
+fn room(inf: *mut Inflater, extra: int) -> int | MemoryFull {
+    let need = inf.len + extra
+    if need <= inf.out.len() then return extra
+    let mut grow      = inf.grow orelse return inf.out.len() - inf.len
+    let mut allocator = grow.allocator
+    // Twice the size, or just what is needed when the allocator has no room for that.
+    let doubled = Array[u8].try_with_len(mut allocator, max(need, inf.out.len() * 2))
+    let mut next = doubled orelse (Array[u8].try_with_len(mut allocator, need) orelse return MemoryFull(
+        why = "the inflated bytes do not fit in the allocator",
+    ))
+    if inf.len > 0 {
+        #unsafe mem::copy(&mut next[0], &inf.out[0], inf.len)
+    }
+    let mut out = grow.out
+    (*out).free(mut allocator)
+    set *out    = next
+    set inf.out = mut out.slice(0, out.len())
+    return extra
+}
+
+fn stored(inf: *mut Inflater) -> Nothing | InflateError {
+    // A stored block starts at the next byte: the rest of this one is padding.
+    set inf.bitbuf = 0
+    set inf.bitcnt = 0
+    let data       = inf.data
+    let at         = inf.pos
+    if (data.len() - at) < 4 then return Truncated(written = inf.len)
+    let length = int(bin::u16le(data, at))
+    if (length ^ int(bin::u16le(data, at + 2))) != 0xffff {
+        return BadStream(why = "stored block length check failed")
+    }
+    // Copies what the input holds, so a cut block still gives its first bytes.
+    let present = min(length, data.len() - at - 4)
+    let fit     = room(mut inf, present) orelse return
+    if fit > 0 {
+        #unsafe mem::copy(&mut inf.out[inf.len], &data[at + 4], fit)
+    }
+    set inf.len += fit
+    set inf.pos = at + 4 + fit
+    if fit < present then return OutputFull(written = inf.len)
+    if present < length then return Truncated(written = inf.len)
+}
+
+fn fixed(inf: *mut Inflater) -> Nothing | InflateError {
+    let mut lengths = [288]u8(fill = 8)
+    for symbol in 144..256 { set lengths[symbol] = 9 }
+    for symbol in 256..280 { set lengths[symbol] = 7 }
+    let mut length_code = Huffman(count = [16]int(fill = 0), symbol = [288]u16(fill = 0))
+    let mut dist_code   = Huffman(count = [16]int(fill = 0), symbol = [288]u16(fill = 0))
+    let _ = build(&mut length_code, lengths)
+    let _ = build(&mut dist_code, [30]u8(fill = 5))
+    return codes(mut inf, length_code, dist_code)
+}
+
+fn dynamic(inf: *mut Inflater) -> Nothing | InflateError {
+    let length_count = (read_bits(mut inf, 5) orelse return) + 257
+    let dist_count   = (read_bits(mut inf, 5) orelse return) + 1
+    let code_count   = (read_bits(mut inf, 4) orelse return) + 4
+    if (length_count > 286) or (dist_count > 30) then return BadStream(why = "too many codes in a dynamic block")
+    let total   = length_count + dist_count
+    let lengths = read_lengths(mut inf, code_count, total) orelse return
+    if lengths[256] == 0 then return BadStream(why = "no end-of-block code")
+    let length_code = checked_code(lengths.slice(0, length_count))     orelse return
+    let dist_code   = checked_code(lengths.slice(length_count, total)) orelse return
+    return codes(mut inf, length_code, dist_code)
+}
+
+// The total code lengths of a dynamic block's two codes, read through its code length code.
+fn read_lengths(inf: *mut Inflater, code_count: int, total: int) -> [320]u8 | BadStream | Truncated {
+    let length_code = {
+        let mut order_lengths = [19]u8(fill = 0)
+        for index in 0..code_count {
+            set order_lengths[CODE_LENGTH_ORDER[index]] = u8(read_bits(mut inf, 3) orelse return)
+        }
+        let mut h = Huffman(count = [16]int(fill = 0), symbol = [288]u16(fill = 0))
+        if build(&mut h, order_lengths) != 0 then return BadStream(why = "incomplete code length code")
+        h
+    }
+    let mut lengths = [320]u8(fill = 0)
+    let mut index   = 0
+    while index < total {
+        let symbol = decode(mut inf, length_code) orelse return
+        if symbol < 16 {
+            set lengths[index] = u8(symbol)
+            set index += 1
+            continue
+        }
+        let mut repeat    = 0
+        let mut value: u8 = 0
+        if symbol == {
+            16 => {
+                if index == 0 then return BadStream(why = "repeat with no previous length")
+                set value  = lengths[index - 1]
+                set repeat = 3 + (read_bits(mut inf, 2) orelse return)
+            }
+            17   => set repeat = 3 + (read_bits(mut inf, 3) orelse return)
+            else => set repeat = 11 + (read_bits(mut inf, 7) orelse return)
+        }
+        if (index + repeat) > total then return BadStream(why = "code lengths repeat past the end")
+        for k in 0..repeat {
+            set lengths[index + k] = value
+        }
+        set index += repeat
+    }
+    return lengths
+}
+
+// The code of a dynamic block's lengths. An incomplete code is allowed only when it is a single code of length 1,
+// as in puff.c.
+fn checked_code(lengths: []u8) -> Huffman | BadStream {
+    let mut h = Huffman(count = [16]int(fill = 0), symbol = [288]u16(fill = 0))
+    let left   = build(&mut h, lengths)
+    let single = lengths.len() == (h.count[0] + h.count[1])
+    if (left < 0) or ((left > 0) and not single) then return BadStream(why = "bad code lengths")
+    return h
+}
+
+// Fills h from the code lengths of its symbols. The result is 0 for a complete code, negative for an
+// oversubscribed one, and positive for an incomplete one. No codes at all count as complete.
+fn build(h: *mut Huffman, lengths: []u8) -> int {
+    set h.count = [16]int(fill = 0)
+    for length in lengths { set h.count[length] += 1 }
+    if h.count[0] == lengths.len() then return 0
+    let mut left = 1
+    for length in 1..=MAX_BITS {
+        set left = left * 2 - h.count[length]
+        if left < 0 then return left
+    }
+    let mut offsets = [16]int(fill = 0)
+    for length in 1..MAX_BITS {
+        set offsets[length + 1] = offsets[length] + h.count[length]
+    }
+    for symbol, length in lengths {
+        if length != 0 {
+            set h.symbol[offsets[length]] = u16(symbol)
+            set offsets[length] += 1
+        }
+    }
+    return left
+}
+
+// Reads one code bit by bit and gives its symbol.
+fn decode(inf: *mut Inflater, h: *Huffman) -> int | BadStream | Truncated {
+    let mut code  = 0
+    let mut first = 0
+    let mut index = 0
+    for length in 1..=MAX_BITS {
+        set code  = code | (read_bits(mut inf, 1) orelse return)
+        let count = h.count[length]
+        if (code - count) < first then return int(h.symbol[index + (code - first)])
+        set index += count
+        set first = (first + count) * 2
+        set code  = code * 2
+    }
+    return BadStream(why = "invalid Huffman code")
+}
+
+// Decodes literals and length/distance pairs up to the end-of-block symbol.
+fn codes(inf: *mut Inflater, length_code: *Huffman, dist_code: *Huffman) -> Nothing | InflateError {
+    loop {
+        let symbol = decode(mut inf, length_code) orelse return
+        if symbol == {
+            0..=255 => {
+                if (room(mut inf, 1) orelse return) == 0 then return OutputFull(written = inf.len)
+                set inf.out[inf.len] = u8(symbol)
+                set inf.len += 1
+            }
+            256       => return
+            257..=285 => {
+                let code        = symbol - 257
+                let length      = LENGTH_BASE[code] + (read_bits(mut inf, LENGTH_EXTRA[code]) orelse return)
+                let dist_symbol = decode(mut inf, dist_code) orelse return
+                if dist_symbol > 29 then return BadStream(why = "invalid distance symbol")
+                let dist = DIST_BASE[dist_symbol] + (read_bits(mut inf, DIST_EXTRA[dist_symbol]) orelse return)
+                if dist > inf.len then return BadStream(why = "distance is past the start of the output")
+                let fit  = room(mut inf, length) orelse return
+                let from = inf.len - dist
+                // Byte by byte: when dist < length the copy reads bytes it has just written.
+                for k in 0..fit {
+                    set inf.out[inf.len + k] = inf.out[from + k]
+                }
+                set inf.len += fit
+                if fit < length then return OutputFull(written = inf.len)
+            }
+            else => return BadStream(why = "invalid literal/length symbol")
+        }
+    }
+}

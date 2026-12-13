@@ -1,0 +1,249 @@
+// Hand-written helpers for the gl module, not a module to import. gen.py pastes them at the end of vendor/gl.pmr.
+// They wrap the raw OpenGL calls so that common jobs, such as building a shader program, take one call.
+
+#link("pomar_gl_debug_output") extern fn debug_output_raw()
+
+// A shader failed to compile or link. log is the driver's info log, preceded by the stage that failed:
+// "vertex shader: ", "fragment shader: ", "compute shader: " or "link: ".
+pub error ShaderFailed { log: String }
+
+#alloc fn compile_stage(allocator: *mut mem::Allocator, kind: u32, src: Str) -> u32 | ShaderFailed {
+    let shader = #alloc #unsafe create_shader(kind)
+    let mut source_ptr: *u8 = src.ptr()
+    let source_len: i32 = #cast(i32, src.len())
+    #alloc #unsafe shader_source(shader, 1, &mut source_ptr, &source_len)
+    #alloc #unsafe compile_shader(shader)
+    let mut status: i32 = 0
+    #unsafe get_shader_iv(shader, COMPILE_STATUS, &mut status)
+    if status == 0 {
+        let mut log      = Array[u8].with_len(mut allocator, 4096)
+        let mut len: i32 = 0
+        #unsafe get_shader_info_log(shader, 4096, &mut len, &mut log[0])
+        #unsafe delete_shader(shader)
+        let stage = if kind == VERTEX_SHADER then "vertex" else if kind == COMPUTE_SHADER then "compute" else "fragment"
+        return ShaderFailed(log = fmt(mut allocator, stage, " shader: ", Str.from_bytes(log.slice(0, int(len)))))
+    }
+    return shader
+}
+
+// Compiles a vertex and a fragment shader from GLSL source and links them into a program, which it returns.
+// The shaders are deleted after linking. Fails with ShaderFailed if a stage does not compile or the link fails.
+pub #alloc fn program(allocator: *mut mem::Allocator, vertex: Str, fragment: Str) -> u32 | ShaderFailed {
+    let vertex_shader = #alloc compile_stage(mut allocator, VERTEX_SHADER, vertex) orelse return
+    let fragment_shader = #alloc compile_stage(mut allocator, FRAGMENT_SHADER, fragment) orelse err {
+        #unsafe delete_shader(vertex_shader)
+        return err
+    }
+    return #alloc link_stages(mut allocator, vertex_shader, fragment_shader)
+}
+
+// Compiles a compute shader from GLSL 430 source (GL 4.3) and links it into a program, which it returns.
+// Fails with ShaderFailed if it does not compile or the link fails.
+pub #alloc fn compute_program(allocator: *mut mem::Allocator, source: Str) -> u32 | ShaderFailed {
+    let compute_shader = #alloc compile_stage(mut allocator, COMPUTE_SHADER, source) orelse return
+    return #alloc link_stages(mut allocator, compute_shader, 0)
+}
+
+// Links the stages into a program and deletes the stages. `second_stage` is 0 when there is only one stage.
+#alloc fn link_stages(allocator: *mut mem::Allocator, first_stage: u32, second_stage: u32) -> u32 | ShaderFailed {
+    let program = #alloc #unsafe create_program()
+    #unsafe attach_shader(program, first_stage)
+    if second_stage != 0 {
+        #unsafe attach_shader(program, second_stage)
+    }
+    #alloc #unsafe link_program(program)
+    #unsafe delete_shader(first_stage)
+    if second_stage != 0 {
+        #unsafe delete_shader(second_stage)
+    }
+    let mut status: i32 = 0
+    #unsafe get_program_iv(program, LINK_STATUS, &mut status)
+    if status == 0 {
+        let mut log      = Array[u8].with_len(mut allocator, 4096)
+        let mut len: i32 = 0
+        #unsafe get_program_info_log(program, 4096, &mut len, &mut log[0])
+        #unsafe delete_program(program)
+        return ShaderFailed(log = fmt(mut allocator, "link: ", Str.from_bytes(log.slice(0, int(len)))))
+    }
+    return program
+}
+
+// The location of the uniform called `name` in the program, or -1 if the program has no such uniform.
+// cost: allocates a NUL-terminated copy of name in allocator
+pub fn uniform(allocator: *mut mem::Allocator, program: u32, name: Str) -> i32 {
+    return #unsafe get_uniform_location(program, name.to_cstr(mut allocator).ptr())
+}
+
+// Creates a vertex array object and returns its name.
+pub #alloc fn gen_vertex_array() -> u32 {
+    let mut array: u32 = 0
+    #alloc #unsafe gen_vertex_arrays(1, &mut array)
+    return array
+}
+// Creates a buffer object and returns its name.
+pub #alloc fn gen_buffer() -> u32 {
+    let mut buffer: u32 = 0
+    #alloc #unsafe gen_buffers(1, &mut buffer)
+    return buffer
+}
+// Creates a texture object and returns its name.
+pub #alloc fn gen_texture() -> u32 {
+    let mut texture: u32 = 0
+    #alloc #unsafe gen_textures(1, &mut texture)
+    return texture
+}
+
+// Uploads floats to the buffer bound to `target`, replacing what it held.
+pub #alloc fn buffer_f32(target: u32, data: []f32, usage: u32) {
+    #alloc #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
+}
+// Uploads u32s, such as indices, to the buffer bound to `target`, replacing what it held.
+pub #alloc fn buffer_u32(target: u32, data: []u32, usage: u32) {
+    #alloc #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
+}
+// Uploads bytes to the buffer bound to `target`, replacing what it held.
+pub #alloc fn buffer_u8(target: u32, data: []u8, usage: u32) {
+    #alloc #unsafe buffer_data(target, data.len(), data.ptr(), usage)
+}
+
+// Describes float vertex attribute `index` and enables it.
+// The attribute is `size` floats at byte `offset` within each vertex, and a vertex is `stride` bytes.
+pub fn attrib_f32(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), FLOAT, 0, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+// Like attrib_f32, but for `size` unsigned bytes that the shader reads as floats from 0 to 1.
+pub fn attrib_u8n(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), UNSIGNED_BYTE, 1, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+
+// Draws `count` vertices of the bound vertex array, starting at vertex `first`, as primitives of kind `mode`
+// (TRIANGLES, LINES, ...).
+pub fn draw(mode: u32, first: int, count: int) { #unsafe draw_arrays(mode, #cast(i32, first), #cast(i32, count)) }
+
+// Sets the mat4 uniform at `loc` from the first 16 floats of `matrix`, in column-major order.
+// panics: matrix holds fewer than 16 floats
+pub fn uniform_mat4(loc: i32, matrix: []f32) {
+    assert(matrix.len() >= 16, "uniform_mat4: ${matrix.len()} floats, a mat4 needs 16")
+    #unsafe uniform_matrix4fv(loc, 1, 0, matrix.ptr())
+}
+
+// Creates a w x h RGBA texture from w*h*4 bytes of `data` and returns its name. The texture is left bound.
+// It uses nearest filtering and repeats at the edges. If `mipmaps` is true, it also builds mipmaps for
+// minified drawing.
+pub #alloc fn texture_rgba(w: int, h: int, data: []u8, mipmaps: bool) -> u32 {
+    let texture = #alloc gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, texture)
+    #unsafe pixel_store(UNPACK_ALIGNMENT, 1)
+    #alloc #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, data.ptr())
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, if mipmaps then NEAREST_MIPMAP_LINEAR else NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_S,     REPEAT)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_T,     REPEAT)
+    if mipmaps {
+        #alloc #unsafe generate_mipmap(TEXTURE_2D)
+    }
+    return texture
+}
+
+// Reads the current framebuffer's w x h pixels as w*h*3 RGB bytes, rows top to bottom, which is the order
+// lib/png wants. GL itself gives the rows bottom to top, so this flips them.
+// cost: allocates two Arrays of w*h*3 bytes in allocator, one of which it returns
+pub fn read_rgb(allocator: *mut mem::Allocator, w: int, h: int) -> Array[u8] {
+    let raw = {
+        let mut raw = Array[u8].with_len(mut allocator, w * h * 3)
+        #unsafe pixel_store(PACK_ALIGNMENT, 1)
+        #unsafe finish()
+        #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, &mut raw[0])
+        raw
+    }
+    // GL rows run bottom to top
+    let mut out = Array[u8].with_len(mut allocator, w * h * 3)
+    let row = w * 3
+    for y in 0..h {
+        let src = (h - 1 - y) * row
+        for x in 0..row { set out[(y * row) + x] = raw[src + x] }
+    }
+    return out
+}
+
+// An offscreen framebuffer for rendering without a window to show it: an RGBA color texture and a 24-bit depth
+// buffer. Make one with Target(w, h), draw into it after bind_target, and read the pixels back with read_rgb or
+// sample `color` in a later pass. Free it with close.
+pub own struct Target {
+    fbo:       u32,
+    depth:     u32,
+    pub color: u32,
+    pub w:     int,
+    pub h:     int,
+}
+
+// Creates a w x h Target and leaves it bound as the current framebuffer. The viewport is not changed;
+// bind_target sets it.
+pub #alloc fn Target(w: int, h: int) -> own Target {
+    let fbo = {
+        let mut fbo: u32 = 0
+        #alloc #unsafe gen_framebuffers(1, &mut fbo)
+        fbo
+    }
+    #unsafe bind_framebuffer(FRAMEBUFFER, fbo)
+    let color = #alloc gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, color)
+    #alloc #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, none)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe framebuffer_texture_2d(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, color, 0)
+    let mut depth: u32 = 0
+    #alloc #unsafe gen_renderbuffers(1, &mut depth)
+    #unsafe bind_renderbuffer(RENDERBUFFER, depth)
+    #alloc #unsafe renderbuffer_storage(RENDERBUFFER, DEPTH_COMPONENT24, #cast(i32, w), #cast(i32, h))
+    #unsafe framebuffer_renderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, depth)
+    return Target.with_fields(fbo = fbo, color = color, depth = depth, w = w, h = h)
+}
+
+// Makes `target` the framebuffer that drawing goes into, and sets the viewport to its size.
+pub fn bind_target(target: *Target) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, target.fbo)
+    #unsafe viewport(0, 0, #cast(i32, target.w), #cast(i32, target.h))
+}
+
+// Deletes the target's framebuffer, color texture and depth buffer. Drawing goes to the window again if the
+// target was bound.
+pub fn close(target: own Target) {
+    #unsafe delete_framebuffers(1, &target.fbo)
+    #unsafe delete_textures(1, &target.color)
+    #unsafe delete_renderbuffers(1, &target.depth)
+    #unsafe forget(own target)
+}
+
+// Makes the window the framebuffer that drawing goes into, and sets the viewport to w x h.
+pub fn bind_screen(w: int, h: int) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, 0)
+    #unsafe viewport(0, 0, #cast(i32, w), #cast(i32, h))
+}
+
+// The oldest GL error recorded since the last call, which this call then clears. 0 means no error.
+pub fn error_code() -> u32 { return #unsafe get_error_raw() }
+
+// A copy of the GL string called `name`, such as VERSION, RENDERER or SHADING_LANGUAGE_VERSION, cut to 1024 bytes.
+// Gives "" if GL has no such string.
+// cost: allocates the copy in allocator
+pub fn string(allocator: *mut mem::Allocator, name: u32) -> Str {
+    let pointer = (#unsafe get_string(name)) orelse return ""
+    let text    = #unsafe Str.from_cstr(pointer, 1024)
+    return clone(mut allocator, text)
+}
+
+// Is the context's GL version at least major.minor.
+pub fn version_at_least(major: int, minor: int) -> bool {
+    let mut major_version: i32 = 0
+    let mut minor_version: i32 = 0
+    #unsafe get_integerv(MAJOR_VERSION, &mut major_version)
+    #unsafe get_integerv(MINOR_VERSION, &mut minor_version)
+    return (int(major_version) > major) or ((int(major_version) == major) and (int(minor_version) >= minor))
+}
+
+// Makes the driver print its debug messages to stderr. It needs GL 4.3 or the KHR_debug extension,
+// and works best on a debug context.
+pub fn debug_output() { #unsafe debug_output_raw() }

@@ -1,0 +1,56 @@
+import "vendor/stb/image"
+
+#alloc fn test_bad_size_is_an_error() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image_write")
+    let mut memory = mut arena.allocator()
+    let pixels = Array[u8].with_len(&mut memory, 64)
+    for size in [[3]int[0, 2, 3], [3]int[2, -1, 3], [3]int[2, 2, 0], [3]int[2, 2, 5]] {
+        if let _ = #alloc encode_png(&mut memory, size[0], size[1], size[2], pixels) {
+            panic("encode_png(${size[0]}, ${size[1]}, ${size[2]}) encoded")
+        } else failure {
+            assert(failure as BadSize, "encode_png(${size[0]}, ${size[1]}, ${size[2]}): not BadSize")
+        }
+    }
+    if let _ = #alloc write_png(&mut memory, "never-written.png", 0, 0, 3, pixels) {
+        panic("wrote a 0 x 0 png")
+    } else failure {
+        assert(failure as BadSize)
+    }
+}
+
+#alloc fn test_short_pixels() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image_write")
+    let mut memory = mut arena.allocator()
+    let pixels = Array[u8].with_len(&mut memory, 10)
+    if let _ = #alloc encode_png(&mut memory, 4, 4, 3, pixels) {
+        panic("a short pixel array encoded")
+    } else failure {
+        if failure as BadPixels {
+            assert((failure.need == 48) and (failure.have == 10))
+        } else {
+            panic("a short pixel array gave no BadPixels")
+        }
+    }
+}
+
+#alloc fn test_encode_png() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image_write")
+    let mut memory = mut arena.allocator()
+    let pixels: Array[u8] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9, 1, 2, 3, 4, 5, 6]
+    let png               = #alloc encode_png(&mut memory, 3, 2, 3, pixels) orelse panic("encode_png failed")
+    let own img = #alloc image::Image.decode(&mut memory, png, 0) orelse panic("stb_image cannot read the png")
+    let same = (img.w == 3) and (img.h == 2) and (img.channels == 3) and (#unsafe image::pixels(&img)).equal(pixels)
+    image::free(own img)
+    assert(same, "the png decodes to other pixels")
+}
+
+#alloc fn test_write_to_a_missing_folder() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image_write")
+    let mut memory = mut arena.allocator()
+    let pixels = Array[u8].with_len(&mut memory, 12)
+    if let _ = #alloc write_bmp(&mut memory, "no-such-folder/x.bmp", 2, 2, 3, pixels) {
+        panic("wrote into a missing folder")
+    } else failure {
+        assert(failure as WriteFailed)
+    }
+}

@@ -1,0 +1,39 @@
+// #enum_count(T): the number of variants of enum T, an int known at compile time. Payloads do not change it,
+// a generic enum's instances all have the same count, and inside a generic it follows the instance.
+
+enum Color   { Red, Green, Blue }
+enum Shape   { Circle: f64, Rect { width: f64, height: f64 }, Dot }
+enum Tree[T] { Leaf, Node { value: T, left: *Tree[T], right: *Tree[T] } }
+
+// a constant: a fixed array's length, here and in a struct field
+let COLORS             = #enum_count(Color)
+let NAMES: [COLORS]Str = ["red", "green", "blue"]
+struct Palette { shades: [#enum_count(Color)]int }
+
+fn count[E]() -> int { return #enum_count(E) }
+
+// one slot per variant, sized by the instance's enum
+fn slots[E]() -> int {
+    let table = [#enum_count(E)]int(fill = 0)
+    return table.len()
+}
+
+// a type parameter named like the enum does not reach the top-level constant
+fn shadowed[Color]() -> int {
+    let table: [COLORS]int = [3]int(fill = 0)
+    return table.len()
+}
+
+fn main() {
+    println(#enum_count(Color), " ", #enum_count(Shape), " ", #enum_count(Tree[int]), " ", #enum_count(Tree[Str]))
+    println(count[Color](), " ", count[Shape](), " ", count[Tree[int]]())
+    println(slots[Color](), " ", slots[Shape](), " ", COLORS, " ", NAMES[2])
+    let palette = Palette(shades = [3]int(fill = 1))
+    println(palette.shades.len(), " ", #enum_count(Ordering))
+    for color in [Color.Red, Color.Green, Color.Blue] {
+        print(int(color) < #enum_count(Color), " ")
+    }
+    println()
+    let trees = [#enum_count(Tree[int])]int(fill = 9)   // a generic enum in a fixed literal's length
+    println(trees.len(), " ", trees[1], " ", shadowed[int]())
+}

@@ -1,0 +1,146 @@
+import "std/collections"
+
+// ---- keys and events ----
+
+// A modifier held with a key or a mouse event. The order is xterm's: its modifier parameter is 1 plus
+// these bits.
+pub enum Mod { Shift, Alt, Ctrl }
+
+// Codes of the keys that have no text. Tab, Enter, Esc and Backspace use their control codes. The other keys use
+// numbers past the last Unicode code point, so they never clash with text.
+// A key that types text has its code point as its code ('a' is 97, 'A' is 65, so shift shows in the case).
+// ctrl+a is the code of 'a' with Mod.Ctrl.
+pub let KEY_TAB: u32       = c'\t'
+pub let KEY_ENTER: u32     = c'\r'
+pub let KEY_ESC: u32       = c'\x1b'
+pub let KEY_BACKSPACE: u32 = c'\x7f'
+pub let KEY_UP: u32        = 0x110001
+pub let KEY_DOWN: u32      = 0x110002
+pub let KEY_LEFT: u32      = 0x110003
+pub let KEY_RIGHT: u32     = 0x110004
+pub let KEY_HOME: u32      = 0x110005
+pub let KEY_END: u32       = 0x110006
+pub let KEY_PGUP: u32      = 0x110007
+pub let KEY_PGDOWN: u32    = 0x110008
+pub let KEY_INSERT: u32    = 0x110009
+pub let KEY_DELETE: u32    = 0x11000A
+// The code of F1. The code of Fn is KEY_F1 + n - 1, up to F12.
+pub let KEY_F1: u32 = 0x110011
+
+// A key to test with pressed: the named keys, F1 to F12, the letters, the digits and every other printable
+// ASCII character.
+// Key.J is the j key, and the capital J is Key.J with shift. Text beyond ASCII comes from typed.
+pub enum Key {
+    Enter,
+    Tab,
+    Backspace,
+    Esc,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Bang,
+    DoubleQuote,
+    Hash,
+    Dollar,
+    Percent,
+    Amp,
+    Quote,
+    LParen,
+    RParen,
+    Star,
+    Plus,
+    Comma,
+    Minus,
+    Period,
+    Slash,
+    Colon,
+    Semicolon,
+    Less,
+    Equals,
+    Greater,
+    Question,
+    At,
+    LBracket,
+    Backslash,
+    RBracket,
+    Caret,
+    Underscore,
+    Backtick,
+    LBrace,
+    Pipe,
+    RBrace,
+    Tilde,
+}
+
+// What a mouse event was: a button pressed or released, a drag, a move, or a turn of the wheel.
+pub enum MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
+
+// What woke a frame: a key, the mouse, a resize, a paste or the window's focus.
+pub enum Event {
+    // a key press; mods holds the modifiers held with it
+    Key { code: u32, mods: collections::BitSet[Mod] },
+    // x and y count cells from the top left, starting at 0. button is 0 for left, 1 for middle, 2 for right
+    Mouse { kind: MouseKind, button: int, x: int, y: int, mods: collections::BitSet[Mod] },
+    // the screen's new size in cells
+    Resize { w: int, h: int },
+    // pasted text, as one event; the Str is valid only until the next frame
+    Paste: Str,
+    // the terminal window gained (true) or lost the focus; only with Terminal.open(focus_events = true)
+    Focus: bool,
+}

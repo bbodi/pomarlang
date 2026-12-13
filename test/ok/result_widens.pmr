@@ -1,0 +1,100 @@
+// a T or Small converts to T or Big when Big holds Small: the value stays, the error widens
+error Empty
+error Missing { path: Str }
+error Wide    { first: int, second: int, third: int }
+error Gone
+error Small = Empty | Missing
+error Bare = Empty | Gone
+error Big = Small | Wide | Bare
+own struct Conn { fd: int }
+
+fn byte(path: Str) -> u8 | Small {
+    if path == {
+        ""     => return Empty()
+        "gone" => return Missing(path = path)
+        else   => return u8(7)
+    }
+}
+// no payloads: u8 or Bare keeps its error at offset 4, u8 or Big at 8
+fn bare(path: Str) -> u8 | Bare {
+    if path == "gone" then return Gone()
+    return u8(5)
+}
+fn bare_wide(path: Str) -> u8 | Big { return bare(path) }
+fn only_missing(path: Str) -> u8 | Missing {
+    if path == "gone" then return Missing(path = path)
+    return u8(9)
+}
+fn checked(path: Str) -> Nothing | Small {
+    if path == "gone" then return Missing(path = path)
+}
+fn Conn.open(fd: int) -> own Conn | Small {
+    if fd < 0 then return Empty()
+    return Conn(fd = fd)
+}
+fn close(conn: own Conn) -> int {
+    let fd = conn.fd
+    #unsafe forget(own conn)
+    return fd
+}
+
+fn widened       (path: Str) -> u8 | Big       { return byte(path) }
+fn single        (path: Str) -> u8 | Small     { return only_missing(path) }
+fn single_wide   (path: Str) -> u8 | Big       { return only_missing(path) }
+fn checked_wide  (path: Str) -> Nothing | Big  { return checked(path) }
+fn Conn.open_wide(fd: int)   -> own Conn | Big { return Conn.open(fd) }
+fn typed_let(path: Str) -> u8 | Big {
+    let result: u8 | Big = byte(path)
+    return result
+}
+fn block_value(path: Str) -> u8 | Big {
+    let result: u8 | Big = { byte(path) }
+    return result
+}
+fn if_arm(path: Str) -> u8 | Big {
+    return if path == "wide" then Wide(first = 1, second = 2, third = 3) else byte(path)
+}
+
+fn show(result: u8 | Big) {
+    let value = result orelse err {
+        describe(err)
+        return
+    }
+    println(value)
+}
+fn describe(failure: Big) {
+    if failure as Big.{
+        Empty   => println("empty")
+        Missing => println("missing ${failure.path}")
+        Wide    => println("wide ${failure.first + failure.second + failure.third}")
+        Gone    => println("gone")
+    }
+}
+
+fn main() {
+    for path in ["file", "", "gone"] {
+        show(widened(path))
+        show(typed_let(path))
+        show(block_value(path))
+        show(if_arm(path))
+        show(byte(path))
+    }
+    show(if_arm("wide"))
+    show(bare_wide("file"))
+    show(bare_wide("gone"))
+    show(single("gone"))
+    show(single_wide("gone"))
+    show(single_wide("file"))
+    checked_wide("file") orelse err { describe(err) }
+    checked_wide("gone") orelse err { describe(err) }
+    let own conn = Conn.open_wide(4) orelse err {
+        describe(err)
+        return
+    }
+    println(close(own conn))
+    if let other = Conn.open_wide(-1) {
+        println(close(own other))
+    } else failure {
+        describe(failure)
+    }
+}

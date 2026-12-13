@@ -1,0 +1,34 @@
+// A Map key part with an op::eq is compared through it and hashed through its op::hash: a name that ignores case
+// finds the same entry in any case, alone and inside a struct, also after the Map grows.
+struct Name  { text: Str }
+struct Entry { file: int, name: Name }
+
+#impl(op::eq) fn equals(a: Name, b: Name) -> bool { return a.text.equal_fold_ascii(b.text) }
+
+#impl(op::hash) fn hash(name: Name) -> u64 {
+    let mut hash: u64 = 1469598103934665603
+    for byte in name.text.as_bytes() {
+        set hash = wrapping_mul(hash ^ u64(if is_upper(byte) then byte + 32 else byte), 1099511628211)
+    }
+    return hash
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut names        = Map[Name, int].with_cap(&mut memory, 4)
+    set names[Name(text = "a")] = 1
+    set names[Name(text = "A")] = 2
+    println(names.len(), " ", names[Name(text = "a")], " ", names.has(Name(text = "b")))
+    let mut entries = Map[Entry, int].with_cap(&mut memory, 2)
+    for i in 0..50 {
+        let _ = mut entries.put(&mut memory, Entry(file = i, name = Name(text = fmt(&mut memory, "N${i}").as_str())), i)
+    }
+    println(
+        entries.get(Entry(file = 7, name = Name(text = "n7"))) orelse -1,
+        " ",
+        entries.has(Entry(file = 8, name = Name(text = "n7"))),
+        " ",
+        entries.len(),
+    )
+}

@@ -1,0 +1,324 @@
+import "std/base64"
+import "std/gzip"
+
+// pixels from a list of 0xRRGGBBAA, row after row
+fn rgba_of(allocator: *mut mem::Allocator, colors: []u32) -> Array[u8] {
+    let mut bytes = Array[u8].with_cap(mut allocator, len(colors) * 4)
+    for color in colors {
+        for shift in [24, 16, 8, 0] { mut bytes.push(mut allocator, u8((color >> u32(shift)) & 255)) }
+    }
+    return bytes
+}
+
+// a 2 by 2 image: red, green, blue and white
+fn four_colors(allocator: *mut mem::Allocator) -> Array[u8] {
+    return rgba_of(mut allocator, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+}
+
+#alloc fn test_the_image_protocol_follows_the_terminal_and_the_choice() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "protocol")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2)
+    assert(image_protocol(&terminal) == ImageProtocol.HalfBlocks)
+    use_image_protocol(&mut terminal, ImageProtocol.ITerm2)
+    assert(image_protocol(&terminal) == ImageProtocol.ITerm2)
+    assert(not uses_graphics(&terminal))
+    // sixel paints the screen's pixels, so it waits for the cell size
+    use_image_protocol(&mut terminal, ImageProtocol.Sixel)
+    assert(image_protocol(&terminal) == ImageProtocol.HalfBlocks)
+    set_cell_size(&mut terminal, 10, 20)
+    assert(image_protocol(&terminal) == ImageProtocol.Sixel)
+    use_image_protocol(&mut terminal, ImageProtocol.Auto)
+    assert(image_protocol(&terminal) == ImageProtocol.HalfBlocks)
+    use_graphics(&mut terminal, enabled = true)
+    assert(image_protocol(&terminal) == ImageProtocol.Kitty)
+    assert(uses_graphics(&terminal))
+    use_graphics(&mut terminal, enabled = false)
+    assert(image_protocol(&terminal) == ImageProtocol.HalfBlocks)
+    close(own terminal)
+    // a terminal with kitty graphics keeps them under Auto
+    let own kitty = Terminal.headless(&mut memory, 6, 2, graphics = true)
+    assert(image_protocol(&kitty) == ImageProtocol.Kitty)
+    use_image_protocol(&mut kitty, ImageProtocol.ITerm2)
+    assert(image_protocol(&kitty) == ImageProtocol.ITerm2)
+    close(own kitty)
+}
+
+#alloc fn test_device_attributes_with_4_find_sixel_and_are_no_key() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "attributes")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2)
+    set_cell_size(&mut terminal, 10, 20)
+    set terminal.attributes_asked = true
+    feed(&mut terminal, "\x1b[?62;4;22cq")
+    // the answer wakes a frame with no event, to draw the images again
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(image_protocol(&terminal) == ImageProtocol.Sixel)
+    let key = Event.next(&mut memory, &mut terminal, none) orelse panic("no key")
+    assert(if key as Event.Key then key.code == c'q' else false)
+    close(own terminal)
+    // no 4 (42 has a 4 in it, but is not 4): no sixel
+    let own plain = Terminal.headless(&mut memory, 6, 2)
+    set_cell_size(&mut plain, 10, 20)
+    set plain.attributes_asked = true
+    feed(&mut plain, "\x1b[?62;42;22c")
+    assert(Event.next(&mut memory, &mut plain, none) == none)
+    assert(image_protocol(&plain) == ImageProtocol.HalfBlocks)
+    assert(not plain.attributes_asked)
+    close(own plain)
+}
+
+#alloc fn test_device_attributes_that_change_nothing_wake_no_frame() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "attributes same")
+    let mut memory = mut arena.allocator()
+    // the first number, the level, is no 4
+    let own level = Terminal.headless(&mut memory, 6, 2)
+    set_cell_size(&mut level, 10, 20)
+    set level.attributes_asked = true
+    set level.redraw           = false
+    feed(&mut level, "\x1b[?4;22cq")
+    let key_after = Event.next(&mut memory, &mut level, none) orelse panic("no key")
+    assert(if key_after as Event.Key then key_after.code == c'q' else false)
+    assert(image_protocol(&level) == ImageProtocol.HalfBlocks)
+    assert((not level.redraw) and (not level.again))
+    close(own level)
+}
+
+// the text between the first from and the next until after it in the terminal's output, or none
+fn between(terminal: *Terminal, from: Str, until: Str) -> ?Str {
+    let out   = output(terminal)
+    let start = out.index_of(from) orelse return none
+    let rest  = out.slice(start + from.len(), out.len())
+    let end   = rest.index_of(until) orelse return none
+    return some(rest.slice(0, end))
+}
+
+fn be32_at(bytes: []u8, at: int) -> int {
+    return (int(bytes[at]) << 24) | (int(bytes[at + 1]) << 16) | (int(bytes[at + 2]) << 8) | int(bytes[at + 3])
+}
+
+// The pixels of the PNG png, after checking its signature, its chunks' checksums and its size.
+fn png_pixels(allocator: *mut mem::Allocator, png: []u8, w: int, h: int) -> Array[u8] {
+    let signature: []u8 = [0x89, c'P', c'N', c'G', c'\r', c'\n', 0x1A, c'\n']
+    assert(png.slice(0, 8).equal(signature))
+    let mut at               = 8
+    let mut data: ?Array[u8] = none
+    while at < png.len() {
+        let size = be32_at(png, at)
+        let kind = Str.from_bytes(png.slice(at + 4, at + 8))
+        let body = png.slice(at + 8, at + 8 + size)
+        assert(gzip::crc32(png.slice(at + 4, at + 8 + size)) == u32(be32_at(png, at + 8 + size)))
+        if kind == "IHDR" {
+            assert((be32_at(body, 0) == w) and (be32_at(body, 4) == h))
+            let header: []u8 = [8, 6, 0, 0, 0]
+            assert(body.slice(8, 13).equal(header))
+        } else if kind == "IDAT" {
+            set data = some(gzip::decompress_zlib(mut allocator, body) orelse panic("IDAT is no zlib stream"))
+        }
+        set at += 12 + size
+    }
+    return data orelse panic("no IDAT")
+}
+
+#alloc fn test_iterm2_paints_a_png_and_only_when_it_changed() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "iterm2")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.ITerm2)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    let area   = Rect(x = 0, y = 0, w = 6, h = 2)
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        let box = draw_image(&mut frame, &mut memory, area, &image)
+        assert((box.x == 1) and (box.w == 4) and (box.h == 2))
+        show(&mut frame)
+    }
+    // the image's cells are blank, the picture over them, from its top left
+    assert(dump(&terminal, &mut memory) == "\n")
+    assert(output(&terminal).contains("\x1b7\x1b[1;2H\x1b]1337;File=inline=1;width=4;height=2;preserveAspectRatio=0:"))
+    let payload = between(&terminal, "preserveAspectRatio=0:", "\x07") orelse panic("no image")
+    let png     = base64::decode(payload, &mut memory)                 orelse panic("the image is no Base64")
+    // the image's pixels, at least one a cell: 4 by 2, each row a filter byte then RGBA
+    let rows       = png_pixels(&mut memory, png, 4, 2)
+    let want: []u8 = [
+        0, 255, 0,   0, 255, 255, 0,   0, 255,   0, 255,   0, 255,   0, 255,   0, 255,
+        0,   0, 0, 255, 255,   0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    ]
+    assert(rows.equal(want))
+    // the same frame again: nothing is painted
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, area, &image)
+        show(&mut frame)
+    }
+    assert(not output(&terminal).contains("1337"))
+    // a cell over it written: painted again over it
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, area, &image)
+        put(&mut frame, 2, 1, "x")
+        show(&mut frame)
+    }
+    assert(output(&terminal).contains("1337"))
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, area, &image)
+        put(&mut frame, 2, 1, "x")
+        show(&mut frame)
+    }
+    assert(not output(&terminal).contains("1337"))
+    // gone: its cells, the same blanks as before, are written again, which erases it
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        show(&mut frame)
+    }
+    assert(not output(&terminal).contains("1337"))
+    assert(output(&terminal).contains("\x1b[1;1H"))
+    assert(output(&terminal).contains("\x1b[2;1H"))
+    assert(terminal.painted_shown.len() == 0)
+    close(own terminal)
+}
+
+#alloc fn test_iterm2_paints_again_under_a_wide_character_that_reaches_in() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "iterm2 wide")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.ITerm2)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    // the image is drawn from column 1; a wide character at column 0 covers its first column
+    assert(paints_with(&mut memory, &mut terminal, &image, ""))
+    assert(paints_with(&mut memory, &mut terminal, &image, "中"))
+    assert(not paints_with(&mut memory, &mut terminal, &image, "中"))
+    // only the left half, outside the image, differs
+    assert(paints_with(&mut memory, &mut terminal, &image, "日"))
+    close(own terminal)
+}
+
+// whether a frame of image in 6 by 2 cells, with text at the top left, paints it
+fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *Image, text: Str) -> bool {
+    let mut frame = Frame(mut allocator, mut terminal)
+    draw_image(&mut frame, mut allocator, Rect(x = 0, y = 0, w = 6, h = 2), image)
+    put(&mut frame, 0, 0, text)
+    show(&mut frame)
+    return output(terminal).contains("1337")
+}
+
+#alloc fn test_iterm2_paints_only_the_visible_part() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "iterm2 clip")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.ITerm2)
+    set_cell_size(&mut terminal, 1, 1)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    // 2 by 2 cells of a pixel each, the right column cut off
+    clipped(&mut frame, Rect(x = 0, y = 0, w = 1, h = 2), {
+        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 2, h = 2), &image)
+    })
+    show(&mut frame)
+    assert(output(&terminal).contains("width=1;height=2;"))
+    let payload    = between(&terminal, "preserveAspectRatio=0:", "\x07") orelse panic("no image")
+    let png        = base64::decode(payload, &mut memory)                 orelse panic("the image is no Base64")
+    let want: []u8 = [0, 255, 0, 0, 255, 0, 0, 0, 255, 255]
+    assert(png_pixels(&mut memory, png, 1, 2).equal(want))
+    close(own terminal)
+}
+
+#alloc fn test_sixel_paints_the_screen_pixels_and_only_when_it_changed() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "sixel")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.Sixel)
+    set_cell_size(&mut terminal, 2, 3)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    let area   = Rect(x = 0, y = 0, w = 4, h = 2)
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        // a square image on cells 2 by 3 pixels: 3 cells across, 2 down
+        let box = draw_image(&mut frame, &mut memory, area, &image)
+        assert((box.x == 0) and (box.w == 3) and (box.h == 2))
+        show(&mut frame)
+    }
+    let body = between(&terminal, "\x1b7\x1b[1;1H\x1bP0;1;0q\"1;1;6;6", "\x1b\\") orelse panic("no sixel")
+    // one band, as the image is 6 pixels high, a color at a time: each pixel of the image is 3 by 3 of the screen's,
+    // rows 0 to 2 (F, bits 1 2 4) or 3 to 5 (w, bits 8 16 32), and the empty sixels (?) at a row's end left out
+    assert(body == "#5;2;0;0;100www$#30;2;0;100;0???FFF$#180;2;100;0;0FFF$#215;2;100;100;100???www")
+    assert(output(&terminal).contains("\x1b\\\x1b8"))
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, area, &image)
+        show(&mut frame)
+    }
+    assert(not output(&terminal).contains("\x1bP"))
+    // moved: painted at its new place
+    {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, Rect(x = 1, y = 0, w = 3, h = 2), &image)
+        show(&mut frame)
+    }
+    assert(output(&terminal).contains("\x1b[1;2H\x1bP"))
+    close(own terminal)
+}
+
+#alloc fn test_sixel_keeps_to_the_clip() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "sixel clip")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 4, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.Sixel)
+    set_cell_size(&mut terminal, 2, 4)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    // 4 by 2 cells, 8 by 8 pixels; only the bottom row of cells shows
+    clipped(&mut frame, Rect(x = 0, y = 1, w = 4, h = 3), {
+        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
+    })
+    show(&mut frame)
+    let body = between(&terminal, "\x1b[2;1H\x1bP0;1;0q\"1;1;8;4", "\x1b\\") orelse panic("no sixel")
+    // the bottom half: blue and white, none of the red or green above the clip
+    assert(body.contains("#5;2;0;0;100"))
+    assert(body.contains("#215;2;100;100;100"))
+    assert(not body.contains("#180"))
+    assert(not body.contains("#30"))
+    // 4 rows: bits 1 2 4 8, 15 past ?
+    assert(body.contains("!4N"))
+    close(own terminal)
+}
+
+#alloc fn test_sixel_blends_over_the_cell_background() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "sixel blend")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1, max_width = 4, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.Sixel)
+    set_cell_size(&mut terminal, 1, 1)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
+    let pixels = rgba_of(&mut memory, [0xFF000080])
+    let image  = Image(pixels, 1, 1)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    // half red over blue is purple, 128 0 127: levels 3 0 2 of the cube; the cell keeps its blue
+    assert(output(&terminal).contains("#110;2;60;0;40@"))
+    assert(terminal.front[0].bg == rgb(0, 0, 255))
+    close(own terminal)
+}
+
+#alloc fn test_a_painted_image_under_a_popup_is_drawn_in_half_blocks() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "painted popup")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2, max_width = 8, max_height = 4)
+    use_image_protocol(&mut terminal, ImageProtocol.ITerm2)
+    let pixels = four_colors(&mut memory)
+    let image  = Image(pixels, 2, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 6, h = 2), &image)
+    overlay(&mut frame, Rect(x = 2, y = 0, w = 1, h = 1), { put(&mut frame, 2, 0, "!") })
+    show(&mut frame)
+    assert(not output(&terminal).contains("1337"))
+    assert(dump(&terminal, &mut memory) == " ▀!▀▀\n ▀▀▀▀")
+    close(own terminal)
+}

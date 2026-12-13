@@ -1,0 +1,38 @@
+fn test_search_offsets_and_whitespace() {
+    assert("".is_empty())
+    assert("aéb".index_of_byte(c'b') == some(3))
+    assert("aéa".last_index_of("a") == some(3))
+    assert("aéa".last_index_of("") == some(4))
+    assert("é".index_of_byte(c'/') == none)
+    assert("\t  x  ".trim_space_left() == "x  ")
+    assert("  x\r\n".trim_space_right() == "  x")
+    assert("??x?".trim_chars_left("?") == "x?")
+}
+
+#alloc fn test_container_predicates() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "predicates")
+    let mut memory = mut arena.allocator()
+    let mut table  = Map[Str, ?int].with_cap(&mut memory, 1)
+    let values = Array[int].with_cap(&mut memory, 2)
+    assert(table.is_empty() and values.is_empty())
+    set table["first"] = none
+    assert(table.contains("first") and not table.is_empty())
+    assert(not table.contains("second"))
+}
+
+fn text_via_str_pointer(text: *Str) -> int {
+    let sum = text.len() + text.slice(0, 2).len() + text.trim().len() + text.as_bytes().len()
+    assert(not text.is_empty() and text.ptr() == text.as_bytes().ptr)
+    return sum + (text.parse_int() orelse -1)
+}
+
+fn text_via_mut_str_pointer(text: *mut Str) -> int {
+    assert(text.trim() == "42" and not text.is_empty())
+    return text.len() + (text.parse_int() orelse -1)
+}
+
+fn test_str_pointer_receivers() {
+    let mut text: Str = "42"
+    assert(text_via_str_pointer(&text) == 2 + 2 + 2 + 2 + 42)
+    assert(mut text.text_via_mut_str_pointer() == 2 + 42)
+}

@@ -1,0 +1,1177 @@
+// HTTP/1.1 over std/net, and HTTPS over std/tls: a client and a server.
+//
+//     import "std/http"
+//
+//     let r = http::Response.get(mut allocator, "https://example.com/") orelse err { ... }
+//     println(r.status, " ", Str.from_bytes(r.body))
+//     let r = http::Response.post(mut allocator, "http://localhost:8080/api", "application/json", body) orelse err { ... }
+//     let r = http::Response.send(mut allocator, "PUT", url, [http::Header(name = "X-Token", value = t)], body) orelse err { ... }
+//
+//     fn hello(state: *Server, r: *http::Request, allocator: *mut mem::Allocator) -> http::Response {
+//         if r.path == "/" then return http::Response.text(mut allocator, 200, "hello")
+//         return http::Response.text(mut allocator, 404, "no such page")
+//     }
+//     #alloc http::serve(mut allocator, "0.0.0.0", 8080, &server, hello) orelse err { ... }   // threads answer, it never returns
+//     #alloc http::serve(mut allocator, "0.0.0.0", 443, &server, hello, tls = some(id)) orelse err { ... }   // https: id from tls::Identity
+//
+// Or one request at a time, in a loop of your own:
+//
+//     let mut request_arena = #alloc mem::Arena.create(1 * mem::MB, name = "request")
+//     let mut allocator = mut request_arena.allocator()
+//     let own l = net::Listener.listen(&mut allocator, "127.0.0.1", 8080) orelse err { ... }
+//     loop {
+//         mut request_arena.free_all()   // what the last request allocated ends here
+//         let own x = http::Exchange.next(&mut allocator, &l) orelse err { continue }   // a 400 went out already
+//         let r = http::Response.text(&mut allocator, 200, fmt(&mut allocator, "you asked for ", x.req.path))
+//         http::respond(own x, &mut allocator, r)
+//     }
+//
+// The client sends one request per connection. It follows redirects only when told how many, as in
+// redirects = 5. An https:// URL is checked against tls::Roots.system, which uses the file named by
+// SSL_CERT_FILE if it is set, and the system's CAs otherwise.
+// The client waits at most CLIENT_TIMEOUT seconds for each read and write.
+// A status of 404 or 500 is a Response, not an error.
+//
+// serve runs the handler on `workers` threads. Each thread frees its request arena after every request.
+// It keeps connections alive between requests, and closes a connection that has been idle for IDLE_TIMEOUT
+// seconds. A panic in the handler ends the program, as a panic does anywhere.
+// A request with a broken head gets a 400 and the handler is not called.
+// next and respond, in contrast, answer one request per connection.
+//
+// Bodies arrive with Content-Length or chunked, at most BODY_MAX bytes, and go out with Content-Length.
+// Headers keep their order and spelling. header() finds one ignoring case.
+// Content-Length, Transfer-Encoding and Connection are set by this module, so headers with those names
+// in the headers you give are not sent. Neither is a header that contains a line break.
+import "std/net"
+import "std/os"
+import "std/thread"
+import "std/tls"
+
+// One header of a request or response. name is spelled as it was sent.
+pub struct Header { pub name: Str, pub value: Str }
+
+// A request as the server read it.
+// path is the request target up to the '?', and query is what follows the '?'. Both are as sent, so decode them
+// with http::decode. version is "HTTP/1.1" or "HTTP/1.0".
+pub struct Request {
+    pub method:  Str,
+    pub path:    Str,
+    pub query:   Str,
+    pub version: Str,
+    pub headers: Array[Header],
+    pub body:    Array[u8],
+}
+
+// A response: what the client received, or what a handler gives the server to send.
+pub struct Response { pub status: int, pub headers: Array[Header], pub body: Array[u8] }
+
+// The URL cannot be fetched by the client. why says what is wrong with it.
+pub error BadUrl { url: Str, why: Str }
+// The other side sent something that is not HTTP/1.x, or something larger than the limits allow.
+pub error BadMessage { why: Str }
+// The client was told to follow a limited number of redirects and met more. url is where the chain started.
+pub error TooManyRedirects { url: Str, redirects: int }
+// Any error a client or server call can return.
+pub error HttpError = tls::TlsError | BadUrl | BadMessage | TooManyRedirects
+
+// The largest head that is read, in bytes. The head is the request or status line plus the headers.
+pub let HEAD_MAX = 65536
+// The largest body that is read, in bytes.
+pub let BODY_MAX = 67108864
+// How long the client waits for each read and write, at most, in seconds.
+pub let CLIENT_TIMEOUT = 30.0
+// How long serve keeps an idle connection open, at most, in seconds.
+pub let IDLE_TIMEOUT = 15.0
+
+// ---- Messages
+
+// The value of the first header called name, ignoring case, or none if there is no such header.
+pub fn header(headers: []Header, name: Str) -> ?Str {
+    for h in headers {
+        if h.name.equal_fold_ascii(name) then return some(h.value)
+    }
+    return none
+}
+
+// Adds a header to r, growing the header list through allocator, as push does.
+pub fn add_header(r: *mut Response, allocator: *mut mem::Allocator, name: Str, value: Str) {
+    mut r.headers.push(mut allocator, Header(name = name, value = value))
+}
+
+// A response with status and body, as text/plain.
+pub fn Response.text(allocator: *mut mem::Allocator, status: int, body: Str) -> Response {
+    return Response.bytes(mut allocator, status, "text/plain; charset=utf-8", body)
+}
+
+// A response with status and body, as text/html.
+pub fn Response.html(allocator: *mut mem::Allocator, status: int, body: Str) -> Response {
+    return Response.bytes(mut allocator, status, "text/html; charset=utf-8", body)
+}
+
+// A response with status, whose body is a copy of body, sent with the Content-Type content_type.
+// cost: the copy and the headers in allocator; scratch remains until the allocator is reset or freed
+pub fn Response.bytes(allocator: *mut mem::Allocator, status: int, content_type: Str, body: []u8) -> Response {
+    let mut headers = Array[Header].with_cap(mut allocator, 4)
+    mut headers.push(mut allocator, Header(name = "Content-Type", value = content_type))
+    return Response(status = status, headers = headers, body = clone(mut allocator, body))
+}
+
+// The reason phrase for a status code, such as "OK" or "Not Found". It is "" for a code this does not know.
+pub fn status_text(code: int) -> Str {
+    if code == {
+        100  => return "Continue"
+        101  => return "Switching Protocols"
+        200  => return "OK"
+        201  => return "Created"
+        202  => return "Accepted"
+        204  => return "No Content"
+        206  => return "Partial Content"
+        301  => return "Moved Permanently"
+        302  => return "Found"
+        303  => return "See Other"
+        304  => return "Not Modified"
+        307  => return "Temporary Redirect"
+        308  => return "Permanent Redirect"
+        400  => return "Bad Request"
+        401  => return "Unauthorized"
+        403  => return "Forbidden"
+        404  => return "Not Found"
+        405  => return "Method Not Allowed"
+        408  => return "Request Timeout"
+        409  => return "Conflict"
+        410  => return "Gone"
+        413  => return "Content Too Large"
+        415  => return "Unsupported Media Type"
+        429  => return "Too Many Requests"
+        500  => return "Internal Server Error"
+        501  => return "Not Implemented"
+        502  => return "Bad Gateway"
+        503  => return "Service Unavailable"
+        504  => return "Gateway Timeout"
+        else => return ""
+    }
+}
+
+// text with %XX and + (a space) decoded, as in a query or a form.
+// The result is none when a % is not followed by two hex digits.
+pub fn decode(allocator: *mut mem::Allocator, text: Str) -> ?Str {
+    if (not text.contains_byte(c'%')) and (not text.contains_byte(c'+')) then return some(text)
+    let mut out    = String.with_cap(mut allocator, text.len())
+    let mut cursor = 0
+    while cursor < text.len() {
+        let b = text.as_bytes()[cursor]
+        if b == c'+' {
+            mut out.push(mut allocator, c' ')
+        } else if b == c'%' {
+            if (cursor + 2) >= text.len() then return none
+            let high = hex_digit(text.as_bytes()[cursor + 1])
+            let low  = hex_digit(text.as_bytes()[cursor + 2])
+            if (high < 0) or (low < 0) then return none
+            mut out.push(mut allocator, u8((high * 16) + low))
+            set cursor += 2
+        } else {
+            mut out.push(mut allocator, b)
+        }
+        set cursor += 1
+    }
+    return some(out.as_str())
+}
+
+// text with every byte written as %XX except letters, digits and -._~, for use as a query value or a path part.
+// cost: one String of up to 3 * len(text) bytes in allocator; scratch remains until the allocator is reset or freed
+pub fn encode(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, text.len() * 3)
+    for byte in text.as_bytes() {
+        if is_alnum(byte) or
+            (if byte == {
+                c'-', c'.', c'_', c'~' => true
+                else => false
+            }) {
+            mut out.push(mut allocator, byte)
+        } else {
+            mut out.push(mut allocator, c'%')
+            mut out.push(mut allocator, HEX.as_bytes()[int(byte >> 4)])
+            mut out.push(mut allocator, HEX.as_bytes()[int(byte & 15)])
+        }
+    }
+    return out.as_str()
+}
+
+let HEX = "0123456789ABCDEF"
+
+// The decoded value of name in a query such as "a=1&b=two".
+// The result is none when name is missing or its value is badly encoded.
+pub fn query_value(allocator: *mut mem::Allocator, query: Str, name: Str) -> ?Str {
+    for part in split_each(query, "&") {
+        if let pair = part.split_once("=") {
+            if pair.before == name then return decode(mut allocator, pair.after)
+        } else if part == name {
+            return some("")
+        }
+    }
+    return none
+}
+
+fn hex_digit(b: u8) -> int {
+    if is_digit(b) then return int(b) - c'0'
+    if (b >= c'a') and (b <= c'f') then return (int(b) - c'a') + 10
+    if (b >= c'A') and (b <= c'F') then return (int(b) - c'A') + 10
+    return -1
+}
+
+fn copy_text(allocator: *mut mem::Allocator, text: Str) -> Str | BadMessage {
+    let mut b = Array[u8].try_with_len(mut allocator, text.len()) orelse return BadMessage(why = "request memory full")
+    if text.len() > 0 {
+        #unsafe mem::copy(&mut b[0], text.ptr(), text.len())
+    }
+    return Str.from_bytes(b)
+}
+fn append(allocator: *mut mem::Allocator, dst: *mut Array[u8], src: []u8) -> bool {
+    if src.len() == 0 then return true
+    let used = dst.len()
+    let need = used + src.len()
+    if need > dst.cap() {
+        let mut larger = Array[u8].try_with_len(mut allocator, max(need, 2 * dst.cap())) orelse return false
+        if used > 0 {
+            #unsafe mem::copy(&mut larger[0], dst.ptr(), used)
+        }
+        mut larger.resize(mut allocator, used)
+        (*dst).free(mut allocator)
+        set *dst = larger
+    }
+    mut dst.resize(mut allocator, need)
+    #unsafe mem::copy(&mut dst[used], src.ptr(), src.len())
+    return true
+}
+
+// A connection, plain or TLS. Taken stands in while s_read or s_write has it out.
+own enum Stream { Plain: own net::Conn, Secure: own tls::Conn, Taken }
+
+// an own enum narrows as a local: s_read and s_write take it out of c, and put it back with s_put
+fn s_read(allocator: *mut mem::Allocator, slot: *mut Stream, mut buf: []mut u8) -> int | HttpError {
+    let own stream = mem::replace(&mut *slot, own Stream.Taken)
+    if own stream as Stream.{
+        Plain => {
+            let r = net::read(&mut stream.value, mut allocator, mut buf)
+            s_put(mut slot, own stream)
+            return r
+        }
+        Secure => {
+            let r = tls::read(&mut stream.value, mut allocator, mut buf)
+            s_put(mut slot, own stream)
+            return r
+        }
+        Taken => {
+            s_put(mut slot, own stream)
+            return 0
+        }
+    }
+}
+
+fn s_write(allocator: *mut mem::Allocator, slot: *mut Stream, data: []u8) -> Nothing | HttpError {
+    let own stream = mem::replace(&mut *slot, own Stream.Taken)
+    if own stream as Stream.{
+        Plain => {
+            let r = net::write(&mut stream.value, mut allocator, data)
+            s_put(mut slot, own stream)
+            return r
+        }
+        Secure => {
+            let r = tls::write(&mut stream.value, mut allocator, data)
+            s_put(mut slot, own stream)
+            return r
+        }
+        Taken => s_put(mut slot, own stream)
+    }
+}
+
+fn s_put(slot: *mut Stream, stream: own Stream) { s_close(own mem::replace(&mut *slot, own stream)) }
+
+fn s_close(stream: own Stream) {
+    if own stream as Stream.{
+        Plain  => net::close(own stream.value)
+        Secure => tls::close(own stream.value)
+        Taken  => {}
+    }
+}
+
+// a stream on c: TLS when id is given, its handshake done here
+fn Stream.s_open(
+    allocator:  *mut mem::Allocator,
+    connection: own net::Conn,
+    id:         ?tls::Identity,
+) -> own Stream | HttpError {
+    net::set_timeout(&mut connection, IDLE_TIMEOUT)
+    if let identity = id {
+        let own secure = tls::Conn.server(mut allocator, own connection, identity) orelse return
+        return Stream.Secure(own secure)
+    }
+    return Stream.Plain(own connection)
+}
+
+// ---- Reading
+
+// Bytes read from a connection and not used yet: data[at..end].
+struct Reader { data: Array[u8], at: int, end: int }
+
+fn Reader(allocator: *mut mem::Allocator) -> Reader {
+    return Reader.with_fields(data = Array[u8].with_len(mut allocator, HEAD_MAX), at = 0, end = 0)
+}
+
+// Reads more after what r holds, moving that to the front first; 0 at the end of the stream.
+fn fill(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> int | HttpError {
+    if r.at > 0 {
+        let held = r.end - r.at
+        if held > 0 {
+            #unsafe mem::copy(&mut r.data[0], &r.data[r.at], held)
+        }
+        set r.end = held
+        set r.at  = 0
+    }
+    if r.end == r.data.len() then return BadMessage(why = "header section too large")
+    let mut room = mut r.data.slice(r.end, r.data.len())
+    let count = s_read(mut allocator, mut stream, &mut room) orelse return
+    set r.end += count
+    return count
+}
+
+// Just past the blank line that ends a head, searching r from from, or -1. Lines may end in
+// CRLF or in a bare LF.
+fn head_end(r: *Reader, from: int) -> int {
+    for i in from..r.end {
+        if r.data[i] == c'\n' {
+            if ((i + 1) < r.end) and (r.data[i + 1] == c'\n') then return i + 2
+            if ((i + 2) < r.end) and (r.data[i + 1] == c'\r') and (r.data[i + 2] == c'\n') then return i + 3
+        }
+    }
+    return -1
+}
+
+// The next head, copied into allocator; none when the stream ends before one starts.
+fn read_head(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> ?Str | HttpError {
+    let mut seen = 0   // bytes after r.at already searched
+    loop {
+        // the empty lines a client may send between requests
+        while (r.at < r.end) and ((r.data[r.at] == c'\r') or (r.data[r.at] == c'\n')) {
+            set r.at += 1
+            set seen = 0
+        }
+        let end = head_end(r, r.at + max(0, seen - 2))
+        if end >= 0 {
+            let head = copy_text(mut allocator, Str.from_bytes(r.data.slice(r.at, end))) orelse return
+            set r.at = end
+            return head
+        }
+        set seen  = r.end - r.at
+        let count = fill(mut allocator, mut stream, mut r) orelse return
+        if count == 0 {
+            if r.at == r.end then return none
+            return BadMessage(why = "connection closed in the header section")
+        }
+    }
+}
+
+// One line, without its line end, copied into allocator.
+fn read_line(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> Str | HttpError {
+    let mut seen = 0
+    loop {
+        for i in (r.at + seen)..r.end {
+            if r.data[i] == c'\n' {
+                let line = Str.from_bytes(r.data.slice(r.at, i))
+                set r.at = i + 1
+                return copy_text(mut allocator, line.trim_suffix("\r"))
+            }
+        }
+        set seen  = r.end - r.at
+        let count = fill(mut allocator, mut stream, mut r) orelse return
+        if count == 0 then return BadMessage(why = "connection closed in a chunked body")
+    }
+}
+
+// Exactly length bytes: what r holds first, then straight from the connection.
+fn read_exact(
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    r:         *mut Reader,
+    length:    int,
+) -> Array[u8] | HttpError {
+    let mut out = Array[u8].try_with_len(mut allocator, length) orelse return BadMessage(why = "request memory full")
+    let have = min(length, r.end - r.at)
+    if have > 0 {
+        #unsafe mem::copy(&mut out[0], &r.data[r.at], have)
+    }
+    set r.at += have
+    let mut got = have
+    while got < length {
+        let mut room = mut out.slice(got, length)
+        let count = s_read(mut allocator, mut stream, &mut room) orelse err {
+            out.free(mut allocator)
+            return err
+        }
+        if count == 0 {
+            out.free(mut allocator)
+            return BadMessage(why = "connection closed in the body")
+        }
+        set got += count
+    }
+    return out
+}
+
+// Everything until the other side closes.
+fn read_rest(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> Array[u8] | HttpError {
+    let mut out = Array[u8].try_with_len(mut allocator, max(4096, r.end - r.at)) orelse return BadMessage(
+        why = "request memory full",
+    )
+    mut out.resize(mut allocator, 0)
+    if not append(mut allocator, &mut out, r.data.slice(r.at, r.end)) {
+        out.free(mut allocator)
+        return BadMessage(why = "request memory full")
+    }
+    set r.at = r.end
+    let mut buf = [16384]u8(fill = 0)
+    loop {
+        let count = s_read(mut allocator, mut stream, &mut buf) orelse err {
+            out.free(mut allocator)
+            return err
+        }
+        if count == 0 then break
+        if (out.len() + count) > BODY_MAX {
+            out.free(mut allocator)
+            return BadMessage(why = "body too large")
+        }
+        if not append(mut allocator, &mut out, buf.slice(0, count)) {
+            out.free(mut allocator)
+            return BadMessage(why = "request memory full")
+        }
+    }
+    return out
+}
+
+fn read_chunked(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> Array[u8] | HttpError {
+    let out = {
+        let mut out = Array[u8].try_with_len(mut allocator, 4096) orelse return BadMessage(why = "request memory full")
+        mut out.resize(mut allocator, 0)
+        loop {
+            let line = read_line(mut allocator, mut stream, mut r) orelse err {
+                out.free(mut allocator)
+                return err
+            }
+            let mut size_text = line
+            if let cut = line.split_once(";") {
+                set size_text = cut.before
+            }   // chunk extensions
+            let size = size_text.trim().parse_int_base(16) orelse -1
+            if size < 0 {
+                out.free(mut allocator)
+                return BadMessage(why = "bad chunk size")
+            }
+            if size > (BODY_MAX - out.len()) {
+                out.free(mut allocator)
+                return BadMessage(why = "body too large")
+            }
+            if size == 0 then break
+            let part = read_exact(mut allocator, mut stream, mut r, size) orelse err {
+                out.free(mut allocator)
+                return err
+            }
+            let ok = append(mut allocator, &mut out, part)
+            part.free(mut allocator)
+            if not ok {
+                out.free(mut allocator)
+                return BadMessage(why = "request memory full")
+            }
+            let crlf = read_line(mut allocator, mut stream, mut r) orelse err {
+                out.free(mut allocator)
+                return err
+            }
+            if crlf.len() != 0 {
+                out.free(mut allocator)
+                return BadMessage(why = "chunk not followed by a line end")
+            }
+        }
+        out
+    }
+    // trailer fields, dropped, up to the blank line
+    loop {
+        let trailer = read_line(mut allocator, mut stream, mut r) orelse err {
+            out.free(mut allocator)
+            return err
+        }
+        if trailer.len() == 0 then break
+    }
+    return out
+}
+
+// The body the headers announce; with neither length nor chunks, to_end reads until the close.
+fn read_body(
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    r:         *mut Reader,
+    headers:   []Header,
+    to_end:    bool,
+) -> Array[u8] | HttpError {
+    if let transfer_encoding = header(headers, "transfer-encoding") {
+        if transfer_encoding.contains_fold_ascii("chunked") {
+            return read_chunked(mut allocator, mut stream, mut r)
+        }
+        if not to_end then return BadMessage(why = "unsupported transfer-encoding")
+        return read_rest(mut allocator, mut stream, mut r)
+    }
+    if let content_length = header(headers, "content-length") {
+        let length = content_length.parse_int() orelse -1
+        if length < 0 then return BadMessage(why = "bad content-length")
+        if length > BODY_MAX then return BadMessage(why = "body too large")
+        return read_exact(mut allocator, mut stream, mut r, length)
+    }
+    if to_end then return read_rest(mut allocator, mut stream, mut r)
+    return Array[u8].with_cap(mut allocator, 0)
+}
+
+struct Head { first: Str, headers: Array[Header] }
+
+fn Head.parse(allocator: *mut mem::Allocator, head: Str) -> Head | BadMessage {
+    let lines = head.split_collect(mut allocator, "\n")
+    let mut headers = Array[Header].with_cap(mut allocator, lines.len())
+    for i, raw in lines {
+        let line = raw.trim_suffix("\r")
+        if (i == 0) or (line.len() == 0) then continue
+        if (line.as_bytes()[0] == c' ') or (line.as_bytes()[0] == c'\t') {
+            return BadMessage(why = "folded header line")
+        }
+        if let pair = line.split_once(":") {
+            if (pair.before.len() == 0) or pair.before.contains_byte(c' ') or pair.before.contains_byte(c'\t') {
+                return BadMessage(why = "bad header name")
+            }
+            mut headers.push(mut allocator, Header(name = pair.before, value = pair.after.trim()))
+        } else {
+            return BadMessage(why = "header line without a colon")
+        }
+    }
+    return Head(first = lines[0].trim_suffix("\r"), headers = headers)
+}
+
+fn read_request(allocator: *mut mem::Allocator, stream: *mut Stream, r: *mut Reader) -> ?Request | HttpError {
+    let got = read_head(mut allocator, mut stream, mut r) orelse return
+    let mut text = ""
+    if let found = got {
+        set text = found
+    } else {
+        return none
+    }
+    let h     = Head.parse(mut allocator, text) orelse return
+    let parts = h.first.split_collect(mut allocator, " ")
+    if (parts.len() != 3) or (parts[0].len() == 0) or (parts[1].len() == 0) {
+        return BadMessage(why = "bad request line")
+    }
+    let version = parts[2]
+    if (version != "HTTP/1.1") and (version != "HTTP/1.0") then return BadMessage(why = "not HTTP/1.0 or 1.1")
+    let path  = if let pair = parts[1].split_once("?") then pair.before else parts[1]
+    let query = if let pair = parts[1].split_once("?") then pair.after  else ""
+    // a client that sent Expect: 100-continue waits for this before it sends the body
+    if let expectation = header(h.headers, "expect") {
+        if expectation.equal_fold_ascii("100-continue") and (version == "HTTP/1.1") {
+            s_write(mut allocator, mut stream, "HTTP/1.1 100 Continue\r\n\r\n") orelse return
+        }
+    }
+    let body = read_body(mut allocator, mut stream, mut r, h.headers, to_end = false) orelse return
+    return Request(method = parts[0], path = path, query = query, version = version, headers = h.headers, body = body)
+}
+
+fn no_body_status(status: int) -> bool {
+    return (status == 204) or (status == 304) or ((status >= 100) and (status < 200))
+}
+
+fn Response.read(
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    r:         *mut Reader,
+    head_only: bool,
+) -> Response | HttpError {
+    loop {
+        let got = read_head(mut allocator, mut stream, mut r) orelse return
+        let mut text = ""
+        if let found = got {
+            set text = found
+        } else {
+            return BadMessage(why = "connection closed before a response")
+        }
+        let h = Head.parse(mut allocator, text) orelse return
+        // HTTP/1.1 200 OK
+        if not h.first.starts_with("HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
+        let rest = h.first.split_once(" ") orelse return BadMessage(why = "bad status line")
+        let mut code_text = rest.after
+        if let code_pair = rest.after.split_once(" ") {
+            set code_text = code_pair.before
+        }
+        let status = code_text.parse_int() orelse -1
+        if (code_text.len() != 3) or (status < 100) then return BadMessage(why = "bad status code")
+        // 100 Continue and the other interim answers come before the real one
+        if (status >= 100) and (status < 200) and (status != 101) then continue
+        let mut body = Array[u8].with_cap(mut allocator, 0)
+        if (not head_only) and (not no_body_status(status)) {
+            set body = read_body(mut allocator, mut stream, mut r, h.headers, to_end = true) orelse return
+        }
+        return Response(status = status, headers = h.headers, body = body)
+    }
+}
+
+// ---- Writing
+
+fn ours(name: Str) -> bool {
+    return name.equal_fold_ascii("content-length") or
+        name.equal_fold_ascii("transfer-encoding") or
+        name.equal_fold_ascii("connection")
+}
+
+fn breaks_line(text: Str) -> bool { return text.contains_byte(c'\r') or text.contains_byte(c'\n') }
+
+// first, the headers, the lines in auto (each ending in CRLF), a blank line and body, in one write
+fn write_message(
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    first:     Str,
+    headers:   []Header,
+    auto:      Str,
+    body:      []u8,
+) -> Nothing | HttpError {
+    let mut size = first.len() + auto.len() + body.len() + 4
+    for h in headers { set size += h.name.len() + h.value.len() + 4 }
+    let mut message = String.with_cap(mut allocator, size)
+    mut message.push_str(mut allocator, first)
+    mut message.push_str(mut allocator, "\r\n")
+    for h in headers {
+        if ours(h.name) or breaks_line(h.name) or breaks_line(h.value) then continue
+        mut message.push_str(mut allocator, h.name)
+        mut message.push_str(mut allocator, ": ")
+        mut message.push_str(mut allocator, h.value)
+        mut message.push_str(mut allocator, "\r\n")
+    }
+    mut message.push_str(mut allocator, auto)
+    mut message.push_str(mut allocator, "\r\n")
+    mut message.push_str(mut allocator, Str.from_bytes(body))
+    return s_write(mut allocator, mut stream, message)
+}
+
+// true when it went out
+fn write_response(
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    resp:      *Response,
+    keep:      bool,
+    head_only: bool,
+) -> bool {
+    let first = fmt(mut allocator, "HTTP/1.1 ", resp.status, " ", status_text(resp.status))
+    let mut auto = String.with_cap(mut allocator, 64)
+    let none_sent = no_body_status(resp.status)
+    if not none_sent {
+        mut auto.push_str(mut allocator, fmt(mut allocator, "Content-Length: ", resp.body.len(), "\r\n"))
+    }
+    mut auto.push_str(mut allocator, if keep then "Connection: keep-alive\r\n" else "Connection: close\r\n")
+    let body = if head_only or none_sent then resp.body.slice(0, 0) else resp.body.slice(0, resp.body.len())
+    write_message(mut allocator, mut stream, first, resp.headers, auto, body) orelse return false
+    return true
+}
+
+fn bad_request(allocator: *mut mem::Allocator, stream: *mut Stream, failure: HttpError) {
+    if failure as HttpError.{
+        BadMessage => {
+            let r = Response.text(mut allocator, 400, fmt(mut allocator, "bad request: ", failure.why, "\n"))
+            write_response(mut allocator, mut stream, &r, keep = false, head_only = false)
+        }
+        else => {}
+    }
+}
+
+// HTTP/1.1 keeps the connection unless told to close it; HTTP/1.0 closes unless told to keep it
+fn keeps(r: *Request) -> bool {
+    let conn = header(r.headers, "connection") orelse ""
+    if r.version == "HTTP/1.0" then return conn.equal_fold_ascii("keep-alive")
+    return not conn.equal_fold_ascii("close")
+}
+
+// ---- Client
+
+struct Url { secure: bool, host: Str, port: int, authority: Str, target: Str }
+
+fn Url.parse(allocator: *mut mem::Allocator, url: Str) -> Url | BadUrl {
+    let secure = url.starts_with("https://")
+    if (not secure) and (not url.starts_with("http://")) {
+        return BadUrl(url = url, why = "not an http:// or https:// URL")
+    }
+    let rest = url.slice(if secure then 8 else 7, url.len())
+    let mut authority_end = rest.len()
+    for i, byte in rest.as_bytes() {
+        if byte == {
+            c'/', c'?', c'#' => {
+                set authority_end = i
+                break
+            }
+            else => {}
+        }
+    }
+    let authority = rest.slice(0, authority_end)
+    let target    = {
+        let mut target = rest.slice(authority_end, rest.len())
+        if let fragment = target.split_once("#") {
+            set target = fragment.before
+        }
+        if target.len() == 0 {
+            set target = "/"
+        } else if target.as_bytes()[0] == c'?' {
+            set target = fmt(mut allocator, "/", target)
+        }
+        target
+    }
+    if authority.contains_byte(c'@') then return BadUrl(url = url, why = "user names in the URL are not supported")
+    let endpoint = {
+        let mut host      = authority
+        let mut port_text = ""
+        if authority.starts_with("[") {
+            let close = authority.index_of_byte(c']') orelse -1
+            if close < 0 then return BadUrl(url = url, why = "no ] after an IPv6 address")
+            set host  = authority.slice(1, close)
+            let after = authority.slice(close + 1, authority.len())
+            if after.len() > 0 {
+                if after.as_bytes()[0] != c':' then return BadUrl(url = url, why = "bad port")
+                set port_text = after.slice(1, after.len())
+            }
+        } else if let pair = authority.split_once(":") {
+            set host      = pair.before
+            set port_text = pair.after
+        }
+        struct(host = host, port_text = port_text)
+    }
+    if endpoint.host.len() == 0 then return BadUrl(url = url, why = "no host")
+    let mut port = if secure then 443 else 80
+    if endpoint.port_text.len() > 0 {
+        set port = endpoint.port_text.parse_int() orelse -1
+        if (port < 1) or (port > 65535) then return BadUrl(url = url, why = "bad port")
+    }
+    return Url(secure = secure, host = endpoint.host, port = port, authority = authority, target = target)
+}
+
+// Sends a GET request to url and returns the response.
+// With redirects above 0, it follows at most that many redirects.
+pub fn Response.get(allocator: *mut mem::Allocator, url: Str, redirects: int = 0) -> Response | HttpError {
+    let none_given = Array[Header].with_cap(mut allocator, 0)
+    return Response.send(mut allocator, "GET", url, none_given, "", redirects = redirects)
+}
+
+// Sends a POST request with body and the Content-Type content_type to url, and returns the response.
+pub fn Response.post(
+    allocator:    *mut mem::Allocator,
+    url:          Str,
+    content_type: Str,
+    body:         []u8,
+    redirects: int = 0,
+) -> Response | HttpError {
+    let headers = clone(mut allocator, [Header(name = "Content-Type", value = content_type)])
+    return Response.send(mut allocator, "POST", url, headers, body, redirects = redirects)
+}
+
+// Sends a request with any method, headers and body, and returns the response.
+// The headers are sent in addition to Host, Content-Length and Connection, which this function sets. Host is
+// the URL's host unless the headers give one. The body is sent with its length when it is not empty or the
+// method is POST, PUT or PATCH.
+//
+// With redirects above 0, a 301, 302, 303, 307 or 308 response with a Location is followed, at most that many
+// times, and then the result is TooManyRedirects. A 303, or a 301 or 302 after a POST, continues as a GET with
+// no body. The other redirects keep the method and body.
+// Authorization, Cookie and a Host that was given are not sent on to another host, port or scheme.
+pub fn Response.send(
+    allocator: *mut mem::Allocator,
+    method:    Str,
+    url:       Str,
+    headers:   []Header,
+    body:      []u8,
+    redirects: int = 0,
+) -> Response | HttpError {
+    let mut parsed          = Url.parse(mut allocator, url) orelse return
+    let mut current_method  = method
+    let mut current_headers = Array[Header].with_cap(mut allocator, headers.len())
+    for h in headers { mut current_headers.push(mut allocator, h) }
+    let mut with_body = true
+    let mut left      = redirects
+    loop {
+        let got = if with_body {
+            Response.send_once(mut allocator, current_method, &parsed, current_headers, body)
+        } else {
+            Response.send_once(mut allocator, current_method, &parsed, current_headers, "")
+        }
+        let resp = got orelse return
+        if (redirects == 0) or (not is_redirect(resp.status)) then return resp
+        let loc = header(resp.headers, "location") orelse return resp
+        if left == 0 then return TooManyRedirects(url = url, redirects = redirects)
+        set left -= 1
+        let next = Url.parse(mut allocator, resolve(mut allocator, &parsed, loc)) orelse return
+        if (next.secure != parsed.secure) or (next.host != parsed.host) or (next.port != parsed.port) {
+            set current_headers = without(mut allocator, current_headers, [
+                "authorization",
+                "cookie",
+                "proxy-authorization",
+                "host",
+            ])
+        }
+        if (resp.status == 303) or (((resp.status == 301) or (resp.status == 302)) and (current_method == "POST")) {
+            if current_method != "HEAD" {
+                set current_method = "GET"
+            }
+            set with_body       = false
+            set current_headers = without(mut allocator, current_headers, ["content-type"])
+        }
+        set parsed = next
+    }
+}
+
+fn is_redirect(status: int) -> bool {
+    return if status == {
+        301, 302, 303, 307, 308 => true
+        else => false
+    }
+}
+
+// a Location against the URL it came from, as an absolute URL
+fn resolve(allocator: *mut mem::Allocator, base: *Url, loc: Str) -> Str {
+    if has_scheme(loc) then return loc   // parse_url refuses one that is not http or https
+    let scheme = if base.secure then "https:" else "http:"
+    if loc.starts_with("//") then return fmt(mut allocator, scheme, loc)
+    if loc.starts_with("/") then return fmt(mut allocator, scheme, "//", base.authority, loc)
+    // relative to the directory of the base's path
+    let path = if let pair = base.target.split_once("?") then pair.before else base.target
+    let mut dir = 0
+    for i, byte in path.as_bytes() {
+        if byte == c'/' {
+            set dir = i + 1   // /
+        }
+    }
+    return fmt(mut allocator, scheme, "//", base.authority, path.slice(0, dir), loc)
+}
+
+// whether s starts with a scheme: a letter, then letters, digits, + - or ., then a colon
+fn has_scheme(text: Str) -> bool {
+    for i, byte in text.as_bytes() {
+        if byte == c':' then return i > 0   // :
+        let letter = is_alpha(byte)
+        if not (letter or
+            ((i > 0) and
+                (is_digit(byte) or
+                    (if byte == {
+                        c'+', c'-', c'.' => true
+                        else             => false
+                    })))) {
+            return false
+        }
+    }
+    return false
+}
+
+fn without(allocator: *mut mem::Allocator, headers: []Header, names: []Str) -> Array[Header] {
+    let mut out = Array[Header].with_cap(mut allocator, headers.len())
+    for h in headers {
+        let mut drop = false
+        for name in names {
+            if h.name.equal_fold_ascii(name) {
+                set drop = true
+            }
+        }
+        if not drop {
+            mut out.push(mut allocator, h)
+        }
+    }
+    return out
+}
+
+fn Response.send_once(
+    allocator: *mut mem::Allocator,
+    method:    Str,
+    parsed:    *Url,
+    headers:   []Header,
+    body:      []u8,
+) -> Response | HttpError {
+    let own stream = Stream.dial(mut allocator, parsed) orelse return
+    return Response.exchange(mut allocator, own stream, method, parsed, headers, body)
+}
+
+// Sends a plain http request to an address resolved at setup, and returns the response.
+// It skips the lookup and TLS, so it makes no C allocation. The URL still supplies the Host header and the
+// path. Redirects are not followed.
+// cost: the response in allocator; scratch remains until the allocator is reset or freed
+pub fn Response.send_to(
+    allocator: *mut mem::Allocator,
+    address:   *net::Address,
+    method:    Str,
+    url:       Str,
+    headers:   []Header,
+    body:      []u8,
+) -> Response | HttpError {
+    let parsed = Url.parse(mut allocator, url) orelse return
+    if parsed.secure then return BadUrl(url = url, why = "send_to speaks plain http; use send for https")
+    let own connection = net::Conn.connect(mut allocator, address) orelse return
+    net::set_timeout(&mut connection, CLIENT_TIMEOUT)
+    return Response.exchange(mut allocator, own Stream.Plain(own connection), method, &parsed, headers, body)
+}
+
+// one request and its response on a fresh connection, which it closes
+fn Response.exchange(
+    allocator: *mut mem::Allocator,
+    stream:    own Stream,
+    method:    Str,
+    parsed:    *Url,
+    headers:   []Header,
+    body:      []u8,
+) -> Response | HttpError {
+    let auto = {
+        let mut auto = String.with_cap(mut allocator, parsed.authority.len() + 256)
+        if not has_header(headers, "host") {
+            mut auto.push_str(mut allocator, fmt(mut allocator, "Host: ", parsed.authority, "\r\n"))
+        }
+        if not has_header(headers, "user-agent") {
+            mut auto.push_str(mut allocator, "User-Agent: pomarlang\r\n")
+        }
+        if (body.len() > 0) or
+            (if method == {
+                "POST", "PUT", "PATCH" => true
+                else => false
+            }) {
+            mut auto.push_str(mut allocator, fmt(mut allocator, "Content-Length: ", body.len(), "\r\n"))
+        }
+        mut auto.push_str(mut allocator, "Connection: close\r\n")
+        auto
+    }
+    write_message(
+        mut allocator,
+        &mut stream,
+        fmt(mut allocator, method, " ", parsed.target, " HTTP/1.1"),
+        headers,
+        auto,
+        body,
+    ) orelse failure {
+        s_close(own stream)
+        return failure
+    }
+    let mut r = Reader(mut allocator)
+    let resp = Response.read(mut allocator, &mut stream, &mut r, method == "HEAD") orelse err {
+        s_close(own stream)
+        return err
+    }
+    s_close(own stream)
+    return resp
+}
+
+fn Stream.dial(allocator: *mut mem::Allocator, parsed: *Url) -> own Stream | HttpError {
+    let own connection = net::Conn.dial(mut allocator, parsed.host, parsed.port) orelse return
+    net::set_timeout(&mut connection, CLIENT_TIMEOUT)
+    if not parsed.secure then return Stream.Plain(own connection)
+    let roots = tls::Roots.system(mut allocator) orelse err {
+        net::close(own connection)
+        return err
+    }
+    let own secure = tls::Conn.client(mut allocator, own connection, parsed.host, roots) orelse return
+    return Stream.Secure(own secure)
+}
+
+fn has_header(headers: []Header, name: Str) -> bool {
+    if let _ = header(headers, name) { return true }
+    return false
+}
+
+// ---- Server
+
+// A request read by Exchange.next, together with the connection to answer it on.
+// It is own: end it with respond.
+pub own struct Exchange { conn: own Stream, pub req: Request }
+
+// Waits for the next connection to listener and reads its request, over TLS if tls is given.
+// A broken request gets a 400 here and is returned as the error. A failed TLS handshake is returned as an error too.
+// After an error, call next again.
+// cost: the request in allocator; scratch remains until the allocator is reset or freed
+pub fn Exchange.next(
+    allocator: *mut mem::Allocator,
+    listener:  *net::Listener,
+    tls: ?tls::Identity = none,
+) -> own Exchange | HttpError {
+    let own raw    = net::Conn.accept(mut allocator, listener)  orelse return
+    let own stream = Stream.s_open(mut allocator, own raw, tls) orelse return
+    let mut r      = Reader(mut allocator)
+    let got = read_request(mut allocator, &mut stream, &mut r) orelse err {
+        bad_request(mut allocator, &mut stream, err)
+        s_close(own stream)
+        return err
+    }
+    if let req = got { return Exchange(conn = own stream, req = req) }
+    s_close(own stream)
+    return BadMessage(why = "connection closed before a request")
+}
+
+// Sends resp as the answer to x's request, then closes the connection.
+// A client that has already left is not an error, because there is nobody to tell.
+pub fn respond(x: own Exchange, allocator: *mut mem::Allocator, resp: Response) {
+    write_response(mut allocator, &mut x.conn, &resp, keep = false, head_only = x.req.method == "HEAD")
+    s_close(own x.conn)
+}
+
+// Listens on host at port and answers every request with handler, on `workers` threads.
+// workers is limited to the range 1 to 32. With tls given, it speaks https.
+// It returns only when it cannot listen.
+// state is shared read-only by every worker and must outlive them.
+// accept_peer, if given, is called with the peer as host:port before any request or TLS handshake.
+// When it returns false, the connection is closed.
+pub #alloc fn serve[S](
+    allocator: *mut mem::Allocator,
+    host:      Str,
+    port:      int,
+    state:     *S,
+    handler:   *fn(*S, *Request, *mut mem::Allocator) -> Response,
+    workers:        int                   = 8,
+    handler_memory: int                   = 8 * mem::MB,
+    tls:            ?tls::Identity        = none,
+    accept_peer:    ?*fn(*S, Str) -> bool = none,
+) -> Nothing | HttpError {
+    let own listener = net::Listener.listen(mut allocator, host, port) orelse return
+    #alloc serve_on(
+        mut allocator,
+        &listener,
+        state,
+        handler,
+        workers        = workers,
+        handler_memory = handler_memory,
+        tls            = tls,
+        accept_peer    = accept_peer,
+    )
+}
+
+// Answers every request on a listener you made yourself, such as one on port 0, in the way serve does.
+// It never returns.
+pub #alloc fn serve_on[S](
+    allocator: *mut mem::Allocator,
+    listener:  *net::Listener,
+    state:     *S,
+    handler:   *fn(*S, *Request, *mut mem::Allocator) -> Response,
+    workers:        int                   = 8,
+    handler_memory: int                   = 8 * mem::MB,
+    tls:            ?tls::Identity        = none,
+    accept_peer:    ?*fn(*S, Str) -> bool = none,
+) -> Never {
+    let worker_count = clamp(workers, 1, 32)
+    assert(handler_memory >= 0, "negative handler memory")
+    let own threads = Array[own thread::Thread[int]].with_cap(mut allocator, worker_count)
+    for _ in 1..worker_count {
+        let mut w = #alloc worker(
+            listener,
+            state,
+            handler,
+            tls            = tls,
+            accept_peer    = accept_peer,
+            handler_memory = handler_memory,
+        )
+        mut threads.push(mut allocator, own #alloc start_worker(mut w))
+    }
+    let mut w = #alloc worker(
+        listener,
+        state,
+        handler,
+        tls            = tls,
+        accept_peer    = accept_peer,
+        handler_memory = handler_memory,
+    )
+    work(mut w)
+    for handle in consume(own threads) { thread::join(own handle) }
+    panic("http::serve_on: the workers stopped")
+}
+
+// What one thread of serve needs: the listener, the handler, and the arenas for connection and request memory.
+pub struct Worker[S] {
+    listener:    *net::Listener,
+    state:       *S,
+    handler:     *fn(*S, *Request, *mut mem::Allocator) -> Response,
+    tls:         ?tls::Identity,
+    accept_peer: ?*fn(*S, Str) -> bool,
+    connection:  mem::Arena,
+    request:     mem::Arena,
+}
+
+// Makes one thread's worth of serve, ready to run with work. Its arenas are created here, during setup.
+pub #alloc fn worker[S](
+    listener: *net::Listener,
+    state:    *S,
+    handler:  *fn(*S, *Request, *mut mem::Allocator) -> Response,
+    tls:            ?tls::Identity        = none,
+    accept_peer:    ?*fn(*S, Str) -> bool = none,
+    handler_memory: int                   = 8 * mem::MB,
+) -> Worker[S] {
+    let mut connection = #alloc mem::Arena.create(512 * 1024, name = "connection")
+    let mut request    = #alloc mem::Arena.create((4 * BODY_MAX) + (8 * HEAD_MAX) + handler_memory, name = "request")
+    return Worker(
+        listener    = listener,
+        state       = state,
+        handler     = handler,
+        tls         = tls,
+        accept_peer = accept_peer,
+        connection  = connection,
+        request     = request,
+    )
+}
+
+// Starts a Worker, made by worker, on its own thread. The worker's listener and state must outlive the thread.
+pub #alloc fn start_worker[S](mut worker: Worker[S]) -> own thread::Thread[int] {
+    let entry: *fn(mut Worker[S]) -> int = work
+    return #alloc thread::spawn(entry, mut worker)
+}
+
+// Runs one worker thread's loop. It frees the connection memory after each connection and the request
+// memory after each request.
+pub fn work[S](mut w: Worker[S]) -> int {
+    let mut connection_arena = w.connection
+    let mut request_arena    = w.request
+    let mut connection       = mut connection_arena.allocator()
+    loop {
+        serve_one(&mut connection, &mut request_arena, w)
+        mut request_arena.free_all()
+        mut connection_arena.free_all()
+    }
+    return 0
+}
+
+// accepts one connection and answers its requests until it closes
+fn serve_one[S](allocator: *mut mem::Allocator, request_arena: *mut mem::Arena, w: Worker[S]) {
+    let own raw = net::Conn.accept(mut allocator, w.listener) orelse {
+        os::sleep(0.01)   // out of file handles, say: do not spin
+        return
+    }
+    // Filter the socket peer before reading headers, bodies or a TLS handshake.
+    if let accept = w.accept_peer {
+        if not accept(w.state, raw.peer) {
+            net::close(own raw)
+            return
+        }
+    }
+    let own stream  = Stream.s_open(mut allocator, own raw, w.tls) orelse _ { return }   // a failed handshake: nobody to answer
+    let mut r       = Reader(mut allocator)
+    let mut request = mut request_arena.allocator()
+    let mut keep    = true
+    while keep {
+        set keep = serve_request(&mut request, &mut stream, &mut r, w.state, w.handler)
+        mut request_arena.free_all()
+    }
+    s_close(own stream)
+}
+
+// reads one request and answers it; false when the connection should close
+fn serve_request[S](
+    allocator: *mut mem::Allocator,
+    stream:    *mut Stream,
+    r:         *mut Reader,
+    state:     *S,
+    handler:   *fn(*S, *Request, *mut mem::Allocator) -> Response,
+) -> bool {
+    let got = read_request(mut allocator, mut stream, mut r) orelse err {
+        bad_request(mut allocator, mut stream, err)
+        return false
+    }
+    if let req = got {
+        let resp = handler(state, &req, mut allocator)
+        let keep = keeps(&req)
+        return write_response(mut allocator, mut stream, &resp, keep, req.method == "HEAD") and keep
+    }
+    return false
+}

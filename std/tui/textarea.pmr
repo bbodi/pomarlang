@@ -1,0 +1,888 @@
+import "std/utf8"
+
+// ---- a text area ----
+
+// s[from..to], one row of a text area: a line, or the part of one that fits. first: the row starts a line of s.
+struct Row { from: int, end: int, first: bool }
+
+// bytes from..end of a text area's content, end past from: what is selected
+struct ByteRange { from: int, end: int }
+
+// What a text area keeps from frame to frame beside what the terminal keeps for the focused widget: the selection,
+// a drag of the mouse and an in-process clipboard. Make one per text area, where the program's state lives, and
+// pass it as textarea's state.
+pub struct TextareaState {
+    // the end of the selection the cursor is not at; nothing is selected while it is none or the cursor's own byte
+    anchor: ?int,
+    // the left button went down in the area and is not up yet: a drag moves the cursor and keeps the anchor
+    dragging: bool,
+    // with wrap = false, the first column shown
+    left: int,
+    // what copy and cut took, which ctrl+v pastes
+    clip: String,
+    // copy or cut filled clip in the last call
+    copied: bool,
+}
+
+// A text area's state, with a clipboard of up to clipboard bytes: a longer copy keeps its first whole code points.
+// cost: a buffer of clipboard bytes in allocator, which must last as long as the state
+pub fn TextareaState(allocator: *mut mem::Allocator, clipboard: int = 65536) -> TextareaState {
+    return TextareaState.with_fields(
+        anchor   = none,
+        dragging = false,
+        left     = 0,
+        clip     = String.with_cap(mut allocator, clipboard),
+        copied   = false,
+    )
+}
+
+// The text the last textarea call with this state copied or cut, or none when it copied nothing.
+// This is where copied text leaves the widget: hand it to the system clipboard here, with OSC 52 for example.
+// The Str shares the state's clipboard, so it is valid until the next copy.
+pub fn copied(state: *TextareaState) -> ?Str {
+    if not state.copied then return none
+    return state.clip.as_str()
+}
+
+// A text field of several lines that edits content, wrapped at the width of r. While content is empty, hint is
+// shown in the theme's muted style. Returns true when content changed.
+//
+// When the area has the focus, it takes typed text, enter (which starts a new line) and pasted text. Only as much
+// text as fits in the capacity of content is taken, unless grow is given: then content grows through it, so grow
+// must be the lasting allocator content was made in, never the frame's. It also scrolls to keep the cursor in view, and puts the
+// terminal's cursor there. These keys work:
+// - the arrows, home, end, pgup and pgdown move the cursor.
+// - ctrl+left and ctrl+right move by words.
+// - backspace, delete, ctrl+backspace and ctrl+delete (a word), ctrl+k, ctrl+u and ctrl+w delete text.
+// - ctrl+z undoes and ctrl+y redoes.
+// A click puts the cursor at the clicked place.
+//
+// With a state, text can be selected: shift with a key that moves the cursor, a drag of the mouse, or shift and a
+// click. The selection shows reversed. Typed or pasted text replaces it, and backspace or delete deletes it. ctrl+c
+// copies it and ctrl+x cuts it to the state's clipboard, and ctrl+v pastes from there (see copied). ctrl+c and ctrl+x
+// with nothing selected, and ctrl+v with an empty clipboard, are left to the program.
+//
+// numbers adds a gutter with line numbers on the left. A line that wraps shows its number on its first row.
+// words wraps lines at spaces, instead of at any character.
+// wrap = false keeps each line on one row and scrolls sideways to keep the cursor in view; a state keeps that scroll
+// from frame to frame, and without one the cursor sits at the right edge while it is past it.
+// The undo history is kept for the focused area only, and holds the last 128 edits or 256 KB of text. It starts
+// again when another widget gets the focus, or when something else changes content.
+// cost: the wrapped rows in allocator; with grow, a bigger buffer for content in grow when it is full (twice the size
+// or what is needed; an arena keeps the old one); scratch remains until the allocator is reset or freed; the undo history is in the terminal's own buffer
+pub fn textarea(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    content:   *mut String,
+    hint:    Str                  = "",
+    numbers: bool                 = false,
+    words:   bool                 = false,
+    wrap:    bool                 = true,
+    state:   ?*mut TextareaState  = none,
+    grow:    ?*mut mem::Allocator = none,
+) -> bool {
+    let look = AreaLook(numbers = numbers, words = words, wrap = wrap)
+    let view = edit_area(mut frame, mut allocator, r, mut content, look, state, grow) orelse return false
+    draw_area(mut frame, mut allocator, r, content.as_str(), &view, hint, numbers, [])
+    return view.changed
+}
+
+// A textarea whose lines body styles, for syntax highlighting: it takes the same parameters, then a block that gets
+// each shown line's number (from 0) and text and gives that text cut in spans, each with its style.
+// Only the lengths of the spans' texts are read, so they must add up to the line's: bytes past the spans keep the
+// plain style. The selection shows over the spans, reversed. body runs for the lines on screen only, after the
+// edit of this frame, so it may build its spans in allocator.
+//
+//     tui::textarea_styled(&mut f, mut allocator, r, &mut source, state = &mut ts, { line, text =>
+//         highlight(mut allocator, text)                       // an Array[tui::Span]
+//     })
+//
+// cost: as textarea, and the spans' styles as runs in allocator
+pub fn textarea_styled(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    content:   *mut String,
+    hint:    Str                  = "",
+    numbers: bool                 = false,
+    words:   bool                 = false,
+    wrap:    bool                 = true,
+    state:   ?*mut TextareaState  = none,
+    grow:    ?*mut mem::Allocator = none,
+    body: #block(line: int, text: Str) -> []Span,
+) -> bool {
+    let look  = AreaLook(numbers = numbers, words = words, wrap = wrap)
+    let view  = edit_area(mut frame, mut allocator, r, mut content, look, state, grow) orelse return false
+    let shown = content.as_str()
+    let mut runs = Array[StyleRun].with_cap(mut allocator, 16)
+    for line in view.visible_lines(mut allocator, shown) {
+        add_runs(mut allocator, &mut runs, line.from, body(line.index, shown.slice(line.from, line.end)))
+    }
+    draw_area(mut frame, mut allocator, r, shown, &view, hint, numbers, runs)
+    return view.changed
+}
+
+// bytes from..end of a text area's content in one style
+struct StyleRun { from: int, end: int, style: Style }
+
+// a line of a text area with a row on screen: its number from 0, and its bytes without the line break
+struct VisibleLine { index: int, from: int, end: int }
+
+// the lines of text that have a row in view, in order
+fn visible_lines(view: *AreaView, allocator: *mut mem::Allocator, text: Str) -> Array[VisibleLine] {
+    let rows = view.rows
+    let last = min(view.top + view.text_box.h, len(rows))
+    let mut lines = Array[VisibleLine].with_cap(mut allocator, max(last - view.top, 0))
+    let mut index = -1
+    for k in 0..last {
+        if rows[k].first {
+            set index += 1
+        }
+        if (k < view.top) or (not rows[k].first and (k > view.top)) then continue
+        // the top row may be inside a wrapped line: its line starts after the line break before it
+        let from = {
+            let mut start = rows[k].from
+            while (start > 0) and (text.as_bytes()[start - 1] != c'\n') { set start -= 1 }
+            start
+        }
+        let rest = text.slice(from, text.len())
+        mut lines.push(mut allocator, VisibleLine(
+            index = index,
+            from  = from,
+            end   = from + (rest.index_of("\n") orelse rest.len()),
+        ))
+    }
+    return lines
+}
+
+// the spans of the line at byte from as runs after those in runs
+fn add_runs(allocator: *mut mem::Allocator, runs: *mut Array[StyleRun], from: int, spans: []Span) {
+    let mut at = from
+    for span in spans {
+        mut runs.push(mut allocator, StyleRun(from = at, end = at + span.text.len(), style = span.style))
+        set at += span.text.len()
+    }
+}
+
+// how a text area lays out its text: see textarea
+struct AreaLook { numbers: bool, words: bool, wrap: bool }
+
+// a text area after its event: what to draw, and where the cursor goes
+struct AreaView {
+    changed:  bool,
+    focused:  bool,
+    text_box: Rect,
+    rows:     Array[Row],
+    // the first row and column shown
+    top:       int,
+    left:      int,
+    selection: ?ByteRange,
+    cursor_x:  int,
+    cursor_y:  int,
+}
+
+// a focused text area as its event finds it
+struct Before {
+    area:      Rect,
+    text_box:  Rect,
+    text:      Str,
+    rows:      []Row,
+    top:       int,
+    left:      int,
+    caret:     int,
+    row:       int,
+    col:       int,
+    selection: ?ByteRange,
+}
+
+// where the cursor goes after the event; goal: the column for up and down, -1 for the cursor's own
+struct Outcome { caret: int, goal: int, by_history: bool }
+
+fn Outcome.edit(caret: int) -> Outcome { return Outcome(caret = caret, goal = -1, by_history = false) }
+
+// a move of the cursor; extend: shift was held, so the selection goes along
+struct Motion { caret: int, goal: int, extend: bool }
+
+// Lets the area use the frame's event and lays it out: none when r is empty.
+fn edit_area(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    content:   *mut String,
+    look:      AreaLook,
+    state:     ?*mut TextareaState,
+    grow:      ?*mut mem::Allocator,
+) -> ?AreaView {
+    let id      = frame.ids
+    let focused = focusable(mut frame, r)
+    if (r.w <= 0) or (r.h <= 0) then return none
+    // without the program's state, one for this call only: no selection survives the frame, and no clipboard
+    let mut call_state = TextareaState.with_fields(
+        anchor   = none,
+        dragging = false,
+        left     = 0,
+        clip     = String.with_cap(mut allocator, 0),
+        copied   = false,
+    )
+    let selecting = state != none
+    let mut area_state: *mut TextareaState = if let mut given = state then given else &mut call_state
+    set area_state.copied = false
+    if not focused {
+        set area_state.dragging = false
+        let text_box            = text_rect(r, content.as_str(), look.numbers)
+        return AreaView(
+            changed   = false,
+            focused   = false,
+            text_box  = text_box,
+            rows      = lay_rows(mut allocator, content.as_str(), text_box.w, look),
+            top       = 0,
+            left      = 0,
+            selection = none,
+            cursor_x  = 0,
+            cursor_y  = 0,
+        )
+    }
+    let mut terminal = frame.terminal
+    if terminal.edit_id != id {
+        set terminal.edit_id   = id
+        set terminal.edit_at   = content.len()
+        set terminal.edit_from = 0
+        set terminal.edit_goal = -1
+        hist_clear(mut terminal)
+        set terminal.hist_sum   = text_sum(content.as_str())
+        set area_state.anchor   = none
+        set area_state.dragging = false
+        set area_state.left     = 0
+    }
+    set terminal.edit_at = clamp(terminal.edit_at, 0, content.len())
+    let old              = content.as_str()
+    // the text changed behind the history's back: its edits no longer fit
+    if text_sum(old) != terminal.hist_sum {
+        hist_clear(mut terminal)
+    }
+    if let anchor = area_state.anchor {
+        set area_state.anchor = utf8::floor_boundary(old, clamp(anchor, 0, old.len()))
+    }
+    // old is content's own bytes, which the edits change in place
+    let before   = clone(mut allocator, old)
+    let text_box = text_rect(r, old, look.numbers)
+    let rows     = lay_rows(mut allocator, old, text_box.w, look)
+    let row      = row_of(rows, terminal.edit_at)
+    let caret    = terminal.edit_at
+    let at       = Before(
+        area     = r,
+        text_box = text_box,
+        text     = old,
+        rows     = rows,
+        top      = terminal.edit_from,
+        left     = area_state.left,
+        caret    = caret,
+        row      = row,
+        col      = if terminal.edit_goal >= 0 {
+            terminal.edit_goal
+        } else {
+            str_width(old.slice(rows[row].from, caret))
+        },
+        selection = ByteRange.between(area_state.anchor, caret),
+    )
+    let outcome = if let step = motion(mut frame, &at, selecting) {
+        set area_state.anchor = if step.extend then some(area_state.anchor orelse caret) else none
+        Outcome(caret = step.caret, goal = step.goal, by_history = false)
+    } else {
+        act(mut frame, mut allocator, grow, mut area_state, selecting, mut content, &at)
+    }
+    let changed = *content != before
+    if changed {
+        if not outcome.by_history {
+            hist_record(mut terminal, before, content.as_str(), caret, outcome.caret)
+        }
+        set area_state.anchor = none
+    }
+    let selection          = ByteRange.between(area_state.anchor, outcome.caret)
+    set terminal.hist_sum  = text_sum(content.as_str())
+    set terminal.edit_at   = outcome.caret
+    set terminal.edit_goal = outcome.goal
+    return AreaView.at_cursor(
+        mut allocator,
+        mut terminal,
+        mut area_state,
+        r,
+        content.as_str(),
+        look,
+        changed,
+        selection,
+        rows,
+        text_box.w,
+    )
+}
+
+// A focused text area laid out after its event, scrolled so the cursor shows.
+fn AreaView.at_cursor(
+    allocator:  *mut mem::Allocator,
+    terminal:   *mut Terminal,
+    area_state: *mut TextareaState,
+    r:          Rect,
+    shown:      Str,
+    look:       AreaLook,
+    changed:    bool,
+    selection:  ?ByteRange,
+    laid:       Array[Row],
+    laid_w:     int,
+) -> AreaView {
+    // the gutter may have grown with the lines; an unchanged text in the same width keeps the rows laid before
+    let shown_box  = text_rect(r, shown, look.numbers)
+    let now = if changed or (shown_box.w != laid_w) then lay_rows(mut allocator, shown, shown_box.w, look) else laid
+    let cursor_row = row_of(now, terminal.edit_at)
+    let top        = {
+        if cursor_row < terminal.edit_from {
+            set terminal.edit_from = cursor_row
+        }
+        if cursor_row >= (terminal.edit_from + shown_box.h) {
+            set terminal.edit_from = (cursor_row - shown_box.h) + 1
+        }
+        set terminal.edit_from = clamp(terminal.edit_from, 0, max(len(now) - shown_box.h, 0))
+        terminal.edit_from
+    }
+    let col  = str_width(shown.slice(now[cursor_row].from, terminal.edit_at))
+    let left = {
+        if look.wrap {
+            set area_state.left = 0
+        } else if col < area_state.left {
+            set area_state.left = col
+        } else if col >= (area_state.left + shown_box.w) {
+            set area_state.left = (col - shown_box.w) + 1
+        }
+        area_state.left
+    }
+    // a word wrapped row can hold a space past its edge: the cursor stays on the last cell
+    let cursor_col = min(col - left, shown_box.w - 1)
+    return AreaView(
+        changed   = changed,
+        focused   = true,
+        text_box  = shown_box,
+        rows      = now,
+        top       = top,
+        left      = left,
+        selection = selection,
+        cursor_x  = shown_box.x + cursor_col,
+        cursor_y  = shown_box.y + (cursor_row - top),
+    )
+}
+
+// a long line with no wrapping: one row each
+let UNWRAPPED = 1_000_000_000_000
+
+// the rows of text in w cells: wrapped as look says, or one per line
+fn lay_rows(allocator: *mut mem::Allocator, text: Str, w: int, look: AreaLook) -> Array[Row] {
+    if look.wrap then return wrap_rows(mut allocator, text, w, look.words)
+    return wrap_rows(mut allocator, text, UNWRAPPED, words = false)
+}
+
+// the bytes between anchor and caret, or none when they are the same
+fn ByteRange.between(anchor: ?int, caret: int) -> ?ByteRange {
+    let other = anchor orelse return none
+    if other == caret then return none
+    return ByteRange(from = min(other, caret), end = max(other, caret))
+}
+
+// The keys that move the cursor: where it goes, or none for another event.
+fn motion(frame: *mut Frame, at: *Before, selecting: bool) -> ?Motion {
+    let text  = at.text
+    let caret = at.caret
+    let rows  = at.rows
+    let row   = at.row
+    let col   = at.col
+    if let extend = arrow(mut frame, Key.Left, some(Key.B), selecting) {
+        // left without shift gives up a selection at its start
+        if let picked = at.selection and not extend then return Motion(caret = picked.from, goal = -1, extend = false)
+        let target = if caret > 0 then caret - utf8::decode_last(text, caret).size else caret
+        return Motion(caret = target, goal = -1, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Right, some(Key.F), selecting) {
+        if let picked = at.selection and not extend then return Motion(caret = picked.end, goal = -1, extend = false)
+        let target = if caret < text.len() then caret + utf8::decode(text, caret).size else caret
+        return Motion(caret = target, goal = -1, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Left, none, selecting, ctrl = true) {
+        return Motion(caret = word_start(text, caret), goal = -1, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Right, none, selecting, ctrl = true) {
+        return Motion(caret = word_end(text, caret), goal = -1, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Up, some(Key.P), selecting) {
+        let target = if row > 0 then at_col(text, rows[row - 1], col) else 0
+        return Motion(caret = target, goal = col, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Down, some(Key.N), selecting) {
+        let target = if (row + 1) < len(rows) then at_col(text, rows[row + 1], col) else text.len()
+        return Motion(caret = target, goal = col, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.PageUp, none, selecting) {
+        return Motion(caret = at_col(text, rows[max(row - at.text_box.h, 0)], col), goal = col, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.PageDown, none, selecting) {
+        let target = at_col(text, rows[min(row + at.text_box.h, len(rows) - 1)], col)
+        return Motion(caret = target, goal = col, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.Home, some(Key.A), selecting) {
+        return Motion(caret = rows[row].from, goal = -1, extend = extend)
+    }
+    if let extend = arrow(mut frame, Key.End, some(Key.E), selecting) {
+        let mut target = rows[row].end
+        // a row that goes on in the next ends before its last character (the space, with words)
+        if (target < text.len()) and (text.as_bytes()[target] != c'\n') and (target > rows[row].from) {
+            set target -= utf8::decode_last(text, target).size
+        }
+        return Motion(caret = target, goal = -1, extend = extend)
+    }
+    return none
+}
+
+// key (with ctrl when ctrl) or ctrl and its emacs letter, or while selecting also with shift: none, or whether shift
+// was held
+fn arrow(frame: *mut Frame, key: Key, emacs: ?Key, selecting: bool, ctrl: bool = false) -> ?bool {
+    if pressed(mut frame, key, ctrl = ctrl) then return some(false)
+    if let letter = emacs and pressed(mut frame, letter, ctrl = true) then return some(false)
+    if selecting and pressed(mut frame, key, ctrl = ctrl, shift = true) then return some(true)
+    return none
+}
+
+// a byte of a word for the ctrl keys: a letter, a digit, _ or a byte of a code point past ASCII
+fn is_word_byte(byte: u8) -> bool { return is_alnum(byte) or (byte == c'_') or (byte >= 0x80) }
+
+// the start of the word before caret, past what is not a word between them
+fn word_start(text: Str, caret: int) -> int {
+    let bytes = text.as_bytes()
+    let mut at = caret
+    while (at > 0) and not is_word_byte(bytes[at - 1]) { set at -= 1 }
+    while (at > 0) and is_word_byte(bytes[at - 1]) { set at -= 1 }
+    return at
+}
+
+// the end of the word after caret, past what is not a word between them
+fn word_end(text: Str, caret: int) -> int {
+    let bytes = text.as_bytes()
+    let mut at = caret
+    while (at < len(bytes)) and not is_word_byte(bytes[at]) { set at += 1 }
+    while (at < len(bytes)) and is_word_byte(bytes[at]) { set at += 1 }
+    return at
+}
+
+// The keys and events that edit, copy, undo or click: where the cursor goes.
+fn act(
+    frame:      *mut Frame,
+    allocator:  *mut mem::Allocator,
+    grow:       ?*mut mem::Allocator,
+    area_state: *mut TextareaState,
+    selecting:  bool,
+    content:    *mut String,
+    at:         *Before,
+) -> Outcome {
+    let text  = at.text
+    let caret = at.caret
+    // what typed text replaces: the selection, or nothing at the cursor
+    let replaced = at.selection orelse ByteRange(from = caret, end = caret)
+    if let codepoint = typed(mut frame) {
+        return Outcome.edit(
+            put_text(
+                mut allocator,
+                grow,
+                mut content,
+                replaced.from,
+                replaced.end,
+                utf8::to_str(mut allocator, codepoint),
+            ),
+        )
+    }
+    if pressed(mut frame, Key.Enter) {
+        return Outcome.edit(put_text(mut allocator, grow, mut content, replaced.from, replaced.end, "\n"))
+    }
+    let mut terminal = frame.terminal
+    if pressed(mut frame, Key.Z, ctrl = true) {
+        return Outcome(
+            caret      = hist_undo(mut allocator, grow, mut terminal, mut content, caret),
+            goal       = -1,
+            by_history = true,
+        )
+    }
+    if pressed(mut frame, Key.Y, ctrl = true) {
+        return Outcome(
+            caret      = hist_redo(mut allocator, grow, mut terminal, mut content, caret),
+            goal       = -1,
+            by_history = true,
+        )
+    }
+    if pressed(mut frame, Key.Backspace) {
+        if at.selection != none {
+            return Outcome.edit(put_text(mut allocator, grow, mut content, replaced.from, replaced.end, ""))
+        }
+        if caret == 0 then return Outcome.edit(caret)
+        return Outcome.edit(
+            put_text(mut allocator, grow, mut content, caret - utf8::decode_last(text, caret).size, caret, ""),
+        )
+    }
+    if pressed(mut frame, Key.Delete) or pressed(mut frame, Key.D, ctrl = true) {
+        if at.selection != none {
+            return Outcome.edit(put_text(mut allocator, grow, mut content, replaced.from, replaced.end, ""))
+        }
+        if caret < text.len() {
+            put_text(mut allocator, grow, mut content, caret, caret + utf8::decode(text, caret).size, "")
+        }
+        return Outcome.edit(caret)
+    }
+    if pressed(mut frame, Key.Backspace, ctrl = true) {
+        if at.selection != none {
+            return Outcome.edit(put_text(mut allocator, grow, mut content, replaced.from, replaced.end, ""))
+        }
+        return Outcome.edit(put_text(mut allocator, grow, mut content, word_start(text, caret), caret, ""))
+    }
+    if pressed(mut frame, Key.Delete, ctrl = true) {
+        if at.selection != none {
+            return Outcome.edit(put_text(mut allocator, grow, mut content, replaced.from, replaced.end, ""))
+        }
+        put_text(mut allocator, grow, mut content, caret, word_end(text, caret), "")
+        return Outcome.edit(caret)
+    }
+    if pressed(mut frame, Key.K, ctrl = true) {
+        // to the end of the line, or the line break when there already
+        let mut end = caret
+        while (end < text.len()) and (text.as_bytes()[end] != c'\n') { set end += 1 }
+        if (end == caret) and (end < text.len()) {
+            set end += 1
+        }
+        put_text(mut allocator, grow, mut content, caret, end, "")
+        return Outcome.edit(caret)
+    }
+    if pressed(mut frame, Key.U, ctrl = true) {
+        let mut from = caret
+        while (from > 0) and (text.as_bytes()[from - 1] != c'\n') { set from -= 1 }
+        return Outcome.edit(put_text(mut allocator, grow, mut content, from, caret, ""))
+    }
+    if pressed(mut frame, Key.W, ctrl = true) or pressed(mut frame, Key.Backspace, alt = true) {
+        let mut from = caret
+        while (from > 0) and ((text.as_bytes()[from - 1] == c' ') or (text.as_bytes()[from - 1] == c'\n')) {
+            set from -= 1
+        }
+        while (from > 0) and (text.as_bytes()[from - 1] != c' ') and (text.as_bytes()[from - 1] != c'\n') {
+            set from -= 1
+        }
+        return Outcome.edit(put_text(mut allocator, grow, mut content, from, caret, ""))
+    }
+    if selecting {
+        if let picked = at.selection {
+            if pressed(mut frame, Key.C, ctrl = true) {
+                copy(mut area_state, text.slice(picked.from, picked.end))
+                return Outcome.edit(caret)
+            }
+            if pressed(mut frame, Key.X, ctrl = true) {
+                copy(mut area_state, text.slice(picked.from, picked.end))
+                return Outcome.edit(put_text(mut allocator, grow, mut content, picked.from, picked.end, ""))
+            }
+        }
+        if (area_state.clip.len() > 0) and pressed(mut frame, Key.V, ctrl = true) {
+            return Outcome.edit(
+                put_text(mut allocator, grow, mut content, replaced.from, replaced.end, area_state.clip.as_str()),
+            )
+        }
+    }
+    return pointer_or_paste(mut frame, mut allocator, grow, mut area_state, selecting, mut content, at)
+}
+
+// A click, a drag or a paste: where the cursor goes.
+fn pointer_or_paste(
+    frame:      *mut Frame,
+    allocator:  *mut mem::Allocator,
+    grow:       ?*mut mem::Allocator,
+    area_state: *mut TextareaState,
+    selecting:  bool,
+    content:    *mut String,
+    at:         *Before,
+) -> Outcome {
+    let caret = at.caret
+    if frame.used then return Outcome.edit(caret)
+    let input_event = frame.event orelse return Outcome.edit(caret)
+    if input_event as Event.Mouse {
+        if (input_event.kind == MouseKind.Down) and contains(at.area, input_event.x, input_event.y) {
+            set frame.used = true
+            let target     = at_point(at, input_event.x, input_event.y)
+            if selecting {
+                set area_state.dragging = true
+                set area_state.anchor   = if input_event.mods.has(Mod.Shift) {
+                    some(area_state.anchor orelse caret)
+                } else {
+                    some(target)
+                }
+            }
+            return Outcome.edit(target)
+        }
+        if area_state.dragging {
+            if input_event.kind == {
+                MouseKind.Drag => {
+                    set frame.used = true
+                    return Outcome.edit(at_point(at, input_event.x, input_event.y))
+                }
+                MouseKind.Up => {
+                    set frame.used          = true
+                    set area_state.dragging = false
+                }
+                else => {}
+            }
+        }
+    } else if input_event as Event.Paste {
+        let start = if let picked = at.selection {
+            put_text(mut allocator, grow, mut content, picked.from, picked.end, "")
+        } else {
+            caret
+        }
+        let mut paste_end = start
+        let mut first     = true
+        for line in split_byte(input_event.value, c'\n') {
+            if not first {
+                set paste_end = put_text(mut allocator, grow, mut content, paste_end, paste_end, "\n")
+            }
+            set first     = false
+            set paste_end = put_text(mut allocator, grow, mut content, paste_end, paste_end, strings_trim_cr(line))
+        }
+        set frame.used = true
+        return Outcome.edit(paste_end)
+    }
+    return Outcome.edit(caret)
+}
+
+// the byte at the cell x, y of the area, on the row there (clamped to the text's rows)
+fn at_point(at: *Before, x: int, y: int) -> int {
+    let row_index = clamp(at.top + (y - at.area.y), 0, len(at.rows) - 1)
+    return at_col(at.text, at.rows[row_index], max(x - at.text_box.x, 0) + at.left)
+}
+
+// puts text in the clipboard, as much as fits, for copied to hand out
+fn copy(area_state: *mut TextareaState, text: Str) {
+    mut area_state.clip.clear()
+    if not mut area_state.clip.try_push_str(utf8::truncate(text, area_state.clip.cap())) then panic("clipboard full")
+    set area_state.copied = true
+}
+
+// r without the gutter of line numbers
+fn text_rect(r: Rect, content: Str, numbers: bool) -> Rect {
+    if not numbers then return r
+    let mut lines = 1
+    for byte in content.as_bytes() {
+        if byte == c'\n' {
+            set lines += 1
+        }
+    }
+    let mut digits    = 1
+    let mut remaining = lines
+    while remaining >= 10 {
+        set remaining /= 10
+        set digits += 1
+    }
+    if (r.w - (digits + 1)) < 2 then return r
+    return Rect(x = (r.x + digits) + 1, y = r.y, w = r.w - (digits + 1), h = r.h)
+}
+
+// the text area's rows, the hint while it is empty, and the cursor while it has the focus
+fn draw_area(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    content:   Str,
+    view:      *AreaView,
+    hint:      Str,
+    numbers:   bool,
+    runs:      []StyleRun,
+) {
+    draw_rows(mut allocator, mut frame, r, content, view, numbers, runs)
+    if content.len() == 0 {
+        text(mut frame, view.text_box, hint, style = frame.theme.muted, wrap = true)
+    }
+    if view.focused {
+        cursor_in(mut frame, view.cursor_x, view.cursor_y, view.text_box)
+    }
+}
+
+// the rows of a text area from row view.top in its text box, with the line numbers in the gutter left of it in r
+fn draw_rows(
+    allocator: *mut mem::Allocator,
+    frame:     *mut Frame,
+    r:         Rect,
+    content:   Str,
+    view:      *AreaView,
+    numbers:   bool,
+    runs:      []StyleRun,
+) {
+    let text_box = view.text_box
+    let rows     = view.rows
+    let from     = view.top
+    // the first run that may style what is drawn next: rows go in byte order
+    let mut run_at = 0
+    let mut line   = 0
+    for k in 0..min(from, len(rows)) {
+        if rows[k].first {
+            set line += 1
+        }
+    }
+    for k in from..min(from + text_box.h, len(rows)) {
+        let y = text_box.y + (k - from)
+        if rows[k].first {
+            set line += 1
+            if numbers and (text_box.x > r.x) {
+                let label = fmt(mut allocator, line)
+                put_in(mut frame, (text_box.x - 1) - str_width(label), y, label, frame.theme.muted, r)
+            }
+        }
+        let row_x = text_box.x - view.left
+        draw_row(mut frame, row_x, y, content, rows[k], text_box, view.selection, runs, &mut run_at)
+    }
+}
+
+// One row of text from x on line y, cut to clip as put_in cuts (x is left of clip when the row is scrolled sideways). Selected bytes are reversed, and a selected line
+// break shows as one reversed cell after the row's text.
+fn draw_row(
+    frame:     *mut Frame,
+    x:         int,
+    y:         int,
+    content:   Str,
+    row:       Row,
+    clip:      Rect,
+    selection: ?ByteRange,
+    runs:      []StyleRun,
+    run_at:    *mut int,
+) {
+    let mut cell_x = x
+    let end = clip.x + clip.w
+    let mut offset = row.from
+    // by character, as wrap_rows counts them: an emoji sequence or a letter with its marks is one
+    while (offset < row.end) and (cell_x < end) {
+        let stop   = char_end(content, offset)
+        let plain  = style_at(runs, mut run_at, offset, frame.theme.text)
+        let style  = if let picked = selection and in_range(picked, offset) then plain.reverse() else plain
+        set cell_x = put_text_char_in(mut frame, cell_x, y, content.slice(offset, stop), style, clip)
+        set offset = stop
+    }
+    if let picked = selection and
+        (row.end < content.len()) and
+        (content.as_bytes()[row.end] == c'\n') and
+        in_range(picked, row.end) {
+        set_cell_in(mut frame, cell_x, y, c' ', frame.theme.text.reverse(), clip)
+    }
+}
+
+// the style of the byte at offset: its run's, or plain; run_at moves past the runs that end before it
+fn style_at(runs: []StyleRun, run_at: *mut int, offset: int, plain: Style) -> Style {
+    while (*run_at < len(runs)) and (runs[*run_at].end <= offset) { set *run_at += 1 }
+    if (*run_at < len(runs)) and (runs[*run_at].from <= offset) then return runs[*run_at].style
+    return plain
+}
+
+fn in_range(range: ByteRange, offset: int) -> bool { return (offset >= range.from) and (offset < range.end) }
+
+// s cut in rows of w cells at most: at its line breaks, and where a line gets too wide (with words, at the last
+// space that fits, the space staying on the row it ends; a word wider than w is cut). A line that fills its last row
+// is followed by an empty one, for the cursor after it.
+fn wrap_rows(allocator: *mut mem::Allocator, text: Str, w: int, words: bool) -> Array[Row] {
+    // grows past the guess for wide characters or narrow word breaks; the bound, text.len() * 2, is too big to
+    // take every frame
+    let guess = text.count_matches("\n") + (text.len() / max(w, 1)) + 2
+    let mut rows  = Array[Row].with_cap(mut allocator, guess)
+    let mut start = 0
+    let mut cells = 0
+    // words: the byte after the last space of this row
+    let mut brk    = -1
+    let mut first  = true
+    let mut offset = 0
+    while offset <= text.len() {
+        if (offset == text.len()) or (text.as_bytes()[offset] == c'\n') {
+            mut rows.push(mut allocator, Row(from = start, end = offset, first = first))
+            if (cells >= w) and (offset > start) {
+                mut rows.push(mut allocator, Row(from = offset, end = offset, first = false))
+            }
+            set offset += 1
+            set start = offset
+            set cells = 0
+            set brk   = -1
+            set first = true
+            continue
+        }
+        let stop       = char_end(text, offset)
+        let char_cells = char_width(text.slice(offset, stop))
+        let is_space   = text.as_bytes()[offset] == c' '
+        if ((cells + char_cells) > w) and (offset > start) {
+            if words and is_space {
+                // a space past the edge stays on this row, unseen
+                mut rows.push(mut allocator, Row(from = start, end = offset + 1, first = first))
+                set first = false
+                set offset += 1
+                set start = offset
+                set cells = 0
+                set brk   = -1
+                continue
+            }
+            if words and (brk > start) {
+                mut rows.push(mut allocator, Row(from = start, end = brk, first = first))
+                set start = brk
+                set cells = str_width(text.slice(brk, offset))
+            } else {
+                mut rows.push(mut allocator, Row(from = start, end = offset, first = first))
+                set start = offset
+                set cells = 0
+            }
+            set first = false
+            set brk   = -1
+            // the word taken along and this character may still be too wide
+            if ((cells + char_cells) > w) and (offset > start) {
+                mut rows.push(mut allocator, Row(from = start, end = offset, first = false))
+                set start = offset
+                set cells = 0
+            }
+        }
+        set cells += char_cells
+        if words and is_space {
+            set brk = offset + 1
+        }
+        set offset = stop
+    }
+    return rows
+}
+
+// the row the cursor at byte caret is on: at the end of a row that goes on in the next, the next
+fn row_of(rows: []Row, caret: int) -> int {
+    for k, row in rows {
+        if (caret < row.from) or (caret > row.end) then continue
+        if (caret == row.end) and ((k + 1) < len(rows)) and (rows[k + 1].from == caret) then continue
+        return k
+    }
+    return len(rows) - 1
+}
+
+// the byte in row at column x, or the row's end
+fn at_col(text: Str, row: Row, x: int) -> int {
+    let mut offset = row.from
+    let mut cells  = 0
+    while offset < row.end {
+        let stop       = char_end(text, offset)
+        let char_cells = char_width(text.slice(offset, stop))
+        if (cells + char_cells) > x then return offset
+        set cells += char_cells
+        set offset = stop
+    }
+    return row.end
+}
+
+// Puts text in place of content[from..stop]: where its end landed. With grow, content grows through it when text does
+// not fit; without, only as much of text as fits content's capacity goes in.
+fn put_text(
+    allocator: *mut mem::Allocator,
+    grow:      ?*mut mem::Allocator,
+    content:   *mut String,
+    from:      int,
+    stop:      int,
+    text:      Str,
+) -> int {
+    if let mut more = grow {
+        mut content.splice(mut more, from, stop, text)
+        return from + text.len()
+    }
+    return splice(mut allocator, mut content, from, stop, text)
+}

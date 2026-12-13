@@ -1,0 +1,57 @@
+// x as V outside an if's own test is a bool: the tag compared, nothing narrowed, on any place or value
+enum Shape { Dot, Circle: f64, Rect { w: f64, h: f64 } }
+struct Obj { name: Str, shape: Shape }
+error NotFound
+error Permission
+error IoError = NotFound | Permission
+own struct Tok { id: int }
+fn close(token: own Tok) { #unsafe forget(own token) }
+own enum Res { Held: own Tok, Gone }
+
+fn round     (shape: Shape) -> bool  { return shape as Shape.Circle }
+fn Shape.make()             -> Shape { return Shape.Rect(w = 1.0, h = 2.0) }
+
+fn main() {
+    let shape = Shape.Circle(2.0)
+    assert(shape as Shape.Circle)
+    assert(not (shape as Shape.Rect))
+    assert((shape as Shape.Circle) and not (shape as Shape.Dot))
+    assert((shape as Shape.Dot) or (shape as Shape.Circle))
+    println(round(shape), " ", round(Shape.Dot), " ", Shape.make() as Shape.Rect)
+
+    // a field, an element and a pointer: no copy into a local needed
+    let holder = Obj(name = "o", shape = Shape.Dot)
+    assert(holder.shape as Shape.Dot)
+    let shapes = [Shape.Dot, Shape.Rect(w = 1.0, h = 1.0)]
+    assert(shapes[1] as Shape.Rect)
+    let holder_ptr = &holder
+    assert(holder_ptr.shape as Shape.Dot)
+    let b = shape as Shape.Circle
+    println(b)
+
+    // an own enum: reading the tag moves nothing
+    let own r = own Res.Held(own Tok(id = 1))
+    assert(r as Res.Held)
+    if own r as Res.{
+        Held => close(own r.value)
+        Gone => {}
+    }
+
+    // an error set
+    let io_error: IoError = Permission
+    assert((io_error as Permission) and not (io_error as NotFound))
+
+    // only the leftmost test of an if narrows; a later one is a plain bool
+    let rect = Shape.Rect(w = 3.0, h = 4.0)
+    if (rect as Shape.Rect) and rect.w > 1.0 {
+        println("wide ", rect.h)
+    }
+    if b and (rect as Shape.Rect) {
+        println("rect")
+    }
+    if not (rect as Shape.Dot) {
+        println("not a dot")
+    }
+    let rect_or_dot = if (rect as Shape.Rect) or (rect as Shape.Dot) then 1 else 0
+    println(rect_or_dot)
+}

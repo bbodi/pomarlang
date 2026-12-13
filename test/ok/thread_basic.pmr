@@ -1,0 +1,106 @@
+// thread::spawn and join: arguments by value, by pointer and by own; results plain, holding memory, own, Nothing;
+// the function by name and as a *fn value.
+import "std/thread"
+
+struct Job { id: int, count: int }
+own struct Ticket { id: int }
+struct ReportJob { memory: mem::Arena, count: int }
+struct Report { name: String, squares: Array[int], tag: Str }
+struct Slot { out: *mut Array[int], counter: *mut int }
+
+fn sum_to(job: Job) -> int {
+    let mut sum = 0
+    for i in 0..job.count { set sum += i * job.id }
+    return sum
+}
+
+// The spawner supplies a memory whose lifetime includes the joined result.
+fn report(mut job: ReportJob) -> Report {
+    let mut memory           = job.memory
+    let mut memory_allocator = mut memory.allocator()
+    let mut allocator        = &mut memory_allocator
+    let count = job.count
+    let mut squares = Array[int].with_cap(mut allocator, count)
+    for i in 0..count { push(&mut squares, mut allocator, i * i) }
+    return Report(name = fmt(mut allocator, "report of ", count), squares = squares, tag = "static text")
+}
+
+// writes through the pointers it was given
+fn fill(slot: *mut Slot) {
+    for i in 0..slot.out.cap() { if not try_push(mut slot.out, i + 100) then panic("out full") }
+    thread::atomic_add(mut slot.counter, slot.out.len())
+}
+
+fn stamp(ticket: own Ticket) -> own Ticket {
+    let id = ticket.id
+    #unsafe forget(own ticket)
+    return Ticket(id = id + 1000)
+}
+fn close(ticket: own Ticket) -> int {
+    let id = ticket.id
+    #unsafe forget(own ticket)
+    return id
+}
+
+fn nothing(x: int) {}
+fn square(x: int) -> int { return x * x }
+struct Task { run: *fn(int) -> int, arg: int }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own sum_worker = #alloc thread::spawn(sum_to, Job(id = 3, count = 5))
+    println("sum_to: ", thread::join(own sum_worker))
+
+    let r = thread::join(
+        own #alloc thread::spawn(report, ReportJob(memory = #alloc mem::Arena.create(64 * mem::KB), count = 6)),
+    )
+    println(r.name, ": ", r.squares.len(), " squares, last ", r.squares[5], ", ", r.tag)
+
+    let own threads = Array[own thread::Thread[Report]].with_cap(&mut memory, 4)
+    for i in 1..5 {
+        push(
+            &mut threads,
+            &mut memory,
+            own #alloc thread::spawn(report, ReportJob(memory = #alloc mem::Arena.create(64 * mem::KB), count = i)),
+        )
+    }
+    for worker in consume(own threads) {
+        let rep = thread::join(own worker)
+        println(rep.name, " ends with ", rep.squares[rep.squares.len() - 1])
+    }
+
+    // pointers into arena memory are fine to hand out: the threads end before it does
+    let mut outs = Array[Array[int]].with_cap(&mut memory, 3)
+    for i in 0..3 { push(&mut outs, &mut memory, Array[int].with_cap(&mut memory, i + 2)) }
+    let mut counter = Array[int].with_len(&mut memory, 1)
+    let mut slots   = Array[Slot].with_cap(&mut memory, 3)
+    for i in 0..3 { push(&mut slots, &mut memory, Slot(out = &mut outs[i], counter = &mut counter[0])) }
+    let own fills = Array[own thread::Thread[Nothing]].with_cap(&mut memory, 3)
+    for i in 0..3 { push(&mut fills, &mut memory, own #alloc thread::spawn(fill, &mut slots[i])) }
+    for filler in consume(own fills) { thread::join(own filler) }
+    for out in outs { println("filled ", out.len(), ": ", out[out.len() - 1]) }
+    println("counter ", thread::atomic_load(&counter[0]))
+
+    // a pointer to a local works too, when the thread is joined in the same function
+    let mut local        = Array[int].with_cap(&mut memory, 2)
+    let mut one          = 0
+    let mut slot         = Slot(out = &mut local, counter = &mut one)
+    let own local_worker = #alloc thread::spawn(fill, &mut slot)
+    thread::join(own local_worker)
+    println("local ", local.len(), " ", one)
+
+    // own values move into the thread and back out
+    let own back = thread::join(own #alloc thread::spawn(stamp, own Ticket(id = 7)))
+    println("ticket ", close(own back))
+
+    // any *fn of one parameter: a local, a field
+    let g: *fn(int) -> int = square
+    let task               = Task(run = g, arg = 12)
+    let own task_worker = #alloc thread::spawn(task.run, task.arg)
+    println("square ", thread::join(own task_worker))
+
+    thread::join(own #alloc thread::spawn(nothing, 1))
+    println("cpus at least one: ", thread::cpu_count() >= 1)
+}

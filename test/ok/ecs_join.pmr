@@ -1,0 +1,137 @@
+// A sparse-set ECS whose joins are generic over mutability: one join serves every mix of &mut and & sets.
+
+pub struct Entity { pub slot: int, pub gen: int }
+pub #impl(op::eq) fn equals(a: Entity, b: Entity) -> bool { return (a.slot == b.slot) and (a.gen == b.gen) }
+
+// The components of one type: sparse[slot] says where an entity's value is in dense (-1: none).
+pub struct Set[T] { allocator: *mut mem::Allocator, sparse: Array[int], dense: Array[T], owners: Array[Entity] }
+
+pub fn Set[T](allocator: *mut mem::Allocator, max_entities: int, cap: int) -> Set[T] {
+    let mut sparse = Array[int].with_len(mut allocator, max_entities)
+    mut sparse.fill(-1)
+    return Set.with_fields(
+        allocator = allocator,
+        sparse    = sparse,
+        dense     = Array[T].with_cap(mut allocator, cap),
+        owners    = Array[Entity].with_cap(mut allocator, cap),
+    )
+}
+
+pub fn has[T](component_set: *Set[T], entity: Entity) -> bool {
+    let dense_index = component_set.sparse[entity.slot]
+    return (dense_index >= 0) and (component_set.owners[dense_index] == entity)
+}
+
+pub fn put[T](component_set: *mut Set[T], entity: Entity, x: T) {
+    if has(component_set, entity) {
+        set component_set.dense[component_set.sparse[entity.slot]] = x
+        return
+    }
+    set component_set.sparse[entity.slot] = component_set.dense.len()
+    mut component_set.dense.push(mut component_set.allocator, x)
+    mut component_set.owners.push(mut component_set.allocator, entity)
+}
+
+// s[e], as writable as s: one op::index serves reads and, through &mut s, writes
+pub #impl(op::index) fn at[T, m](component_set: *m Set[T], entity: Entity) -> *m T {
+    assert(has(component_set, entity), "entity has no such component")
+    return &m component_set.dense[component_set.sparse[entity.slot]]
+}
+
+// Every entity in a that is also in b: a's and b's values are as writable as the sets were passed
+pub fn join[A, B, m, n](a: *m Set[A], b: *n Set[B], body: #block(entity: Entity, x: *m A, y: *n B)) {
+    for i in 0..a.dense.len() {
+        let entity = a.owners[i]
+        if not has(b, entity) then continue
+        body(entity, &m a.dense[i], &n b.dense[b.sparse[entity.slot]])
+    }
+}
+
+// Three sets: the two-set join does the work, the third is looked up
+pub fn join3[A, B, C, m, n, o](
+    a:         *m Set[A],
+    b:         *n Set[B],
+    third_set: *o Set[C],
+    body:      #block(entity: Entity, x: *m A, y: *n B, z: *o C),
+) {
+    for entity, mut x, mut y in join(m a, n b) {
+        if not has(third_set, entity) then continue
+        body(entity, m x, n y, &o third_set.dense[third_set.sparse[entity.slot]])
+    }
+}
+
+struct Pos { x: f64, y: f64 }
+struct Vel { x: f64, y: f64 }
+struct Hp  { points: int }
+
+struct World { pos: Set[Pos], vel: Set[Vel], health: Set[Hp] }
+
+// systems: a writer takes *mut World, a reader *World
+fn movement(w: *mut World, delta_time: f64) {
+    for entity, mut position, velocity in join(&mut w.pos, &w.vel) {
+        set position.x += velocity.x * delta_time
+        set position.y += velocity.y * delta_time
+    }
+}
+
+fn damage(w: *mut World) {
+    for entity, position, mut h in join(&w.pos, &mut w.health) {
+        if position.y < 0.0 {
+            set h.points -= 1
+        }
+    }
+}
+
+fn swap_axes(w: *mut World) {
+    for entity, mut position, mut velocity in join(&mut w.pos, &mut w.vel) {
+        let saved_x    = velocity.x
+        set velocity.x = velocity.y
+        set velocity.y = saved_x
+        set position.x = -position.x
+    }
+}
+
+fn report(w: *World) -> int {
+    let mut alive = 0
+    for entity, position, velocity, h in join3(&w.pos, &w.vel, &w.health) {
+        if h.points > 0 {
+            set alive += 1
+        }
+    }
+    return alive
+}
+
+fn heal(w: *mut World) {
+    for entity, position, velocity, mut h in join3(&w.pos, &w.vel, &mut w.health) {
+        if position.x > 0.0 {
+            set h.points += 1
+        }
+    }
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB)
+    let mut memory = mut arena.allocator()
+    let mut w      = World(pos = Set(&mut memory, 8, 8), vel = Set(&mut memory, 8, 8), health = Set(&mut memory, 8, 8))
+    let a            = Entity(slot = 0, gen = 0)
+    let b            = Entity(slot = 1, gen = 0)
+    let third_entity = Entity(slot = 2, gen = 0)
+    mut w.pos.put(a, Pos(x = 0.0, y = 1.0))
+    mut w.vel.put(a, Vel(x = 1.0, y = -1.0))
+    mut w.health.put(a, Hp(points = 1))
+    mut w.pos.put(b, Pos(x = 5.0, y = 5.0))
+    mut w.vel.put(b, Vel(x = 0.0, y = 1.0))
+    mut w.health.put(b, Hp(points = 2))
+    mut w.pos.put(third_entity, Pos(x = 9.0, y = 9.0))   // no velocity: never moves, never joins
+    mut w.health.put(third_entity, Hp(points = 3))
+    println(w.report())
+    movement(&mut w, 2.0)
+    println(w.pos[a].x, " ", w.pos[a].y, " ", w.pos[b].y)
+    damage(&mut w)
+    println(w.health[a].points, " ", w.health[b].points, " ", w.report())
+    swap_axes(&mut w)
+    println(w.vel[a].x, " ", w.vel[a].y, " ", w.pos[a].x)
+    set w.health[a].points = 4                           // a write: op::index[Hp, mut] through &mut w.hp
+    heal(&mut w)
+    println(w.health[a].points, " ", w.health[b].points, " ", w.health[third_entity].points, " ", w.report())
+}

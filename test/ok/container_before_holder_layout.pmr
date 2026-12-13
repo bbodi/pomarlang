@@ -1,0 +1,16 @@
+// A container of a type, met before that type: the type that holds the container back must still count
+// its full size. The holders name Array[Node] and Map[Str, Leaf] before Node and Leaf are laid out.
+struct Holder    { nodes: Array[Node], kept: int }
+struct MapHolder { leaves: Map[Str, Leaf], kept: int }
+
+enum Node { Number: int, Obj { keys: Array[Str], values: Array[Node] } }
+
+enum Leaf { Number: int, Obj { keys: Array[Str], values: Map[Str, Leaf] } }
+
+fn main() {
+    let holder = Holder(nodes = [], kept = 7)
+    let node   = Node.Obj(keys = ["a"], values = [Node.Number(1)])
+    println("kept ${holder.kept}")
+    println("${node}")
+    println("Node ${#sizeof(Node)} Leaf ${#sizeof(Leaf)} MapHolder ${#sizeof(MapHolder)}")
+}

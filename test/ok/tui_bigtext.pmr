@@ -1,0 +1,95 @@
+// big_text on a headless terminal: letters, digits, punctuation, scaling, alignment and cutting
+import "std/tui"
+import "std/tui/extras"
+
+// the rows a line of big text takes, from x, y to the screen's right edge
+fn rect_at(frame: *tui::Frame, x: int, y: int) -> tui::Rect {
+    return tui::Rect(x = x, y = y, w = frame.area.w - x, h = extras::BIG_TEXT_H)
+}
+
+fn show(allocator: *mut mem::Allocator, terminal: *tui::Terminal, label: Str) {
+    println("== ", label)
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn letters(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 66, 10, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    extras::big_text(&mut frame, rect_at(&frame, 0, 0), "ABCDEFGHIJK")
+    extras::big_text(&mut frame, rect_at(&frame, 0, 5), "LMNOPQRSTUV")
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "A to V")
+    let mut g = tui::Frame(mut allocator, &mut terminal)
+    extras::big_text(&mut g, rect_at(&g, 0, 0), "WXYZ 0123")
+    extras::big_text(&mut g, rect_at(&g, 0, 5), "456789 ABC")
+    tui::show(&mut g)
+    show(mut allocator, &terminal, "W to Z, digits")
+    tui::close(own terminal)
+}
+
+fn marks(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 66, 14, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    extras::big_text(&mut frame, rect_at(&frame, 0, 0), ".,:;!?-+=*/")
+    extras::big_text(&mut frame, rect_at(&frame, 0, 5), "\\()[]<>'\"_%")
+    extras::big_text(&mut frame, rect_at(&frame, 0, 10), "#@&$|^~`")
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "punctuation")
+    tui::close(own terminal)
+}
+
+fn placing(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 40, 15, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let w = extras::big_text_width("12:45")
+    println(
+        "width ",
+        w,
+        ", scaled ",
+        extras::big_text_width("12:45", scale = 2),
+        ", empty ",
+        extras::big_text_width(""),
+        ", height ",
+        extras::BIG_TEXT_H,
+    )
+    // the x after the text
+    extras::big_text(&mut frame, rect_at(&frame, 1, 0), "hi!")
+    let end = 1 + extras::big_text_width("hi!")
+    tui::put(&mut frame, end + 1, 1, "<- ends here")
+    // lower case is upper case, and what has no glyph is a ?
+    extras::big_text(&mut frame, rect_at(&frame, 0, 4), "ok é", scale = 2)
+    // aligned in a rect, and cut to it
+    let box = tui::Rect(x = 0, y = 9, w = 40, h = 3)
+    extras::big_text(&mut frame, box, "mid", align = tui::Align.Center)
+    extras::big_text(&mut frame, tui::Rect(x = 0, y = 12, w = 13, h = 3), "right", align = tui::Align.Right)
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "placing")
+    tui::close(own terminal)
+}
+
+fn colors(allocator: *mut mem::Allocator) {
+    // the color runs across the text: look at what show writes for the first row
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 4, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    extras::big_text(
+        &mut frame,
+        rect_at(&frame, 0, 0),
+        "II",
+        style        = tui::Style().fg(tui::rgb(0, 0, 0)),
+        gradient_end = tui::rgb(255, 255, 255),
+    )
+    tui::show(&mut frame)
+    let out = tui::output(&terminal)
+    println("color changes: ", out.count_matches("38;2;"))
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    letters(&mut memory)
+    marks(&mut memory)
+    placing(&mut memory)
+    colors(&mut memory)
+}

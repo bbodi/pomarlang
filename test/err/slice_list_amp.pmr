@@ -1,0 +1,15 @@
+// a read-only []T takes an array, a list or a view as it is: an & before it is refused, and the message says what to write
+fn total(numbers: []int) -> int { return numbers.len() }
+fn count(parts: []Str)   -> int { return parts.len() }
+
+fn main() {
+    let root = "root"
+    let mut pair = [2]int[2, 3]
+    let first        = total(&[1, 2])                   // error: total takes []int, drop the &: write [1, 2]
+    let second       = total(&pair)                     // error: total takes []int, drop the &: write pair
+    let third        = count(&[3]Str[root, "a", "b"])   // error: count takes []Str, drop the & and the [3]Str: write [root, "a", "b"]
+    let fourth       = total(&mut pair)                 // error: total takes []int, not []mut: write pair
+    let parts: []Str = &[root, "bin"]                   // error: expected []Str, found *[2]Str: drop the &, write [root, "bin"]
+    let more: []Str  = &[2]Str[root, "lib"]             // error: expected []Str, found *[2]Str: drop the & and the [2]Str, write [root, "lib"]
+    println(first, second, third, fourth, parts.len(), more.len())
+}

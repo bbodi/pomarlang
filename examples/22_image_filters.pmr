@@ -1,0 +1,198 @@
+// Image kernels over a grayscale picture. A test image is generated, blurred,
+// and run through a Sobel edge detector, and the results are written as PGM
+// files (and as PNGs, which any viewer opens). The kernels index the source
+// rows directly: a pixel's neighbours are the loop counters plus constants.
+//
+// Build and run (from this directory):
+//   ../build/pomar run 22_image_filters.pmr
+import "std/os"
+import "lib/png"
+
+let WIDTH  = 512
+let HEIGHT = 384
+
+// splitmix64, one word of state: the same generator the Goose sample uses.
+struct Rng { state: u64 }
+
+fn rand_u64(rng: *mut Rng) -> u64 {
+    set rng.state = wrapping_add(rng.state, 11400714819323198485)
+    let mut z = rng.state
+    set z = wrapping_mul(z ^ (z >> 30), 13787848793156543929)
+    set z = wrapping_mul(z ^ (z >> 27), 10723151780598845931)
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n), n > 0, with the same rejection step as Goose.
+fn rand_int(rng: *mut Rng, bound: int) -> int {
+    let bound_u64 = #cast(u64, bound)
+    let mut x = rand_u64(mut rng)
+    if x < bound_u64 {
+        let threshold = ((~bound_u64) + 1) % bound_u64
+        while x < threshold { set x = rand_u64(mut rng) }
+    }
+    return #cast(int, x % bound_u64)
+}
+
+// A test picture: a gradient with rings, a bright disc and some noise.
+fn generate(allocator: *mut mem::Allocator, img: *mut Array[u8]) {
+    let mut rng = Rng(state = 99)
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let dx       = f64(x - (WIDTH / 2))
+            let dy       = f64(y - (HEIGHT / 2))
+            let distance = sqrt((dx * dx) + (dy * dy))
+            let mut brightness: f64 = (96.0 + (64.0 * sin(distance / 12.0))) + (((f64(x)) / WIDTH) * 60.0)
+            if distance < 60.0 {
+                set brightness = 230.0
+            }
+            if ((((x / 64) + (y / 64)) % 2) == 0) and (y > ((HEIGHT * 3) / 4)) {
+                set brightness = 40.0
+            }
+            set brightness += rand_int(&mut rng, 21) - 10
+            mut img.push(mut allocator, #cast(u8, clamp(brightness, 0.0, 255.0)))
+        }
+    }
+}
+
+// A 3x3 box blur of the interior; the border is copied.
+fn blur(src: []u8, mut dst: []mut u8) {
+    for x in 0..WIDTH {
+        set dst[x] = src[x]
+        set dst[(((HEIGHT - 1) * WIDTH) + x)] = src[(((HEIGHT - 1) * WIDTH) + x)]
+    }
+    for y in 1..(HEIGHT - 1) {
+        let above                     = (y - 1) * WIDTH
+        let middle                    = y * WIDTH
+        let below                     = (y + 1) * WIDTH
+        set dst[middle]               = src[middle]
+        set dst[middle + (WIDTH - 1)] = src[middle + (WIDTH - 1)]
+        for x in 1..(WIDTH - 1) {
+            let mut sum: u16 = u16(src[above + (x - 1)])
+            set sum += src[above + x]
+            set sum += src[above + (x + 1)]
+            set sum += src[middle + (x - 1)]
+            set sum += src[middle + x]
+            set sum += src[middle + (x + 1)]
+            set sum += src[below + (x - 1)]
+            set sum += src[below + x]
+            set sum += src[below + (x + 1)]
+            set dst[middle + x] = #cast(u8, sum / 9)
+        }
+    }
+}
+
+// Sobel edge magnitude, same shape: two 3x3 kernels, one per axis.
+fn sobel(src: []u8, mut dst: []mut u8) {
+    for x in 0..WIDTH {
+        set dst[x] = 0
+        set dst[(((HEIGHT - 1) * WIDTH) + x)] = 0
+    }
+    for y in 1..(HEIGHT - 1) {
+        let above                     = (y - 1) * WIDTH
+        let middle                    = y * WIDTH
+        let below                     = (y + 1) * WIDTH
+        set dst[middle]               = 0
+        set dst[middle + (WIDTH - 1)] = 0
+        for x in 1..(WIDTH - 1) {
+            let ax0             = int(src[above + (x - 1)])
+            let ax1             = int(src[above + x])
+            let ax2             = int(src[above + (x + 1)])
+            let bx0             = int(src[middle + (x - 1)])
+            let bx2             = int(src[middle + (x + 1)])
+            let cx0             = int(src[below + (x - 1)])
+            let cx1             = int(src[below + x])
+            let cx2             = int(src[below + (x + 1)])
+            let gradient_x      = (ax2 - ax0) + (2 * (bx2 - bx0)) + (cx2 - cx0)
+            let gradient_y      = (cx0 - ax0) + (2 * (cx1 - ax1)) + (cx2 - ax2)
+            let magnitude       = abs(gradient_x) + abs(gradient_y)
+            set dst[middle + x] = if magnitude > 255 then 255 else #cast(u8, magnitude)
+        }
+    }
+}
+
+fn histogram(allocator: *mut mem::Allocator, img: []u8) -> Array[int] {
+    let mut h = Array[int].with_len(mut allocator, 8)
+    for pixel in img { set h[int(pixel) / 32] += 1 }
+    return h
+}
+
+fn show(label: Str, h: []int) {
+    print(label, "[")
+    for i, x in h {
+        if i > 0 {
+            print(", ")
+        }
+        print(x)
+    }
+    println("]")
+}
+
+fn write_pgm(allocator: *mut mem::Allocator, path: Str, img: []u8) {
+    let header = fmt(mut allocator, "P5 ", WIDTH, " ", HEIGHT, " 255\n")
+    let mut out = Array[u8].with_cap(mut allocator, header.len() + img.len())
+    mut out.extend(mut allocator, header.as_bytes())
+    mut out.extend(mut allocator, img)
+    let ok = if let _ = os::write_file(path, as_str(out)) then true else false
+    println(path, ": ", ok, " (", out.len(), " bytes)")
+}
+
+// Gray to RGB, for the PNG writer.
+fn write_png(allocator: *mut mem::Allocator, path: Str, img: []u8) {
+    let mut rgb = Array[u8].with_cap(mut allocator, img.len() * 3)
+    for pixel in img {
+        mut rgb.push(mut allocator, pixel)
+        mut rgb.push(mut allocator, pixel)
+        mut rgb.push(mut allocator, pixel)
+    }
+    let ok = png::save(mut allocator, path, WIDTH, HEIGHT, rgb)
+    eprintln(path, ": ", ok)
+}
+
+#alloc fn main() {
+    let mut image_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "image_memory")
+    let mut image_memory       = mut image_memory_arena.allocator()
+
+    let blurred = {
+        let mut img = Array[u8].with_cap(&mut image_memory, WIDTH * HEIGHT)
+        generate(&mut image_memory, &mut img)
+        let mut tmp = Array[u8].with_len(&mut image_memory, WIDTH * HEIGHT)
+
+        let start_time = os::now()
+        for _ in 0..4 {   // four blur passes, ping-ponging the buffers
+            blur(img, &mut tmp)
+            blur(tmp, &mut img)
+        }
+        struct(img = img, start_time = start_time)
+    }
+    let blur_done = os::now()
+    let edges     = {
+        let mut edges = Array[u8].with_len(&mut image_memory, WIDTH * HEIGHT)
+        sobel(blurred.img, &mut edges)
+        edges
+    }
+    let sobel_done = os::now()
+
+    eprintln(
+        "8 blur passes: ",
+        Fixed.from((blur_done - blurred.start_time) * 1000.0, 2),
+        " ms, sobel: ",
+        Fixed.from((sobel_done - blur_done) * 1000.0, 2),
+        " ms",
+    )
+
+    let h1 = histogram(&mut image_memory, blurred.img)
+    show("histogram of the blurred image: ", h1)
+    let h2 = histogram(&mut image_memory, edges)
+    show("histogram of the edges: ", h2)
+    let mut strong = 0
+    for pixel in edges {
+        if pixel > 128 {
+            set strong += 1
+        }
+    }
+    println(strong, " strong edge pixels of ", WIDTH * HEIGHT)
+    write_pgm(&mut image_memory, "blurred.pgm", blurred.img)
+    write_pgm(&mut image_memory, "edges.pgm", edges)
+    write_png(&mut image_memory, "blurred.png", blurred.img)
+    write_png(&mut image_memory, "edges.png", edges)
+}

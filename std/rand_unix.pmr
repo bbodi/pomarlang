@@ -1,0 +1,6 @@
+// std/rand on linux and macos: uses getentropy, which libc has had since glibc 2.25 and macOS 10.12.
+
+#link("getentropy") extern fn c_getentropy(buf: *mut u8, n: uint) -> i32
+
+// n bytes at p from the OS, n at most 256; false when it refused.
+fn fill_from_os(bytes: *mut u8, length: int) -> bool { return (#unsafe c_getentropy(mut bytes, uint(length))) == 0 }

@@ -1,0 +1,343 @@
+// Streams made by Python's gzip and zlib modules (compresslevel 9, mtime 0) and by hand.
+let EMPTY_GZ: Array[u8] = [
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00,
+]
+let HELLO_GZ: Array[u8] = [
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0xcf, 0x2f,
+    0xca, 0x49, 0xe1, 0x02, 0x00, 0x2d, 0x3b, 0x08, 0xaf, 0x0c, 0x00, 0x00, 0x00,
+]
+let EMPTY_Z: Array[u8] = [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]
+let HELLO_Z: Array[u8] = [
+    0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0xcf, 0x2f, 0xca, 0x49, 0xe1, 0x02, 0x00, 0x1e, 0x72, 0x04,
+    0x67,
+]
+let HELLO_RAW: Array[u8] = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0xcf, 0x2f, 0xca, 0x49, 0xe1, 0x02, 0x00]
+
+// DICKENS compressed with dynamic Huffman codes (BTYPE 2).
+let DICKENS               = "It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity, it was the season of Light, it was the season of Darkness."
+let DICKENS_GZ: Array[u8] = [
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x75, 0xcd, 0xc1, 0x09, 0x80, 0x30, 0x10, 0x44, 0xd1,
+    0x56, 0xb6, 0x00, 0xb1, 0x0a, 0x2f, 0x82, 0x4d, 0x24, 0x3a, 0x31, 0x8b, 0x31, 0x2b, 0xd9, 0x95, 0x60, 0xf7, 0x92,
+    0x93, 0x08, 0x7a, 0x7e, 0x7f, 0x98, 0xd1, 0xa8, 0x3a, 0x25, 0x8b, 0x20, 0x0f, 0x35, 0x92, 0x40, 0xc6, 0x3b, 0xb4,
+    0x23, 0x7e, 0xa4, 0x4a, 0xf9, 0x23, 0xb7, 0xa2, 0x41, 0x65, 0x5d, 0x64, 0xff, 0x92, 0x20, 0x92, 0x58, 0x63, 0x86,
+    0xbe, 0x87, 0x38, 0x64, 0x8e, 0x2d, 0xf0, 0x48, 0x8c, 0xf0, 0x6d, 0x9c, 0xe7, 0x82, 0xe5, 0x4c, 0x6c, 0xd7, 0x2b,
+    0x50, 0x38, 0x95, 0xdc, 0x8a, 0x89, 0xd7, 0x68, 0x3f, 0x36, 0xb8, 0xb2, 0xb5, 0xdf, 0xfe, 0x06, 0x5d, 0x84, 0x79,
+    0x7b, 0xe5, 0x00, 0x00, 0x00,
+]
+let DICKENS_Z: Array[u8] = [
+    0x78, 0xda, 0x75, 0xcd, 0xc1, 0x09, 0x80, 0x30, 0x10, 0x44, 0xd1, 0x56, 0xb6, 0x00, 0xb1, 0x0a, 0x2f, 0x82, 0x4d,
+    0x24, 0x3a, 0x31, 0x8b, 0x31, 0x2b, 0xd9, 0x95, 0x60, 0xf7, 0x92, 0x93, 0x08, 0x7a, 0x7e, 0x7f, 0x98, 0xd1, 0xa8,
+    0x3a, 0x25, 0x8b, 0x20, 0x0f, 0x35, 0x92, 0x40, 0xc6, 0x3b, 0xb4, 0x23, 0x7e, 0xa4, 0x4a, 0xf9, 0x23, 0xb7, 0xa2,
+    0x41, 0x65, 0x5d, 0x64, 0xff, 0x92, 0x20, 0x92, 0x58, 0x63, 0x86, 0xbe, 0x87, 0x38, 0x64, 0x8e, 0x2d, 0xf0, 0x48,
+    0x8c, 0xf0, 0x6d, 0x9c, 0xe7, 0x82, 0xe5, 0x4c, 0x6c, 0xd7, 0x2b, 0x50, 0x38, 0x95, 0xdc, 0x8a, 0x89, 0xd7, 0x68,
+    0x3f, 0x36, 0xb8, 0xb2, 0xb5, 0xdf, 0xfe, 0x06, 0xef, 0xfe, 0x50, 0x54,
+]
+
+// gzip("hello ") then gzip("world"): two members.
+let MULTI_GZ: Array[u8] = [
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x00, 0x00, 0xf6,
+    0xf9, 0x81, 0xed, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x2b, 0xcf,
+    0x2f, 0xca, 0x49, 0x01, 0x00, 0x43, 0x11, 0x77, 0x3a, 0x05, 0x00, 0x00, 0x00,
+]
+
+// "payload with header fields" behind FHCRC, FEXTRA "AB\x02\x00hi", FNAME "map.ogz", FCOMMENT "a comment",
+// mtime 1234567890, XFL 2, OS 3. The header CRC16 is at offset 36.
+let FIELDS_GZ: Array[u8] = [
+    0x1f, 0x8b, 0x08, 0x1e, 0xd2, 0x02, 0x96, 0x49, 0x02, 0x03, 0x06, 0x00, 0x41, 0x42, 0x02, 0x00, 0x68, 0x69, 0x6d,
+    0x61, 0x70, 0x2e, 0x6f, 0x67, 0x7a, 0x00, 0x61, 0x20, 0x63, 0x6f, 0x6d, 0x6d, 0x65, 0x6e, 0x74, 0x00, 0x17, 0xef,
+    0x2b, 0x48, 0xac, 0xcc, 0xc9, 0x4f, 0x4c, 0x51, 0x28, 0xcf, 0x2c, 0xc9, 0x50, 0xc8, 0x48, 0x4d, 0x4c, 0x49, 0x2d,
+    0x52, 0x48, 0xcb, 0x4c, 0xcd, 0x49, 0x29, 0x06, 0x00, 0x93, 0x18, 0xb2, 0x12, 0x1a, 0x00, 0x00, 0x00,
+]
+
+// A fixed block whose first symbol copies from distance 1, before any output.
+let DISTANCE_TOO_FAR: Array[u8] = [0x03, 0x02, 0x00]
+
+fn test_crc32_and_adler32() {
+    assert(crc32("".as_bytes()) == 0)
+    assert(crc32("123456789".as_bytes()) == 0xcbf43926)
+    assert(crc32_update(crc32("1234".as_bytes()), "56789".as_bytes()) == 0xcbf43926)
+    assert(adler32("".as_bytes()) == 1)
+    assert(adler32("123456789".as_bytes()) == 0x091e01de)
+    assert(adler32("Wikipedia".as_bytes()) == 0x11e60398)
+    assert(adler32_update(adler32("Wiki".as_bytes()), "pedia".as_bytes()) == 0x11e60398)
+}
+
+#alloc fn test_decompress_known_vectors() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    assert(text(decompress(&mut memory, EMPTY_GZ)) == "")
+    assert(text(decompress(&mut memory, HELLO_GZ)) == "hello world\n")
+    assert(text(decompress(&mut memory, DICKENS_GZ)) == DICKENS)
+    assert(text(decompress_zlib(&mut memory, EMPTY_Z)) == "")
+    assert(text(decompress_zlib(&mut memory, HELLO_Z)) == "hello world\n")
+    assert(text(decompress_zlib(&mut memory, DICKENS_Z)) == DICKENS)
+    assert(text(decompress_raw(&mut memory, HELLO_RAW)) == "hello world\n")
+    assert(text(decompress(&mut memory, MULTI_GZ)) == "hello world")
+
+    let mut reader = Reader.open(&mut memory, FIELDS_GZ) orelse panic("valid header rejected")
+    let hdr = reader.header()
+    assert(hdr.name == "map.ogz")
+    assert(hdr.comment == "a comment")
+    assert(Str.from_bytes(hdr.extra) == "AB\x02\x00hi")
+    assert(hdr.mod_time == 1234567890)
+    assert(hdr.os == 3)
+    let payload = mut reader.read_all(&mut memory) orelse panic("read_all failed")
+    assert(Str.from_bytes(payload) == "payload with header fields")
+    reader.free(&mut memory)
+}
+
+#alloc fn test_roundtrip_all_formats_and_levels() {
+    let mut arena  = #alloc mem::Arena.create(64 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    let repeated = {
+        let mut bytes = Array[u8].with_cap(&mut memory, 100000)
+        while bytes.len() < 100000 {
+            let line = fmt(&mut memory, "row ${bytes.len() % 13}: pack my box with five dozen liquor jugs\n")
+            for byte in line.as_bytes() {
+                if bytes.len() < 100000 {
+                    mut bytes.push(&mut memory, byte)
+                }
+            }
+        }
+        bytes
+    }
+    let noise = {
+        let mut bytes      = Array[u8].with_cap(&mut memory, 8192)
+        let mut state: u32 = 2463534242
+        for _ in 0..8192 {
+            set state = state ^ (state << 13)
+            set state = state ^ (state >> 17)
+            set state = state ^ (state << 5)
+            mut bytes.push(&mut memory, #cast(u8, state))
+        }
+        bytes
+    }
+    let inputs: []Str = [
+        "",
+        "x",
+        "The quick brown fox jumps over the lazy dog",
+        Str.from_bytes(repeated),
+        Str.from_bytes(noise),
+        "a".repeat(&mut memory, 10000),
+        "abc".repeat(&mut memory, 10000),
+    ]
+    for level in [Level.NoCompression, Level.Fast, Level.Default, Level.Best] {
+        for input in inputs {
+            let data   = input.as_bytes()
+            let packed = compress(&mut memory, data, level = level) orelse panic("compress failed")
+            assert(text(decompress(&mut memory, packed)) == input)
+            let zlib = compress_zlib(&mut memory, data, level = level) orelse panic("compress_zlib failed")
+            assert(text(decompress_zlib(&mut memory, zlib)) == input)
+            let raw = compress_raw(&mut memory, data, level = level) orelse panic("compress_raw failed")
+            assert(text(decompress_raw(&mut memory, raw)) == input)
+            if level == Level.NoCompression {
+                assert(raw.len() >= data.len())
+            } else {
+                // never worse than stored blocks
+                assert(raw.len() <= (data.len() + 5 * max(1, (data.len() + 65534) / 65535)))
+            }
+        }
+    }
+    let small = compress(&mut memory, repeated, level = Level.Default) orelse panic("compress failed")
+    assert(small.len() < (repeated.len() / 10))
+    let best = compress(&mut memory, repeated, level = Level.Best) orelse panic("compress failed")
+    assert(best.len() < small.len())
+}
+
+// Best gives DICKENS the same dynamic block zlib's level 9 does, header and all.
+#alloc fn test_best_matches_zlib_level_9() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    let zlib = compress_zlib(&mut memory, DICKENS.as_bytes(), level = Level.Best) orelse panic("compress failed")
+    assert(zlib.len() <= DICKENS_Z.len())
+    assert(text(decompress_zlib(&mut memory, zlib)) == DICKENS)
+    assert((zlib[0] == 0x78) and (zlib[1] == 0xda))
+}
+
+#alloc fn test_decompress_into_a_buffer() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    let mut dst    = Array[u8].with_len(&mut memory, 64)
+
+    let count = decompress_zlib_into(HELLO_Z, &mut dst) orelse err { panic("unexpected error: ${err}") }
+    assert(Str.from_bytes(dst.slice(0, count)) == "hello world\n")
+    assert((decompress_into(HELLO_GZ, &mut dst) orelse 0) == 12)
+    assert((decompress_raw_into(HELLO_RAW, &mut dst) orelse 0) == 12)
+    assert((decompress_into(MULTI_GZ, &mut dst) orelse 0) == 11)
+    assert(Str.from_bytes(dst.slice(0, 11)) == "hello world")
+
+    // A buffer too small holds the first bytes.
+    let mut small = Array[u8].with_len(&mut memory, 5)
+    let full = into_error_of(decompress_zlib_into(HELLO_Z, &mut small))
+    assert((full as OutputFull) and (written(full) == some(5)) and (Str.from_bytes(small) == "hello"))
+    let long = compress_zlib(&mut memory, "abc".repeat(&mut memory, 1000).as_bytes(), level = Level.Best) orelse panic(
+        "compress failed",
+    )
+    let mut three = Array[u8].with_len(&mut memory, 3000)
+    assert((decompress_zlib_into(long, &mut three) orelse 0) == 3000)
+    let mut part = Array[u8].with_len(&mut memory, 1000)
+    let part_full = into_error_of(decompress_zlib_into(long, &mut part))
+    assert((part_full as OutputFull) and (written(part_full) == some(1000)))
+    assert(Str.from_bytes(part) == Str.from_bytes(three.slice(0, 1000)))
+
+    // A cut stream gives what came before the cut: here everything but the Adler32's last byte.
+    let cut = into_error_of(decompress_zlib_into(HELLO_Z.slice(0, HELLO_Z.len() - 1), &mut dst))
+    assert((cut as Truncated) and (written(cut) == some(12)))
+    let mid = into_error_of(decompress_raw_into(HELLO_RAW.slice(0, 5), &mut dst))
+    assert((mid as Truncated) and ((written(mid) orelse 0) > 0) and ((written(mid) orelse 12) < 12))
+    let stored = compress_raw(&mut memory, "stored bytes".as_bytes(), level = Level.NoCompression) orelse panic(
+        "compress failed",
+    )
+    let short = into_error_of(decompress_raw_into(stored.slice(0, stored.len() - 2), &mut dst))
+    assert((short as Truncated) and (written(short) == some(10)))
+
+    assert(into_error_of(decompress_zlib_into([9, 9, 9, 9], &mut dst)) as BadHeader)
+    let mut bad_adler = clone(&mut memory, HELLO_Z)
+    set bad_adler[bad_adler.len() - 1] = bad_adler[bad_adler.len() - 1] ^ 1
+    assert(into_error_of(decompress_zlib_into(bad_adler, &mut dst)) as BadChecksum)
+}
+
+#alloc fn test_reader_and_writer_streaming() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    let big           = "0123456789abcdef".repeat(&mut memory, 256)
+    let pieces: []Str = ["", "!", big, "tail"]
+    let want          = join(pieces, &mut memory, "")
+    let own writer = Writer.new(&mut memory, level = Level.Fast)
+    mut writer.set_header(Header(mod_time = 1700000000, os = 3, name = "map.ogz", comment = "test", extra = []))
+    for piece in pieces {
+        mut writer.write(&mut memory, piece) orelse err {
+            discard(own writer, &mut memory)
+            panic("write failed: ${err}")
+        }
+    }
+    let packed = finish(own writer, &mut memory) orelse panic("finish failed")
+
+    for chunk in [1, 7, 512] {
+        let mut reader = Reader.open(&mut memory, packed) orelse panic("Reader.open failed")
+        let hdr = reader.header()
+        assert(hdr.name == "map.ogz")
+        assert(hdr.comment == "test")
+        assert(hdr.mod_time == 1700000000)
+        assert(hdr.os == 3)
+        let mut got = String.with_cap(&mut memory, 8192)
+        let mut buf = Array[u8].with_len(&mut memory, chunk)
+        loop {
+            let count = mut reader.read(&mut buf)
+            if count == 0 then break
+            mut got.push_str(&mut memory, Str.from_bytes(buf.slice(0, count)))
+        }
+        assert(got == want)
+        assert(reader.remaining() == 0)
+        reader.free(&mut memory)
+    }
+
+    let mut reader = Reader.open(&mut memory, packed) orelse panic("Reader.open failed")
+    let mut head   = [10]u8(fill = 0)
+    assert(mut reader.read(&mut head) == 10)
+    let rest = mut reader.read_all(&mut memory) orelse panic("read_all failed")
+    assert(Str.from_bytes(rest) == want.slice(10, want.len()))
+    assert(mut reader.read(&mut head) == 0)
+    reader.free(&mut memory)
+
+    let own dropped = Writer.new(&mut memory)
+    mut dropped.write(&mut memory, "never compressed") orelse err {
+        panic("write failed: ${err}")
+    }
+    discard(own dropped, &mut memory)
+}
+
+#alloc fn test_invalid_inputs_and_oom() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+
+    let mut bad_magic = clone(&mut memory, HELLO_GZ)
+    set bad_magic[1] = 0x8c
+    assert(error_of(decompress(&mut memory, bad_magic)) as BadHeader)
+    assert(error_of(decompress(&mut memory, HELLO_GZ.slice(0, 5))) as BadHeader)
+    let mut bad_hcrc = clone(&mut memory, FIELDS_GZ)
+    set bad_hcrc[36] = bad_hcrc[36] ^ 1
+    assert(error_of(decompress(&mut memory, bad_hcrc)) as BadChecksum)
+    let mut bad_crc = clone(&mut memory, HELLO_GZ)
+    set bad_crc[bad_crc.len() - 8] = bad_crc[bad_crc.len() - 8] ^ 1
+    assert(error_of(decompress(&mut memory, bad_crc)) as BadChecksum)
+    let mut bad_size = clone(&mut memory, HELLO_GZ)
+    set bad_size[bad_size.len() - 4] = bad_size[bad_size.len() - 4] ^ 1
+    assert(error_of(decompress(&mut memory, bad_size)) as BadSize)
+    let mut garbage = clone(&mut memory, HELLO_GZ)
+    mut garbage.push(&mut memory, 0)
+    assert(error_of(decompress(&mut memory, garbage)) as BadHeader)
+
+    let mut bad_check = clone(&mut memory, HELLO_Z)
+    set bad_check[1] = 0x9d
+    assert(error_of(decompress_zlib(&mut memory, bad_check)) as BadHeader)
+    let mut dictionary = clone(&mut memory, HELLO_Z)
+    set dictionary[1] = 0x20   // FDICT, with a valid FCHECK
+    assert(error_of(decompress_zlib(&mut memory, dictionary)) as BadHeader)
+    let mut bad_adler = clone(&mut memory, HELLO_Z)
+    set bad_adler[bad_adler.len() - 1] = bad_adler[bad_adler.len() - 1] ^ 1
+    assert(error_of(decompress_zlib(&mut memory, bad_adler)) as BadChecksum)
+
+    assert(error_of(decompress_raw(&mut memory, [0x07])) as BadStream)   // BTYPE 3
+    assert(error_of(decompress_raw(&mut memory, [0x01, 0x05, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5])) as BadStream)
+    assert(error_of(decompress_raw(&mut memory, DISTANCE_TOO_FAR)) as BadStream)
+    assert(error_of(decompress_raw(&mut memory, HELLO_RAW.slice(0, 3))) as Truncated)
+
+    let packed = compress(&mut memory, "z".repeat(&mut memory, 100000), level = Level.Default) orelse panic(
+        "compress failed",
+    )
+    let mut tiny   = #alloc mem::Arena.create(1024, name = "tiny")
+    let mut little = mut tiny.allocator()
+    assert(error_of(decompress(&mut little, packed)) as MemoryFull)
+
+    let own named = Writer.new(&mut memory)
+    mut named.set_header(Header(mod_time = 0, os = 0, name = "a\x00b", comment = "", extra = []))
+    assert(error_of(finish(own named, &mut memory)) as BadHeader)
+}
+
+// Stored blocks inflate to about their own size: when twice that does not fit, the output still must.
+#alloc fn test_incompressible_in_a_tight_arena() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "gzip")
+    let mut memory = mut arena.allocator()
+    let noise = {
+        let mut bytes      = Array[u8].with_cap(&mut memory, 500000)
+        let mut state: u32 = 2463534242
+        for _ in 0..500000 {
+            set state = state ^ (state << 13)
+            set state = state ^ (state >> 17)
+            set state = state ^ (state << 5)
+            mut bytes.push(&mut memory, #cast(u8, state))
+        }
+        bytes
+    }
+    let packed = compress(&mut memory, noise, level = Level.Default) orelse panic("compress failed")
+    let mut tight  = #alloc mem::Arena.create(800000, name = "tight")
+    let mut little = mut tight.allocator()
+    let plain = decompress(&mut little, packed) orelse err { panic("unexpected error: ${err}") }
+    assert(Str.from_bytes(plain) == Str.from_bytes(noise))
+}
+
+fn text(result: Array[u8] | GzipError) -> Str {
+    let bytes = result orelse err { panic("unexpected error: ${err}") }
+    return Str.from_bytes(bytes)
+}
+
+fn error_of(result: Array[u8] | GzipError) -> GzipError {
+    let bytes = result orelse err { return err }
+    panic("expected an error, got ${bytes.len()} bytes")
+}
+
+// How many bytes an OutputFull or a Truncated says were written.
+fn written(err: IntoError) -> ?int {
+    if err as IntoError.{
+        OutputFull => return err.written
+        Truncated  => return err.written
+        else       => return none
+    }
+}
+
+fn into_error_of(result: int | IntoError) -> IntoError {
+    let count = result orelse err { return err }
+    panic("expected an error, got ${count} bytes")
+}

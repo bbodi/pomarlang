@@ -1,0 +1,124 @@
+// Mutable statics with written-out types: Str, String, Array, Maybe, structs, enums, Map.
+struct Pt { x: int, label: Str }
+enum Mode { Idle, Busy: int, Named: Str }
+
+#unsafe let mut name: Str     = ""
+#unsafe let mut greeting: Str = "hello"
+#unsafe let mut computed: Str = ""
+// a String and a Map have no constant form: they start as none and main makes them
+#unsafe let mut buf: ?String          = none
+#unsafe let mut nums: Array[int]      = []
+#unsafe let mut words: Array[Str]     = []
+#unsafe let mut maybe_n: ?int         = none
+#unsafe let mut maybe_s: ?Str         = none
+#unsafe let mut some_s: ?Str          = some("given")
+#unsafe let mut point: Pt             = Pt(x = 1, label = "p")
+#unsafe let mut points: Array[Pt]     = []
+#unsafe let mut mode: Mode            = Mode.Idle
+#unsafe let mut table: ?Map[Str, int] = none
+#unsafe let mut ratio: f64            = 0.5
+#unsafe let mut flag: bool            = false
+#unsafe let mut small: u8             = 7
+let LIMIT: Str                        = "limit"
+
+fn show() {
+    println(
+        "name=[",
+        name,
+        "] greeting=",
+        greeting,
+        " computed=",
+        computed,
+        " buf=",
+        text(),
+        " nums=",
+        len(nums),
+        " words=",
+        len(words),
+    )
+    println(
+        "pt=",
+        point.x,
+        " ",
+        point.label,
+        " points=",
+        len(points),
+        " ratio=",
+        Fixed.from(ratio, 2),
+        " flag=",
+        flag,
+        " small=",
+        small,
+        " limit=",
+        LIMIT,
+    )
+}
+
+fn text() -> Str {
+    let current = buf orelse return ""
+    return current.as_str()
+}
+
+fn describe() {
+    println("maybe_n=", maybe_n orelse -1, " maybe_s=", maybe_s orelse "-", " some_s=", some_s orelse "-")
+    let current = mode
+    if current as Mode.{
+        Idle  => println("mode idle")
+        Busy  => println("mode busy ", current.value)
+        Named => println("mode named ", current.value)
+    }
+}
+
+fn update(startup: *mut mem::Allocator, allocator: *mut mem::Allocator, index: int) {
+    #unsafe set name     = fmt(mut allocator, "n", index)
+    #unsafe set greeting = "bye"
+    if let mut text = #unsafe &mut buf {
+        mut text.push_str(mut startup, "ab")
+    }
+    push(#unsafe &mut nums, mut startup, index)
+    push(#unsafe &mut words, mut startup, "w")
+    #unsafe set maybe_n = some(index)
+    #unsafe set maybe_s = some("s")
+    #unsafe set point   = Pt(x = index, label = "q")
+    #unsafe set point.x += 1
+    push(#unsafe &mut points, mut startup, Pt(x = index, label = "pp"))
+    #unsafe set mode = Mode.Busy(index)
+    if let mut counts = #unsafe &mut table {
+        mut counts.put(mut startup, "k", index)
+    }
+    #unsafe set ratio *= 2.0
+    #unsafe set flag = true
+    #unsafe set small += 1
+}
+
+#alloc fn main() {
+    let mut startup_memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "startup_memory")
+    let mut startup_memory       = mut startup_memory_arena.allocator()
+
+    #unsafe set computed = fmt(&mut startup_memory, "c", 42)
+    #unsafe set buf      = some(String.with_cap(&mut startup_memory, 32))
+    #unsafe set table    = some(Map[Str, int].with_cap(&mut startup_memory, 8))
+
+    show()
+    describe()
+    update(&mut startup_memory, &mut startup_memory, 3)
+    show()
+    describe()
+    update(&mut startup_memory, &mut startup_memory, 4)
+    show()
+    #unsafe set mode = Mode.Named("nm")
+    describe()
+    let counts = table orelse panic("main made the table")
+    println("table k=", get(counts, "k") orelse -1, " len=", len(counts))
+    println("point0 ", points[0].x, " ", points[0].label)
+    // a Str static takes a clone of what is in an arena that then dies
+    let mut scratch_arena = #alloc mem::Arena.create(4 * mem::KB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+    let tmp = fmt(&mut scratch, "arena", 1)
+    #unsafe set name = clone(&mut startup_memory, tmp)
+    mut scratch_arena.free_all()
+    println("after arena ", name)
+    let mut point_ptr = #unsafe &mut point
+    set point_ptr.label = "via ptr"
+    println(point.label)
+}

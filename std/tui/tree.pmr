@@ -1,0 +1,188 @@
+// ---- tree ----
+
+// One line of the tree, with its label, its depth in the tree and whether it is open.
+// The tree is a flat list of nodes in reading order: a node has children when the next node is deeper.
+// open only matters for a node that has children.
+pub struct Node { pub label: Str, pub depth: int, pub open: bool }
+
+// The selected node (sel) and the first row shown (top).
+// sel is an index into the program's nodes array, including nodes inside closed branches.
+// top counts only the rows shown, so it is not such an index.
+// Start with TreeState().
+pub struct TreeState { pub sel: int, pub top: int }
+
+// A new tree state, with the first node selected.
+pub fn TreeState() -> TreeState { return TreeState.with_fields(sel = 0, top = 0) }
+
+// Does node node_index have children? The tree is a flat list in reading order: it does when the next node is deeper.
+fn has_kids(nodes: []Node, node_index: int) -> bool {
+    return ((node_index + 1) < len(nodes)) and (nodes[node_index + 1].depth > nodes[node_index].depth)
+}
+
+// The indexes of the nodes shown: those with every ancestor open.
+fn shown_nodes(allocator: *mut mem::Allocator, nodes: []Node) -> Array[int] {
+    let mut out        = Array[int].with_cap(mut allocator, max(len(nodes), 1))
+    let mut node_index = 0
+    while node_index < len(nodes) {
+        mut out.push(mut allocator, node_index)
+        if has_kids(nodes, node_index) and not nodes[node_index].open {
+            let ancestor_depth = nodes[node_index].depth
+            set node_index += 1
+            while (node_index < len(nodes)) and (nodes[node_index].depth > ancestor_depth) { set node_index += 1 }
+        } else {
+            set node_index += 1
+        }
+    }
+    return out
+}
+
+// Draws the nodes in r, one per line, indented two cells per level, with ▸ for a closed node and ▾ for an
+// open one.
+// Returns true when enter is pressed on a node that has no children.
+// The nodes belong to the program, and the widget changes their `open` itself.
+//
+// When the tree has the focus:
+// - up and down (k, j) move the selection, and home, end, pgup and pgdown jump.
+// - right or l opens the node, or goes to its first child if it is already open.
+// - left or h closes the node, or goes to its parent if it is already closed.
+// - enter opens or closes a node that has children.
+// A click selects a node, and a click on its arrow also flips it. The wheel moves the selection.
+// cost: the indexes of the nodes shown, in allocator; scratch remains until the allocator is reset or freed
+pub fn tree(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    mut nodes: []mut Node,
+    state:     *mut TreeState,
+) -> bool {
+    let focused = focusable(mut frame, r)
+    if (r.w <= 0) or (r.h <= 0) then return false
+    let before = shown_nodes(mut allocator, nodes)
+    if len(before) == 0 {
+        set state.sel = 0
+        set state.top = 0
+        return false
+    }
+    set state.sel = clamp(state.sel, 0, len(nodes) - 1)
+    let keys      = {
+        let mut hit = false
+        let mut pos = row_of_node(before, state.sel)
+        // reading the keys: pos moves, and `flip` says the node at the selection opens or closes
+        let mut flip = 0
+        let page = max(r.h - 1, 1)
+        if focused {
+            if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+                set pos -= 1
+            } else if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+                set pos += 1
+            } else if pressed(mut frame, Key.Home) {
+                set pos = 0
+            } else if pressed(mut frame, Key.End) {
+                set pos = len(before) - 1
+            } else if pressed(mut frame, Key.PageUp) {
+                set pos -= page
+            } else if pressed(mut frame, Key.PageDown) {
+                set pos += page
+            } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+                if has_kids(nodes, state.sel) {
+                    if nodes[state.sel].open {
+                        set pos += 1
+                    } else {
+                        set flip = 1
+                    }
+                }
+            } else if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+                if has_kids(nodes, state.sel) and nodes[state.sel].open {
+                    set flip = -1
+                } else {
+                    let parent = parent_of(nodes, state.sel)
+                    if parent >= 0 {
+                        set pos = row_of_node(before, parent)
+                    }
+                }
+            } else if pressed(mut frame, Key.Enter) {
+                if has_kids(nodes, state.sel) {
+                    set flip = if nodes[state.sel].open then -1 else 1
+                } else {
+                    set hit = true
+                }
+            }
+        }
+        struct(pos = pos, flip = flip, hit = hit)
+    }
+    let mut pos = keys.pos
+    // clicked takes the event, which still holds where the click was
+    if clicked(mut frame, r) {
+        if let input_event = frame.event {
+            if input_event as Event.Mouse {
+                let clicked_row = state.top + (input_event.y - r.y)
+                if clicked_row < len(before) {
+                    set pos        = clicked_row
+                    let node_index = before[clicked_row]
+                    if has_kids(nodes, node_index) and (input_event.x < (r.x + (2 * nodes[node_index].depth) + 2)) {
+                        set nodes[node_index].open = not nodes[node_index].open
+                    }
+                }
+            }
+        }
+    } else {
+        set pos += wheel(mut frame, r)
+    }
+    set pos       = clamp(pos, 0, len(before) - 1)
+    set state.sel = before[pos]
+    if keys.flip != 0 {
+        set nodes[state.sel].open = keys.flip > 0
+    }
+    // opening or closing changes what is shown
+    let rows      = shown_nodes(mut allocator, nodes)
+    set pos       = row_of_node(rows, state.sel)
+    set state.sel = rows[pos]
+    set state.top = clamp(state.top, 0, max(len(rows) - r.h, 0))
+    set state.top = min(state.top, pos)
+    set state.top = max(state.top, (pos - r.h) + 1)
+    let more      = len(rows) > r.h
+    let width     = if more then r.w - 1 else r.w
+    for k in state.top..min(state.top + r.h, len(rows)) {
+        let node_index = rows[k]
+        let node       = nodes[node_index]
+        let row        = Rect(x = r.x, y = r.y + (k - state.top), w = width, h = 1)
+        let style      = if node_index == state.sel {
+            (if focused then frame.theme.selected else frame.theme.selected_idle)
+        } else {
+            Style()
+        }
+        if node_index == state.sel {
+            fill(mut frame, row, style)
+        }
+        let x    = row.x + (2 * node.depth)
+        let mark = if has_kids(nodes, node_index) then (if node.open then "▾ " else "▸ ") else "  "
+        let cell = Rect(x = x, y = row.y, w = max((row.x + row.w) - x, 0), h = 1)
+        text(mut frame, cell, fmt(mut allocator, mark, node.label), style = style)
+    }
+    if more {
+        scrollbar(mut frame, r, state.top, len(rows), r.h)
+    }
+    return keys.hit
+}
+
+// where node node_index is among the shown ones: the last shown node at or before it, which is its closed ancestor when it
+// itself is hidden
+fn row_of_node(rows: []int, node_index: int) -> int {
+    let mut row = 0
+    for k, shown_index in rows {
+        if shown_index <= node_index {
+            set row = k
+        }
+    }
+    return row
+}
+
+// the nearest node before node_index that is shallower, or -1
+fn parent_of(nodes: []Node, node_index: int) -> int {
+    let mut earlier = node_index - 1
+    while earlier >= 0 {
+        if nodes[earlier].depth < nodes[node_index].depth then return earlier
+        set earlier -= 1
+    }
+    return -1
+}

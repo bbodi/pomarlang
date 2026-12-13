@@ -1,0 +1,812 @@
+// The compiler's front end as a library, for a language server written in pomarlang: load a program,
+// check it, then ask about a place in a file. src/pomarc.c is the C side and says more about each call.
+//
+// One program at a time: load starts over, and what this module gave out dies with the program. The ids
+// (File, Module, Node, Decl, Type, NameKey) stay valid until the next load. Every Str it returns is a view of
+// the compiler's memory, not a copy: names, paths, texts and messages last until the next load, and built text
+// (docs, signatures, a type's text, hover texts, rename problems, fmt's result) only until four more have been
+// built. Clone what you keep. Positions are byte offsets into a file's text.
+#c_source("../../src/util.c")
+#c_source("../../src/lex.c")
+#c_source("../../src/parse.c")
+#c_source("../../src/types.c")
+#c_source("../../src/check.c")
+#c_source("../../src/load.c")
+#c_source("../../src/fmt.c")
+#c_source("../../src/pomarc.c")
+
+// The ids of the program loaded, each its own type. A missing one is none.
+pub struct File    { index: int }
+pub struct Module  { index: int }   // known by its first file
+pub struct Node    { index: int }
+pub struct Decl    { index: int }
+pub struct Type    { index: int }
+pub struct NameKey { token: int }   // a name token that name refs start from
+
+// the same file, module, declaration or type
+pub #impl(op::eq) fn equals(a: File, b: File)     -> bool { return a.index == b.index }
+pub #impl(op::eq) fn equals(a: Module, b: Module) -> bool { return a.index == b.index }
+pub #impl(op::eq) fn equals(a: Decl, b: Decl)     -> bool { return a.index == b.index }
+pub #impl(op::eq) fn equals(a: Type, b: Type)     -> bool { return a.index == b.index }
+
+// a place in a file: off and len in bytes
+pub struct Span { pub file: File, pub off: int, pub len: int }
+// a diagnostic: an error, a warning, or a note that explains the one before it; no span for one with no place.
+// The C side's order.
+pub enum DiagKind { Error, Note, Warning }
+// what an error is, for a quick fix that must not read its wording; the C side's DiagCode, in its order
+pub enum DiagCode {
+    MixedOperators,
+    NotLetMut,
+    NotImportedModule,
+    MarkMissing,
+    ParenReceiver,
+    DropMut,
+    GlobalNeedsUnsafe,
+    LetOwn,
+    UnknownName,
+}
+// code: none for an error no quick fix answers; subject: the name it is about
+pub struct Diag { pub span: ?Span, pub kind: DiagKind, pub code: ?DiagCode, pub subject: ?Str }
+// an edit the compiler gives with an error, in its file: off and len replaced by text
+pub struct Fix { pub off: int, pub len: int, pub text: Str }
+
+// how a function's parameter takes a value: x, &x for a *T, &mut x for a *mut T, own x
+pub enum Takes { Value, Pointer, Writable, Own }
+// a function that takes a value at its parameter index, the way takes says
+pub struct Taker { pub decl: Decl, pub index: int, pub takes: Takes }
+
+// what a declaration is
+pub enum DeclKind { Fn, Extern, Type, Static, Import, Local, Param, BlockParam }
+// a top-level declaration of a text, Fn, Extern, Type or Static, where its name is
+pub struct Outline { pub kind: DeclKind, pub off: int, pub len: int, pub is_pub: bool }
+
+// what a token is, for highlighting
+pub enum Sem {
+    Namespace,
+    Type,
+    Variant,
+    Function,
+    Method,
+    Param,
+    Var,
+    Field,
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Operator,
+    Directive,
+    TypeParam,
+}
+// a token of a file: what it is, none for punctuation; comments are tokens here
+pub struct Token { pub off: int, pub len: int, pub sem: ?Sem, mods: int }
+
+// the compiler had allocated already, or the memory is too small
+pub error MemoryRefused { bytes: int }
+
+// ---- what crosses from the C side, -1 for none ----
+
+// the C side's type kinds of a pointer, an enum and a Slice[T]
+let TY_PTR   = 17
+let TY_ENUM  = 23
+let TY_SLICE = 31
+
+// the C side's token modifier bits
+let SM_DECL     = 1
+let SM_READONLY = 2
+let SM_STATIC   = 4
+let SM_STD      = 8
+let SM_MUT      = 16
+let SM_MEMORY   = 32
+
+// the C side's declaration flag bits
+let DF_PUB      = 1
+let DF_MUT      = 2
+let DF_GENERIC  = 256
+let DF_INSTANCE = 512
+
+struct CStr     { ptr: *u8, len: int }
+struct CSpan    { file: int, off: int, len: int }
+struct CDiag    { file: int, off: int, len: int, kind: int }
+struct CFix     { off: int, len: int, text: CStr }
+struct COutline { kind: int, off: int, len: int, is_pub: int }
+struct CToken   { off: int, len: int, sem: int, mods: int }
+
+fn view(cstr: CStr) -> Str {
+    if cstr.len <= 0 then return ""
+    return #unsafe Str.from_ptr(cstr.ptr, cstr.len)
+}
+
+// text the C side leaves empty for none
+fn nonempty(cstr: CStr) -> ?Str {
+    if cstr.len <= 0 then return none
+    return view(cstr)
+}
+
+fn File.from_c(index: int) -> ?File {
+    if index < 0 then return none
+    return File(index = index)
+}
+fn Module.from_c(index: int) -> ?Module {
+    if index < 0 then return none
+    return Module(index = index)
+}
+fn Node.from_c(index: int) -> ?Node {
+    if index < 0 then return none
+    return Node(index = index)
+}
+fn Decl.from_c(index: int) -> ?Decl {
+    if index < 0 then return none
+    return Decl(index = index)
+}
+fn Type.from_c(index: int) -> ?Type {
+    if index < 0 then return none
+    return Type(index = index)
+}
+// panics: a kind the C side gained that DiagKind lacks
+fn DiagKind.from_c(number: int) -> DiagKind {
+    if (number < 0) or (number > int(DiagKind.Warning)) {
+        panic("pomarc: the compiler gave diagnostic kind ${number}, which DiagKind lacks")
+    }
+    return DiagKind(number)
+}
+// none for 0, the C side's DCODE_NONE
+// panics: a code the C side gained that DiagCode lacks
+fn DiagCode.from_c(number: int) -> ?DiagCode {
+    if number == 0 then return none
+    if (number < 0) or (number > (int(DiagCode.UnknownName) + 1)) {
+        panic("pomarc: the compiler gave diagnostic code ${number}, which DiagCode lacks")
+    }
+    return DiagCode(number - 1)
+}
+// panics: a kind the C side gained that DeclKind lacks
+fn DeclKind.from_c(number: int) -> DeclKind {
+    if (number < 0) or (number > int(DeclKind.BlockParam)) {
+        panic("pomarc: the compiler gave declaration kind ${number}, which DeclKind lacks")
+    }
+    return DeclKind(number)
+}
+// none for punctuation, which is -1
+// panics: a kind the C side gained that Sem lacks
+fn Sem.from_c(number: int) -> ?Sem {
+    if number == -1 then return none
+    if (number < 0) or (number > int(Sem.TypeParam)) {
+        panic("pomarc: the compiler gave token kind ${number}, which Sem lacks")
+    }
+    return Sem(number)
+}
+fn Span.from_c(raw: CSpan) -> ?Span {
+    if raw.file < 0 then return none
+    return Span(file = File(index = raw.file), off = raw.off, len = raw.len)
+}
+
+#link("pc_set_memory")                 extern fn c_set_memory(memory: *mut u8, bytes: int) -> int
+#link("pc_set_syntax_memory")          extern fn c_set_syntax_memory(memory: ?*mut u8, bytes: int)
+#link("pc_memory_used")                extern fn c_memory_used  () -> int
+#link("pc_memory_peak")                extern fn c_memory_peak  () -> int
+#link("pc_out_of_memory")              extern fn c_out_of_memory() -> int
+#link("pc_set_std_dir")                extern fn c_set_std_dir(dir: *u8, len: int)
+#link("pc_set_vendor_dir")             extern fn c_set_vendor_dir(dir: *u8, len: int)
+#link("pc_set_os")                     extern fn c_set_os(os: *u8, len: int)
+#link("pc_set_test")                   extern fn c_set_test(on: int)
+#link("pc_set_import_dir")             extern fn c_set_import_dir(dir: *u8, len: int)
+#link("pc_overlay")                    extern fn c_overlay(path: *u8, path_len: int, text: *u8, text_len: int)
+#link("pc_overlay_drop")               extern fn c_overlay_drop(path: *u8, len: int)
+#link("pc_load")                       extern fn c_load                      (root: *u8, len: int)  -> int
+#link("pc_check")                      extern fn c_check                     ()                     -> int
+#link("pc_file_count")                 extern fn c_file_count                ()                     -> int
+#link("pc_file_path")                  extern fn c_file_path                 (file: int)            -> CStr
+#link("pc_file_text")                  extern fn c_file_text                 (file: int)            -> CStr
+#link("pc_file_module")                extern fn c_file_module               (file: int)            -> int
+#link("pc_file_find")                  extern fn c_file_find                 (path: *u8, len: int)  -> int
+#link("pc_module_name")                extern fn c_module_name               (module: int)          -> CStr
+#link("pc_diag_count")                 extern fn c_diag_count                ()                     -> int
+#link("pc_diag")                       extern fn c_diag                      (i: int)               -> CDiag
+#link("pc_diag_msg")                   extern fn c_diag_msg                  (i: int)               -> CStr
+#link("pc_diag_code")                  extern fn c_diag_code                 (i: int)               -> int
+#link("pc_diag_subject")               extern fn c_diag_subject              (i: int)               -> CStr
+#link("pc_diag_fix_count")             extern fn c_diag_fix_count            (i: int)               -> int
+#link("pc_diag_fix")                   extern fn c_diag_fix                  (i: int, k: int)       -> CFix
+#link("pc_node_at")                    extern fn c_node_at                   (file: int, off: int)  -> int
+#link("pc_closed_at")                  extern fn c_closed_at                 (file: int, off: int)  -> int
+#link("pc_token_at")                   extern fn c_token_at                  (file: int, off: int)  -> CSpan
+#link("pc_node_span")                  extern fn c_node_span                 (node: int)            -> CSpan
+#link("pc_node_type")                  extern fn c_node_type                 (node: int)            -> int
+#link("pc_node_decl")                  extern fn c_node_decl                 (node: int)            -> int
+#link("pc_node_def")                   extern fn c_node_def                  (node: int)            -> CSpan
+#link("pc_decl_at")                    extern fn c_decl_at                   (file: int, off: int)  -> int
+#link("pc_type_str")                   extern fn c_type_str                  (type: int)            -> CStr
+#link("pc_type_kind")                  extern fn c_type_kind                 (type: int)            -> int
+#link("pc_type_decl")                  extern fn c_type_decl                 (type: int)            -> int
+#link("pc_type_inner")                 extern fn c_type_inner                (type: int)            -> int
+#link("pc_type_is_mut_pointer")        extern fn c_type_is_mut_pointer       (type: int)            -> int
+#link("pc_type_field_count")           extern fn c_type_field_count          (type: int)            -> int
+#link("pc_type_field_name")            extern fn c_type_field_name           (type: int, i: int)    -> CStr
+#link("pc_type_field_type")            extern fn c_type_field_type           (type: int, i: int)    -> int
+#link("pc_type_field_span")            extern fn c_type_field_span           (type: int, i: int)    -> CSpan
+#link("pc_type_field_private")         extern fn c_type_field_private        (type: int, i: int)    -> int
+#link("pc_decl_count")                 extern fn c_decl_count                ()                     -> int
+#link("pc_decl_kind")                  extern fn c_decl_kind                 (decl: int)            -> int
+#link("pc_decl_flags")                 extern fn c_decl_flags                (decl: int)            -> int
+#link("pc_decl_name")                  extern fn c_decl_name                 (decl: int)            -> CStr
+#link("pc_decl_module")                extern fn c_decl_module               (decl: int)            -> int
+#link("pc_decl_span")                  extern fn c_decl_span                 (decl: int)            -> CSpan
+#link("pc_decl_type")                  extern fn c_decl_type                 (decl: int)            -> int
+#link("pc_decl_import")                extern fn c_decl_import               (decl: int)            -> int
+#link("pc_decl_param_count")           extern fn c_decl_param_count          (decl: int)            -> int
+#link("pc_decl_param_name")            extern fn c_decl_param_name           (decl: int, i: int)    -> CStr
+#link("pc_decl_param_type")            extern fn c_decl_param_type           (decl: int, i: int)    -> int
+#link("pc_decl_param_default")         extern fn c_decl_param_default        (decl: int, i: int)    -> int
+#link("pc_decl_ret")                   extern fn c_decl_ret                  (decl: int)            -> int
+#link("pc_decl_doc")                   extern fn c_decl_doc                  (decl: int)            -> CStr
+#link("pc_doc_above")                  extern fn c_doc_above                 (file: int, off: int)  -> CStr
+#link("pc_decl_signature")             extern fn c_decl_signature            (decl: int)            -> CStr
+#link("pc_found_count")                extern fn c_found_count               ()                     -> int
+#link("pc_found")                      extern fn c_found                     (i: int)               -> int
+#link("pc_module_decls")               extern fn c_module_decls              (module: int)          -> int
+#link("pc_prelude_modules")            extern fn c_prelude_modules           ()                     -> int
+#link("pc_refs")                       extern fn c_refs                      (decl: int)            -> int
+#link("pc_tok_span")                   extern fn c_tok_span                  (token: int)           -> CSpan
+#link("pc_scope")                      extern fn c_scope                     (file: int, off: int)  -> int
+#link("pc_members")                    extern fn c_members                   (type: int, file: int) -> int
+#link("pc_takers")                     extern fn c_takers                    (type: int, file: int) -> int
+#link("pc_fmt")                        extern fn c_fmt                       (src: *u8, len: int)   -> CStr
+#link("pc_tokens")                     extern fn c_tokens                    (file: int)            -> int
+#link("pc_token")                      extern fn c_token                     (i: int)               -> CToken
+#link("pc_variant_at")                 extern fn c_variant_at                (file: int, off: int)  -> CSpan
+#link("pc_named_at")                   extern fn c_named_at                  (file: int, off: int)  -> CSpan
+#link("pc_named_text")                 extern fn c_named_text                (file: int, off: int)  -> CStr
+#link("pc_name_key")                   extern fn c_name_key                  (file: int, off: int)  -> int
+#link("pc_decl_root")                  extern fn c_decl_root                 (decl: int)            -> int
+#link("pc_name_refs")                  extern fn c_name_refs                 (key: int)             -> int
+#link("pc_rename_problem")             extern fn c_rename_problem            (file: int, off: int, name: *u8, len: int) -> CStr
+#link("pc_label_rename_problem") extern fn c_label_rename_problem            (file: int, off: int, name: *u8, len: int) -> CStr
+#link("pc_own_word")                   extern fn c_own_word                  (file: int, off: int)  -> CStr
+#link("pc_receiver_type")              extern fn c_receiver_type             (file: int, off: int)  -> int
+#link("pc_variant_text")               extern fn c_variant_text              (file: int, off: int)  -> CStr
+#link("pc_module_at")                  extern fn c_module_at                 (file: int, off: int)  -> int
+#link("pc_word_count")                 extern fn c_word_count                ()                     -> int
+#link("pc_word")                       extern fn c_word                      (i: int)               -> CStr
+#link("pc_overlay_text")               extern fn c_overlay_text              (path: *u8, len: int)  -> CStr
+#link("pc_same_process_recheck_twice") extern fn c_same_process_recheck_twice(path: *u8, len: int)  -> CStr
+#link("pc_outline")                    extern fn c_outline                   (src: *u8, len: int)   -> int
+#link("pc_outline_item")               extern fn c_outline_item              (i: int)               -> COutline
+#link("pc_decl_extent")                extern fn c_decl_extent               (decl: int)            -> CSpan
+#link("pc_enclosing")                  extern fn c_enclosing                 (file: int, off: int)  -> int
+
+// ---- the program ----
+
+// Installs the compiler's bounded workspace, before any other call of this module. The memory must stay alive
+// as long as the compiler is used.
+pub fn set_memory(mut memory: []mut u8) -> Nothing | MemoryRefused {
+    if memory.is_empty() or ((#unsafe c_set_memory(&mut memory[0], memory.len())) == 0) {
+        return MemoryRefused(bytes = memory.len())
+    }
+}
+// The scratch stays alive across loads. Pass an empty slice to release it before freeing the storage.
+pub fn set_syntax_memory(mut memory: []mut u8) {
+    let buffer: ?*mut u8 = if memory.is_empty() then none else some(&mut memory[0])
+    #unsafe c_set_syntax_memory(buffer, memory.len())
+}
+// the bytes of the workspace in use, and the most ever in use
+pub fn memory_used() -> int { return #unsafe c_memory_used() }
+pub fn memory_peak() -> int { return #unsafe c_memory_peak() }
+
+// the std folder (and vendor beside it), before the first load
+pub fn set_std_dir(dir: Str) { #unsafe c_set_std_dir(dir.ptr(), dir.len()) }
+pub fn set_vendor_dir(dir: Str) { #unsafe c_set_vendor_dir(dir.ptr(), dir.len()) }
+// linux, android, macos, windows or wasm: which OS files of a module load
+pub fn set_os(os: Str) { #unsafe c_set_os(os.ptr(), os.len()) }
+// a test build: _test files join their modules
+pub fn set_test(enabled: bool) { #unsafe c_set_test(if enabled then 1 else 0) }
+// the folder imports are found in, as pomar test dir has it; "" for the root file's own
+pub fn set_import_dir(dir: Str) { #unsafe c_set_import_dir(dir.ptr(), dir.len()) }
+// text that stands for the file at path, an editor's unsaved buffer, until dropped
+pub fn overlay(path: Str, text: Str) { #unsafe c_overlay(path.ptr(), path.len(), text.ptr(), text.len()) }
+// the text of path's overlay, until it changes; none without one
+pub fn overlay_text(path: Str) -> ?Str {
+    let result = #unsafe c_overlay_text(path.ptr(), path.len())
+    if result.len < 0 then return none
+    return view(result)
+}
+// the overlay of path goes: its file on disk stands for it again
+pub fn overlay_drop(path: Str) { #unsafe c_overlay_drop(path.ptr(), path.len()) }
+// lexes and parses the module of root and all it imports; the number of errors found. A missing module
+// is an error and an empty module, so the rest still checks.
+pub fn load(root: Str) -> int { return #unsafe c_load(root.ptr(), root.len()) }
+// checks what load loaded, syntax errors and all; the number of errors found
+pub fn check() -> int { return #unsafe c_check() }
+// Did the last load or check stop because the compiler's memory was full? Then nothing is loaded: every query
+// answers none until a load fits.
+pub fn out_of_memory() -> bool { return (#unsafe c_out_of_memory()) != 0 }
+// Checks the file, resets, checks it again in this process: the name of what the second run
+// left different (a table, or the diagnostics), none when the two agree. Proves the reset is complete.
+pub fn same_process_recheck_twice(path: Str) -> ?Str {
+    let result = #unsafe c_same_process_recheck_twice(path.ptr(), path.len())
+    if result.len < 0 then return none
+    return view(result)
+}
+
+// ---- files and diagnostics ----
+
+// every file of the program, for x in each_file()
+pub fn each_file(body: #block(file: File)) {
+    for i in 0..#unsafe c_file_count() {
+        body(File(index = i))
+    }
+}
+// the file of the program at path
+pub fn File.find(path: Str) -> ?File { return File.from_c(#unsafe c_file_find(path.ptr(), path.len())) }
+// its path, its text (an overlay's if it has one), its module
+pub fn path  (file: File) -> Str    { return view(#unsafe c_file_path(file.index)) }
+pub fn text  (file: File) -> Str    { return view(#unsafe c_file_text(file.index)) }
+pub fn module(file: File) -> Module { return Module(index = #unsafe c_file_module(file.index)) }
+
+// the module's name, as an import names it
+pub fn name(module: Module) -> Str { return view(#unsafe c_module_name(module.index)) }
+// the module's first file, which holds its doc comment
+pub fn file(module: Module) -> File { return File(index = module.index) }
+
+// the diagnostics of the last load and check, by index below diag_count(), and each one's message
+pub fn diag_count() -> int { return #unsafe c_diag_count() }
+pub fn Diag(index: int) -> Diag {
+    let raw = #unsafe c_diag(index)
+    return Diag.with_fields(
+        span    = Span.from_c(CSpan(file = raw.file, off = raw.off, len = raw.len)),
+        kind    = DiagKind.from_c(raw.kind),
+        code    = DiagCode.from_c(#unsafe c_diag_code(index)),
+        subject = nonempty(#unsafe c_diag_subject(index)),
+    )
+}
+// the message of diagnostic index
+pub fn diag_msg(index: int) -> Str { return view(#unsafe c_diag_msg(index)) }
+// the edits the compiler gives with diagnostic index, in its file; none but for a missing mark and a (&mut x).f()
+pub fn diag_fixes(allocator: *mut mem::Allocator, index: int) -> Array[Fix] {
+    let count = #unsafe c_diag_fix_count(index)
+    let mut fixes = Array[Fix].with_cap(mut allocator, count)
+    for k in 0..count {
+        let raw = #unsafe c_diag_fix(index, k)
+        mut fixes.push(mut allocator, Fix(off = raw.off, len = raw.len, text = view(raw.text)))
+    }
+    return fixes
+}
+
+// ---- a place in a file ----
+
+// the node at off: the one on that token that resolves to the most
+pub fn node_at(file: File, off: int) -> ?Node { return Node.from_c(#unsafe c_node_at(file.index, off)) }
+
+// the call or index whose ) or ] is at off: the f(x) of f(x).name, the xs[i] of xs[i].name
+pub fn closed_at(file: File, off: int) -> ?Node { return Node.from_c(#unsafe c_closed_at(file.index, off)) }
+
+// the token at off, or the one that ends at off: the cursor after a name
+pub fn token_at(file: File, off: int) -> ?Span { return Span.from_c(#unsafe c_token_at(file.index, off)) }
+// the declaration the name at off stands for: a declaration's own name, a use, a module qualifier, a type
+pub fn decl_at(file: File, off: int) -> ?Decl { return Decl.from_c(#unsafe c_decl_at(file.index, off)) }
+// where the variant named at off is declared, for Color.Green or a match's arm. A variant is no decl
+pub fn variant_at(file: File, off: int) -> ?Span { return Span.from_c(#unsafe c_variant_at(file.index, off)) }
+// how that variant reads: Value.Num: Str
+pub fn variant_text(file: File, off: int) -> ?Str { return nonempty(#unsafe c_variant_text(file.index, off)) }
+// where the parameter or field the x of f(x = 1) or Point(x = 1) names is declared, or the x of struct
+// Point { x: int } or extern fn f(x: int) itself, or the T in the [T] of the generic around a T, or the label of a
+// break or continue, or the local of a generic no check reached, or a field by the type as written of what is before
+// the dot
+pub fn named_at(file: File, off: int) -> ?Span { return Span.from_c(#unsafe c_named_at(file.index, off)) }
+// how that name reads, as its parameter or field: x: int; as a type parameter: type parameter T of first;
+// as a label: label outer; as a local: let x
+pub fn named_text(file: File, off: int) -> ?Str { return nonempty(#unsafe c_named_text(file.index, off)) }
+// the token of the variant, field, declaration-less parameter or local, or type parameter named at off, for refs
+pub fn name_key(file: File, off: int) -> ?NameKey {
+    let token = #unsafe c_name_key(file.index, off)
+    if token < 0 then return none
+    return NameKey(token = token)
+}
+// the local that an if own's arm redeclares is the one it matched: what a rename starts from; any other is itself
+pub fn root(decl: Decl) -> Decl { return Decl(index = #unsafe c_decl_root(decl.index)) }
+// why what is at off cannot be renamed to name; none if it can, or there is nothing at off. Labels ask label_rename_problem
+pub fn rename_problem(file: File, off: int, name: Str) -> ?Str {
+    return nonempty(#unsafe c_rename_problem(file.index, off, name.ptr(), name.len()))
+}
+// why a label at off cannot be renamed to name; none if it can, or there is none at off
+pub fn label_rename_problem(file: File, off: int, name: Str) -> ?Str {
+    return nonempty(#unsafe c_label_rename_problem(file.index, off, name.ptr(), name.len()))
+}
+// how a word the language keeps for itself reads, with no declaration to go to: builtin type Nothing, or
+// fill: the value every element starts with, or x: a member of T, known per instance; none for any other token
+pub fn own_word(file: File, off: int) -> ?Str { return nonempty(#unsafe c_own_word(file.index, off)) }
+// the type a check gave what stands before the dot of the member at off, behind pointers
+pub fn receiver_type(file: File, off: int) -> ?Type { return Type.from_c(#unsafe c_receiver_type(file.index, off)) }
+// The top-level declaration whose extent holds off: a function (fn Type.name and op_ ones too), a type, a global, an
+// import. None between declarations.
+pub fn enclosing(file: File, off: int) -> ?Decl { return Decl.from_c(#unsafe c_enclosing(file.index, off)) }
+// the module the qualifier at off names, the prelude's too, which decl_at has no import for
+pub fn module_at(file: File, off: int) -> ?Module { return Module.from_c(#unsafe c_module_at(file.index, off)) }
+// the // lines right above the line of off
+pub fn doc_above(file: File, off: int) -> Str { return view(#unsafe c_doc_above(file.index, off)) }
+
+// the node's token, the type a check gave it, the declaration it stands for
+pub fn span(node: Node) -> ?Span { return Span.from_c(#unsafe c_node_span(node.index)) }
+pub fn type(node: Node) -> ?Type { return Type.from_c(#unsafe c_node_type(node.index)) }
+pub fn decl(node: Node) -> ?Decl { return Decl.from_c(#unsafe c_node_decl(node.index)) }
+// where the node's declaration or field is defined
+pub fn def(node: Node) -> ?Span { return Span.from_c(#unsafe c_node_def(node.index)) }
+
+// ---- types ----
+
+// how the type reads, *Point or Array[int]; whether it is a Slice[T], a pointer, a *mut T; where it is declared
+pub fn text          (type: Type) -> Str   { return view(#unsafe c_type_str(type.index)) }
+pub fn is_slice      (type: Type) -> bool  { return (#unsafe c_type_kind(type.index)) == TY_SLICE }
+pub fn is_pointer    (type: Type) -> bool  { return (#unsafe c_type_kind(type.index)) == TY_PTR }
+pub fn is_mut_pointer(type: Type) -> bool  { return (#unsafe c_type_is_mut_pointer(type.index)) != 0 }
+pub fn is_enum       (type: Type) -> bool  { return (#unsafe c_type_kind(type.index)) == TY_ENUM }
+pub fn decl          (type: Type) -> ?Decl { return Decl.from_c(#unsafe c_type_decl(type.index)) }
+// a pointer's target, ?T's T, an array's element
+pub fn inner(type: Type) -> ?Type { return Type.from_c(#unsafe c_type_inner(type.index)) }
+// a struct's fields (through pointers), an enum's variants
+pub fn field_count(type: Type)             -> int   { return #unsafe c_type_field_count(type.index) }
+pub fn field_name (type: Type, index: int) -> Str   { return view(#unsafe c_type_field_name(type.index, index)) }
+pub fn field_type (type: Type, index: int) -> ?Type { return Type.from_c(#unsafe c_type_field_type(type.index, index)) }
+pub fn field_span (type: Type, index: int) -> ?Span { return Span.from_c(#unsafe c_type_field_span(type.index, index)) }
+pub fn is_field_private(type: Type, index: int) -> bool {
+    return (#unsafe c_type_field_private(type.index, index)) != 0
+}
+
+// ---- declarations ----
+
+// every declaration of the program, for x in each_decl()
+pub fn each_decl(body: #block(decl: Decl)) {
+    for i in 0..#unsafe c_decl_count() {
+        if (#unsafe c_decl_name(i)).len >= 0 {
+            body(Decl(index = i))
+        }
+    }
+}
+// what the declaration is
+pub fn kind(decl: Decl) -> DeclKind { return DeclKind.from_c(#unsafe c_decl_kind(decl.index)) }
+// pub, let mut, generic (only its instances are checked), an instance of a generic function
+pub fn is_pub     (decl: Decl) -> bool { return (#unsafe c_decl_flags(decl.index) & DF_PUB) != 0 }
+pub fn is_mut     (decl: Decl) -> bool { return (#unsafe c_decl_flags(decl.index) & DF_MUT) != 0 }
+pub fn is_generic (decl: Decl) -> bool { return (#unsafe c_decl_flags(decl.index) & DF_GENERIC) != 0 }
+pub fn is_instance(decl: Decl) -> bool { return (#unsafe c_decl_flags(decl.index) & DF_INSTANCE) != 0 }
+
+// its name, its module, where its name is, its type
+pub fn name  (decl: Decl) -> Str     { return view(#unsafe c_decl_name(decl.index)) }
+pub fn module(decl: Decl) -> ?Module { return Module.from_c(#unsafe c_decl_module(decl.index)) }
+pub fn span  (decl: Decl) -> ?Span   { return Span.from_c(#unsafe c_decl_span(decl.index)) }
+pub fn type  (decl: Decl) -> ?Type   { return Type.from_c(#unsafe c_decl_type(decl.index)) }
+// the whole of a top-level declaration, from its header through its closing brace; none for a local or parameter
+pub fn extent(decl: Decl) -> ?Span { return Span.from_c(#unsafe c_decl_extent(decl.index)) }
+// the module an import names
+pub fn imported(decl: Decl) -> ?Module { return Module.from_c(#unsafe c_decl_import(decl.index)) }
+// how many parameters a function has, a generic one's as its header writes them; none for no function
+pub fn param_count(decl: Decl) -> ?int {
+    let count = #unsafe c_decl_param_count(decl.index)
+    if count < 0 then return none
+    return count
+}
+
+// a function's parameter by index, and its result; a generic function has names but no types
+pub fn param_name(decl: Decl, index: int) -> Str   { return view(#unsafe c_decl_param_name(decl.index, index)) }
+pub fn param_type(decl: Decl, index: int) -> ?Type { return Type.from_c(#unsafe c_decl_param_type(decl.index, index)) }
+pub fn result    (decl: Decl)             -> ?Type { return Type.from_c(#unsafe c_decl_ret(decl.index)) }
+// whether a call may leave the parameter out: it has a default
+pub fn has_default(decl: Decl, index: int) -> bool {
+    return (#unsafe c_decl_param_default(decl.index, index)) != 0
+}
+// the // lines right above a declaration
+pub fn doc(decl: Decl) -> Str { return view(#unsafe c_decl_doc(decl.index)) }
+// a function's or type's header as written, a local's name and type
+pub fn signature(decl: Decl) -> Str { return view(#unsafe c_decl_signature(decl.index)) }
+
+// ---- lists: each fills an Array ----
+
+// the declarations at the top of a module: functions, types, globals, imports
+pub fn decls(module: Module, allocator: *mut mem::Allocator) -> Array[Decl] {
+    #unsafe c_module_decls(module.index)
+    return found_decls(mut allocator)
+}
+// the prelude modules, whose names every module sees
+pub fn prelude_modules(allocator: *mut mem::Allocator) -> Array[Module] {
+    let count = #unsafe c_prelude_modules()
+    let mut out = Array[Module].with_cap(mut allocator, count)
+    for i in 0..count { mut out.push(mut allocator, Module(index = #unsafe c_found(i))) }
+    return out
+}
+// every place that names decl, its own name first
+pub fn refs(decl: Decl, allocator: *mut mem::Allocator) -> Array[Span] {
+    return found_spans(mut allocator, #unsafe c_refs(decl.index))
+}
+// every place that names the field or parameter at the token key, its own name first
+pub fn refs(key: NameKey, allocator: *mut mem::Allocator) -> Array[Span] {
+    return found_spans(mut allocator, #unsafe c_name_refs(key.token))
+}
+// the locals and parameters visible at off, innermost first, one per name
+pub fn scope(file: File, allocator: *mut mem::Allocator, off: int) -> Array[Decl] {
+    #unsafe c_scope(file.index, off)
+    return found_decls(mut allocator)
+}
+// the functions type.name() can call from file
+pub fn members(type: Type, allocator: *mut mem::Allocator, file: File) -> Array[Decl] {
+    #unsafe c_members(type.index, file.index)
+    return found_decls(mut allocator)
+}
+
+// The functions of file's module and of the modules it imports that take a value of type at some parameter,
+// and are not its members: Conn.accept(allocator, &listener). Only for the types a program declares.
+pub fn takers(type: Type, allocator: *mut mem::Allocator, file: File) -> Array[Taker] {
+    let count = #unsafe c_takers(type.index, file.index)
+    let mut out = Array[Taker].with_cap(mut allocator, count)
+    // three numbers each: the function, the parameter's index, how it takes the value
+    for i in 0..count {
+        let how = #unsafe c_found((3 * i) + 2)
+        if (how < 0) or (how > int(Takes.Own)) {
+            panic("pomarc: the compiler gave parameter kind ${how}, which Takes lacks")
+        }
+        mut out.push(mut allocator, Taker(
+            decl  = Decl(index = #unsafe c_found(3 * i)),
+            index = #unsafe c_found((3 * i) + 1),
+            takes = Takes(how),
+        ))
+    }
+    return out
+}
+
+fn found_decls(allocator: *mut mem::Allocator) -> Array[Decl] {
+    let count = #unsafe c_found_count()
+    let mut out = Array[Decl].with_cap(mut allocator, count)
+    for i in 0..count { mut out.push(mut allocator, Decl(index = #unsafe c_found(i))) }
+    return out
+}
+fn found_spans(allocator: *mut mem::Allocator, count: int) -> Array[Span] {
+    let mut out = Array[Span].with_cap(mut allocator, count)
+    for i in 0..count {
+        let span = Span.from_c(#unsafe c_tok_span(#unsafe c_found(i))) orelse panic("pomarc: a reference with no place")
+        mut out.push(mut allocator, span)
+    }
+    return out
+}
+
+// src as pomar fmt writes it; none when it does not parse
+pub fn fmt(src: Str) -> ?Str {
+    let result = #unsafe c_fmt(src.ptr(), src.len())
+    if result.len < 0 then return none
+    return view(result)
+}
+
+// The top-level declarations of src, parsed on the side: the program loaded stays as it was. For a
+// search through files no program imports. Offsets are into src.
+pub fn outline(allocator: *mut mem::Allocator, src: Str) -> Array[Outline] {
+    let count = #unsafe c_outline(src.ptr(), src.len())
+    let mut out = Array[Outline].with_cap(mut allocator, count)
+    for i in 0..count {
+        let raw = #unsafe c_outline_item(i)
+        mut out.push(mut allocator, Outline(
+            kind   = DeclKind.from_c(raw.kind),
+            off    = raw.off,
+            len    = raw.len,
+            is_pub = raw.is_pub != 0,
+        ))
+    }
+    return out
+}
+
+// The tokens of the file, comments among them, in order, with what each is.
+pub fn tokens(file: File, allocator: *mut mem::Allocator) -> Array[Token] {
+    let count = #unsafe c_tokens(file.index)
+    let mut out = Array[Token].with_cap(mut allocator, count)
+    for i in 0..count {
+        let raw = #unsafe c_token(i)
+        mut out.push(mut allocator, Token(off = raw.off, len = raw.len, sem = Sem.from_c(raw.sem), mods = raw.mods))
+    }
+    return out
+}
+
+// The token is a declaration's name, a let, a global, std's, a let mut or a global let mut, an #alloc function or a name
+// that is an arena, a heap or an Allocator.
+pub fn is_declaration(token: Token) -> bool { return (token.mods & SM_DECL) != 0 }
+pub fn is_readonly   (token: Token) -> bool { return (token.mods & SM_READONLY) != 0 }
+pub fn is_static     (token: Token) -> bool { return (token.mods & SM_STATIC) != 0 }
+pub fn is_std        (token: Token) -> bool { return (token.mods & SM_STD) != 0 }
+pub fn is_mut        (token: Token) -> bool { return (token.mods & SM_MUT) != 0 }
+pub fn is_memory     (token: Token) -> bool { return (token.mods & SM_MEMORY) != 0 }
+
+// The words of the language, for completion: keywords, contextual words and directives.
+pub fn words(allocator: *mut mem::Allocator) -> Array[Str] {
+    let count = #unsafe c_word_count()
+    let mut out = Array[Str].with_cap(mut allocator, count)
+    for i in 0..count { mut out.push(mut allocator, view(#unsafe c_word(i))) }
+    return out
+}
+
+// ---- memory: where arenas and heaps are made, and which one each call is given ----
+//
+// Read from the checked program. A generic's body is skipped: its instances are walked. A local is followed to
+// its initializer; a later set of it is not seen.
+
+// What a memory argument is made from, at its root.
+pub enum MemoryRoot {
+    Unresolved: ?Span,                  // what the walk does not follow: a call's result, an element, a block's parameter
+    Param:      Decl,                   // a parameter of the function the call is in
+    Site:       Node,                   // an Arena.create or Heap.create call, as memory_sites lists it
+    Field { type: Type, index: int },   // a struct's field, whoever filled it; index as field_name takes it
+    Global: Decl,                       // a global whose initializer is no site
+}
+// How the value passed is made from its root: the root itself, its .allocator(), its .temp_begin().
+pub enum MemoryForm { Itself, Allocator, Temp }
+// via: the first local or global the argument reads, the one nearest the call.
+pub struct MemorySource { pub root: MemoryRoot, pub form: MemoryForm, pub via: ?Decl }
+
+pub enum MemoryKind { Arena, Heap }
+// Where a site's arena or heap is put: a local, a struct's field, a global, or nowhere it can tell (an argument).
+pub enum MemoryBinding { Unbound, Local: Decl, Field { type: Type, index: int }, Global: Decl }
+// An Arena.create or Heap.create call. name: the name = "..." written, none for none or one that is no literal.
+// cap: the text of the cap, which is not evaluated. enclosing: the function or global it is in.
+pub struct MemorySite {
+    pub node:        Node,
+    pub kind:        MemoryKind,
+    pub name:        ?Str,
+    pub call:        Span,
+    pub cap:         ?Span,
+    pub enclosing:   Decl,
+    pub binding:     MemoryBinding,
+    pub loop_depth:  int,   // the loops around it
+    pub block_depth: int,   // the block arguments around it, { x => ... }
+}
+
+// A call that empties its memory, or opens a temp scope on it.
+pub enum MemoryReset { FreeAll, FreeEverything, TempBegin }
+// An argument passed for a parameter that is an arena, a heap, an Allocator or a Temp. param: the callee's
+// parameter index, a dot-call's receiver 0. temp_depth: the temp_begin scopes open at the call, lexically.
+// scope: the innermost loop body or block argument around the call, from its { to its }.
+pub struct MemoryPass {
+    pub callee:      Decl,
+    pub param:       int,
+    pub source:      MemorySource,
+    pub call:        Span,
+    pub loop_depth:  int,
+    pub block_depth: int,
+    pub temp_depth:  int,
+    pub reset:       ?MemoryReset,
+    pub scope:       ?Span,
+}
+
+// the same node
+pub #impl(op::eq) fn equals(a: Node, b: Node) -> bool { return a.index == b.index }
+
+// the C side's MR_*, MB_*: which payload a root or a binding has
+enum CRoot    { Unresolved, Param, Site, Field, Global }
+enum CBinding { Unbound, Local, Field, Global }
+
+struct CMemSource { root: int, a: int, b: int, form: int, via: int, at: CSpan }
+struct CMemSite {
+    node:        int,
+    kind:        int,
+    name:        CStr,
+    call:        CSpan,
+    cap:         CSpan,
+    enclosing:   int,
+    binding:     int,
+    bound_a:     int,
+    bound_b:     int,
+    loop_depth:  int,
+    block_depth: int,
+}
+struct CMemPass {
+    callee:      int,
+    param:       int,
+    source:      CMemSource,
+    call:        CSpan,
+    loop_depth:  int,
+    block_depth: int,
+    temp_depth:  int,
+    reset:       int,
+    scope:       CSpan,
+}
+
+#link("pc_memory_sites")  extern fn c_memory_sites ()          -> int
+#link("pc_memory_site")   extern fn c_memory_site  (i: int)    -> CMemSite
+#link("pc_memory_passes") extern fn c_memory_passes(decl: int) -> int
+#link("pc_memory_pass")   extern fn c_memory_pass  (i: int)    -> CMemPass
+
+// Every Arena.create and Heap.create outside std, in globals' initializers too.
+pub fn memory_sites(allocator: *mut mem::Allocator) -> Array[MemorySite] {
+    let count = #unsafe c_memory_sites()
+    let mut out = Array[MemorySite].with_cap(mut allocator, count)
+    for i in 0..count {
+        let raw = #unsafe c_memory_site(i)
+        mut out.push(mut allocator, MemorySite(
+            node        = Node(index = raw.node),
+            kind        = MemoryKind.from_c(raw.kind),
+            name        = nonempty_name(raw.name),
+            call        = Span.from_c(raw.call) orelse panic("pomarc: a memory site with no place"),
+            cap         = Span.from_c(raw.cap),
+            enclosing   = Decl(index = raw.enclosing),
+            binding     = MemoryBinding.from_c(raw.binding, raw.bound_a, raw.bound_b),
+            loop_depth  = raw.loop_depth,
+            block_depth = raw.block_depth,
+        ))
+    }
+    return out
+}
+
+// The memory arguments of the calls in a function's body or a global's initializer, in order; none for a generic.
+pub fn memory_passes(decl: Decl, allocator: *mut mem::Allocator) -> Array[MemoryPass] {
+    let count = #unsafe c_memory_passes(decl.index)
+    let mut out = Array[MemoryPass].with_cap(mut allocator, count)
+    for i in 0..count {
+        let raw = #unsafe c_memory_pass(i)
+        mut out.push(mut allocator, MemoryPass(
+            callee      = Decl(index = raw.callee),
+            param       = raw.param,
+            source      = MemorySource.from_c(raw.source),
+            call        = Span.from_c(raw.call) orelse panic("pomarc: a memory pass with no place"),
+            loop_depth  = raw.loop_depth,
+            block_depth = raw.block_depth,
+            temp_depth  = raw.temp_depth,
+            reset       = MemoryReset.from_c(raw.reset),
+            scope       = Span.from_c(raw.scope),
+        ))
+    }
+    return out
+}
+
+// a name = "" is a name too: only a length of -1 is none
+fn nonempty_name(cstr: CStr) -> ?Str {
+    if cstr.len < 0 then return none
+    return view(cstr)
+}
+
+fn MemorySource.from_c(raw: CMemSource) -> MemorySource {
+    return MemorySource(root = MemoryRoot.from_c(raw), form = MemoryForm.from_c(raw.form), via = Decl.from_c(raw.via))
+}
+// panics: a root the C side gained that MemoryRoot lacks
+fn MemoryRoot.from_c(raw: CMemSource) -> MemoryRoot {
+    if (raw.root < 0) or (raw.root > int(CRoot.Global)) {
+        panic("pomarc: the compiler gave memory root ${raw.root}, which MemoryRoot lacks")
+    }
+    let root = CRoot(raw.root)
+    return if root as CRoot.{
+        Unresolved => MemoryRoot.Unresolved(Span.from_c(raw.at))
+        Param      => MemoryRoot.Param(Decl(index = raw.a))
+        Site       => MemoryRoot.Site(Node(index = raw.a))
+        Field      => MemoryRoot.Field(type = Type(index = raw.a), index = raw.b)
+        Global     => MemoryRoot.Global(Decl(index = raw.a))
+    }
+}
+// panics: a binding the C side gained that MemoryBinding lacks
+fn MemoryBinding.from_c(number: int, a: int, b: int) -> MemoryBinding {
+    if (number < 0) or (number > int(CBinding.Global)) {
+        panic("pomarc: the compiler gave memory binding ${number}, which MemoryBinding lacks")
+    }
+    let binding = CBinding(number)
+    return if binding as CBinding.{
+        Unbound => MemoryBinding.Unbound
+        Local   => MemoryBinding.Local(Decl(index = a))
+        Field   => MemoryBinding.Field(type = Type(index = a), index = b)
+        Global  => MemoryBinding.Global(Decl(index = a))
+    }
+}
+// panics: a form the C side gained that MemoryForm lacks
+fn MemoryForm.from_c(number: int) -> MemoryForm {
+    if (number < 0) or (number > int(MemoryForm.Temp)) {
+        panic("pomarc: the compiler gave memory form ${number}, which MemoryForm lacks")
+    }
+    return MemoryForm(number)
+}
+// panics: a kind the C side gained that MemoryKind lacks
+fn MemoryKind.from_c(number: int) -> MemoryKind {
+    if (number < 0) or (number > int(MemoryKind.Heap)) {
+        panic("pomarc: the compiler gave memory kind ${number}, which MemoryKind lacks")
+    }
+    return MemoryKind(number)
+}
+// none for -1, which is no reset
+// panics: a reset the C side gained that MemoryReset lacks
+fn MemoryReset.from_c(number: int) -> ?MemoryReset {
+    if number == -1 then return none
+    if (number < 0) or (number > int(MemoryReset.TempBegin)) {
+        panic("pomarc: the compiler gave memory reset ${number}, which MemoryReset lacks")
+    }
+    return MemoryReset(number)
+}

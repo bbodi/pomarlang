@@ -1,0 +1,30 @@
+// what two optionals, or an optional and some(v), still cannot compare
+import "lib/opt_eq_lib"
+struct Point  { x: int, y: int }
+enum Shape    { Dot, Circle { radius: int } }
+struct Meters { value: int }
+#impl(op::eq) fn equals(left: Meters, right: f64) -> bool { return f64(left.value) == right }   // error: signature mismatch for #impl(op::eq)
+own struct Conn { fd: int }
+
+fn compare(conn: ?own Conn, other_conn: ?own Conn) {
+    let first: ?Point         = none
+    let second: ?Point        = none
+    let count: ?int           = some(1)
+    let word: ?Str            = none
+    let shape: ?Shape         = some(Shape.Dot)
+    let length: ?Meters       = none
+    let key: ?opt_eq_lib::Key = none
+    println(first == second)                           // error: two ?Point cannot be compared with ==, as Point has no == of its own
+    println(count == word)                             // error: cannot compare ?int with ?Str
+    println(count < count)                             // error: two optionals cannot be compared with <
+    println(count == 1)                                // error: write count == some(1)
+    println(shape == shape)                            // error: two ?Shape cannot be compared with ==, as Shape has no == of its own
+    println(shape == some(Shape.Circle(radius = 1)))   // error: ?Shape compares with == only with none, as Shape has no == of its own: write if let value = shape and value == Shape.Circle(radius = 1)
+    println(length == length)                          // error: two ?Meters cannot be compared with ==
+    println(key == key)                                // error: two ?Key cannot be compared with ==, as the op::eq of Key is not pub, and this is another module
+    println(conn == other_conn)                        // error: two ?own Conn cannot be compared with ==, as its values are own
+    #unsafe forget(own conn)
+    #unsafe forget(own other_conn)
+}
+
+fn main() { compare(own none, own none) }

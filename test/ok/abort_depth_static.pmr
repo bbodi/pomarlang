@@ -1,0 +1,13 @@
+// A global store is legal until its source memory is reset; reading then traps.
+#unsafe let mut cache: Array[int] = []
+fn remember(tmp: Array[int]) { #unsafe set cache = tmp }
+#alloc fn main() {
+    println("start")
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut tmp                = Array[int].with_cap(&mut frame_memory, 4)
+    push(&mut tmp, &mut frame_memory, 7)
+    remember(tmp)
+    mut frame_memory_arena.free_all()
+    println(cache[0])
+}

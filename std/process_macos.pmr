@@ -1,0 +1,11 @@
+// std/process on macos: the calls that differ from linux, namely pipe creation and the errno address.
+// macos has no pipe2, so the runtime makes the pipe and sets close-on-exec itself.
+
+// in the runtime: fcntl is variadic, and an extern with a fixed prototype misplaces its third argument on arm64
+#link("rt_pipe_cloexec") extern fn rt_pipe_cloexec (fds: *mut i32) -> int
+#link("__error")         extern fn c_errno_location()              -> *i32
+
+// a pipe whose ends a spawned program does not get, unless dup2 gives it one
+fn make_pipe(fds: *mut [2]i32) -> bool { return (#unsafe rt_pipe_cloexec(&mut fds[0])) == 0 }
+
+fn errno() -> int { return int(*(#unsafe c_errno_location())) }

@@ -1,0 +1,72 @@
+// A program in a pseudo-terminal of its own: keys go in, the screen's bytes come out, the size can change.
+// c/pty.c does the work: a pty and fork on linux and macos, ConPTY on windows.
+#c_source("c/pty.c")
+
+#link("pmr_pty_spawn")  extern fn c_spawn(argv: *?*u8, w: int, h: int, p: *mut Handles)     -> int
+#link("pmr_pty_write")  extern fn c_write(p: *mut Handles, b: *u8, n: int)                  -> int
+#link("pmr_pty_read")   extern fn c_read (p: *mut Handles, buf: *mut u8, cap: int, ms: int) -> int
+#link("pmr_pty_resize") extern fn c_resize(p: *mut Handles, w: int, h: int)
+#link("pmr_pty_poll")   extern fn c_poll(p: *mut Handles, code: *mut int) -> int
+#link("pmr_pty_close")  extern fn c_close(p: *mut Handles)
+
+// PtyHandles in c/pty.c
+struct Handles { input: int, output: int, process: int, console: int, done: int }
+
+// A running program and its terminal.
+// Own: it ends with close, which kills the program when it still runs.
+pub own struct Pty { h: Handles }
+
+// s with a nul after it, for C
+fn cstr(allocator: *mut mem::Allocator, text: Str) -> Array[u8] {
+    let mut b = Array[u8].with_len(mut allocator, text.len() + 1)
+    #unsafe mem::copy(&mut b[0], text.ptr(), text.len())
+    return b
+}
+
+// The program did not start; code is the OS's: an errno, or a windows error.
+pub error SpawnFailed { code: int }
+
+// Starts argv[0], a path, with the rest as its arguments, in a w x h terminal with TERM=xterm-256color.
+pub fn Pty.spawn(allocator: *mut mem::Allocator, argv: []Str, w: int, h: int) -> own Pty | SpawnFailed {
+    let mut bufs = Array[Array[u8]].with_cap(mut allocator, argv.len())
+    let mut ptrs = Array[?*u8].with_cap(mut allocator, argv.len() + 1)
+    for argument in argv {
+        mut bufs.push(mut allocator, cstr(mut allocator, argument))
+        mut ptrs.push(mut allocator, some(bufs[bufs.len() - 1].ptr()))
+    }
+    // C's argv ends with NULL
+    mut ptrs.push(mut allocator, none)
+    let mut handles = Handles(input = 0, output = 0, process = 0, console = 0, done = 0)
+    let status = #unsafe c_spawn(ptrs.ptr(), w, h, &mut handles)
+    if status != 0 then return SpawnFailed(code = status)
+    return Pty(h = handles)
+}
+
+// Writes all of b as typed keys; false when the terminal is gone.
+pub fn write(session: *mut Pty, b: Str) -> bool {
+    if b.len() == 0 then return true
+    return (#unsafe c_write(&mut session.h, b.ptr(), b.len())) == 0
+}
+
+// Reads what the program wrote, into buf: the count, 0 when nothing came within ms, -1 when the terminal is gone.
+pub fn read(session: *mut Pty, mut buf: []mut u8, ms: int) -> int {
+    if buf.len() == 0 then return 0
+    return #unsafe c_read(&mut session.h, &mut buf[0], buf.len(), ms)
+}
+
+// Makes the terminal w x h, and tells the program as a terminal does.
+pub fn resize(session: *mut Pty, w: int, h: int) { #unsafe c_resize(&mut session.h, w, h) }
+
+// The exit code once the program has ended, none while it runs. A signal that ended it is its number, negated.
+pub fn poll(session: *mut Pty) -> ?int {
+    let mut code = 0
+    if (#unsafe c_poll(&mut session.h, &mut code)) == 0 then return none
+    return some(code)
+}
+
+// Kills the program when it still runs and closes the terminal.
+pub fn close(session: own Pty) {
+    let mut h = session.h
+    #unsafe c_close(&mut h)
+    #unsafe forget(own session)
+}

@@ -1,0 +1,14 @@
+// mem::at and write need the mark and the right pointer types; alloc and copy are #unsafe pomar functions.
+own struct Conn { id: int }
+
+fn at_no_mark   (p: *int)                -> *int     { return mem::at(p, 1) }                         // error: mem::at is unsafe, write #unsafe mem::at(...)
+fn at_int       (p: int)                 -> int      { return #unsafe mem::at(p, 1) }                 // error: mem::at takes a pointer, not int
+fn at_count     (p: *int)                -> *int     { return #unsafe mem::at(p) }                    // error: mem::at takes 2 arguments
+fn alloc_no_mark(a: *mut mem::Allocator) -> *mut int { return mem::alloc[int](mut a, 4) }             // error: alloc is unsafe, write #unsafe alloc(...)
+fn alloc_size   (a: *mut mem::Allocator) -> *mut int { return #unsafe mem::alloc[int](mut a, "x") }   // error: expected int
+fn write_read_only(p: *int) { #unsafe mem::write(p, 1) }                                              // error: mem::write takes a *mut T, not *int
+fn write_type(p: *mut int) { #unsafe mem::write(p, "x") }                                             // error: expected int
+fn copy_read_only(d: *int, s: *int) { #unsafe mem::copy(d, s, 1) }                                    // error: *T does not convert to *mut T
+fn copy_types(d: *mut int, s: *u8) { #unsafe mem::copy(mut d, s, 1) }                                 // error: expected *int, found *u8
+fn null_marked(p: *int) -> bool { return #unsafe mem::is_null(p) }                                    // error: #unsafe marks a call
+fn main() {}

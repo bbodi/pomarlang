@@ -1,0 +1,15 @@
+// A plain function that makes a type of its own module is declared on that type, so every call names it.
+
+struct P { x: int }
+error Bad { n: int }
+
+fn origin ()                               -> P        { return P(x = 0) }                       // error: origin returns P, a type of this module: declare it on the type, fn P.origin(...), and call it as P.origin(...)
+fn maybe  (n: int)                         -> ?P       { return some(P(x = n)) }                 // error: maybe returns ?P, a type of this module
+fn parse  (n: int)                         -> P | Bad { return P(x = n) }                       // error: parse returns P | Bad, a type of this module
+fn made   (a: *mut mem::Allocator, n: int) -> P        { return P(x = n) }                       // error: made returns P, a type of this module
+fn shifted(p: P, d: int)                   -> P        { return P(x = p.x + d) }                 // a function of a value: plain
+fn lerp   (t: int, a: P, b: P)             -> P        { return P(x = a.x + t * (b.x - a.x)) }   // takes a P: plain
+fn of_text(s: Str)                         -> P        { return P(x = s.len()) }                 // a receiver first: plain
+#impl(op::neg) fn neg (p: P)                           -> P        { return P(x = -p.x) }
+
+fn main() {}

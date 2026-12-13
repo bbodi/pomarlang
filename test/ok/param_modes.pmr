@@ -1,0 +1,95 @@
+// A mut parameter is the callee's writable copy of a plain value. An own parameter takes an own
+// value the caller hands over with own. A writable copy that holds a writable reference also needs a mark.
+import "std/thread"
+
+struct Band { y0: int, y1: int, pixels: *mut Array[int] }
+struct Acc { count: int, items: Array[int] }
+
+// writes through the *mut it was handed, and to its own copy
+fn fill(mut b: Band) {
+    for y in b.y0..b.y1 { set b.pixels[y] = y * 10 }
+    set b.y0 = -1
+}
+
+// grows the array it holds and gives the result back
+fn add(allocator: *mut mem::Allocator, mut a: Acc, x: int) -> Acc {
+    set a.count += 1
+    mut a.items.push(mut allocator, x)
+    return a
+}
+
+// builder steps: each takes a copy, writes it and gives it back
+struct Div { pad: int, col: bool, log: *mut Array[int] }
+fn div(log: *mut Array[int]) -> Div { return Div(pad = 0, col = false, log = log) }
+fn column(mut builder: Div) -> Div {
+    set builder.col = true
+    if not try_push(mut builder.log, 1) then panic("log full")
+    return builder
+}
+fn with_pad(mut builder: Div, amount: int) -> Div {
+    set builder.pad = amount
+    if not try_push(mut builder.log, amount) then panic("log full")
+    return builder
+}
+
+// mut x: T is a writable copy whatever T turns out to be; the call writes own only when T is own
+fn bump[T](mut x: T, replacement: T) -> T {
+    set x = replacement
+    return x
+}
+
+// one generic body for both kinds: let own is fine when T turns out plain
+fn keep[T](x: T) -> T {
+    let own y = own x
+    return y
+}
+
+own struct Ticket { id: int }
+fn punch(ticket: own Ticket) -> int {
+    #unsafe forget(own ticket)
+    return 1
+}
+
+fn render(mut b: Band) -> int {
+    for y in b.y0..b.y1 { set b.pixels[y] = y * y }
+    return b.y1 - b.y0
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut frame = Array[int].with_len(&mut memory, 8)
+    let mut b     = Band(y0 = 0, y1 = 4, pixels = &mut frame)   // let mut: a plain let is read-only and cannot lend its *mut to a mut parameter
+    fill(mut b)
+    fill(Band(y0 = 4, y1 = 8, pixels = &mut frame))
+    println(frame[1], " ", frame[7], " ", b.y0)
+
+    let mut a = Acc(count = 0, items = Array[int].with_cap(&mut memory, 4))
+    for i in 0..3 { set a = add(&mut memory, mut a, i) }
+    println(a.count, " ", a.items.len())
+
+    println(bump(1, 2))
+    let own ticket = keep(own Ticket(id = 5))
+    set ticket.id += 1   // an own binding is writable
+    println(keep(3), " ", ticket.id, " ", punch(own ticket))
+
+    let mut log = Array[int].with_cap(&mut memory, 8)
+    let chained = div(&mut log).column().with_pad(16)
+    let nested  = with_pad(column(div(&mut log)), 8)
+    let mut base = div(&mut log)
+    let columned = column(mut base)
+    println(chained.pad, " ", chained.col, " ", nested.pad, " ", columned.col, " ", log.len())
+
+    // a worker per band, each writing its rows of one framebuffer
+    let mut img           = Array[int].with_len(&mut memory, 12)
+    let own first_worker  = #alloc thread::spawn(render, Band(y0 = 0, y1 = 4, pixels = &mut img))
+    let own second_worker = #alloc thread::spawn(render, Band(y0 = 4, y1 = 8, pixels = &mut img))
+    let own third_worker  = #alloc thread::spawn(render, Band(y0 = 8, y1 = 12, pixels = &mut img))
+    let rows = thread::join(own first_worker) + thread::join(own second_worker) + thread::join(own third_worker)
+    println(rows, " rows, ", img[3], " ", img[11])
+
+    // mut is part of a *fn type, like own: the function writes its copy
+    let r: *fn(mut Band) -> int = render
+    println(r(Band(y0 = 0, y1 = 2, pixels = &mut img)), " ", img[1])
+}

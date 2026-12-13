@@ -1,0 +1,13 @@
+struct P { x: int }
+struct Q { x: int }
+#impl(op::add) fn add(a: P, b: P) -> P { return P(x = a.x + b.x) }
+#impl(op::add) fn combine(a: P, b: Q) -> P { return a }   // error: duplicate #impl(op::add) for P
+fn main() {
+    let p = P(x = 1)
+    let q = Q(x = 2)
+    let a = p == p   // error: P has no ==, add #impl(op::eq)
+    let b = p < p    // error: P has no <, add #impl(op::cmp)
+    let c = q + q    // error: Q has no +, add #impl(op::add)
+    let d = -p       // error: P has no -, add #impl(op::neg)
+    let e = 2 * p    // error: mixed types int and P
+}

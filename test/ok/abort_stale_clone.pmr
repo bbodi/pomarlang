@@ -1,0 +1,16 @@
+// clone records the pointers it stores inside the copy: a row of the copied Array holds a pointer to
+// its own text, and when that text is freed, a read through the row traps.
+import "std/heap"
+
+struct Row { label: String, id: int }
+
+#alloc fn main() {
+    let mut rows_heap = #alloc heap::Heap.create(64 * mem::KB, name = "rows")
+    let mut rows      = mut rows_heap.allocator()
+    let mut original  = Array[Row].with_cap(&mut rows, 2)
+    mut original.push(&mut rows, Row(label = fmt(&mut rows, "first row"), id = 1))
+    let copy = clone(&mut rows, original)
+    println(copy[0].label)
+    copy[0].label.free(&mut rows)
+    println(copy[0].label)
+}

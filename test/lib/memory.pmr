@@ -1,0 +1,49 @@
+// The program test/ok/compiler_memory.pmr asks the compiler library about: where its arenas and heaps are
+// made and which one each call is given.
+import "std/heap"
+
+struct Pools { scratch: mem::Arena, files: heap::Heap }
+
+#alloc fn main() {
+    let mut setup_arena = #alloc mem::Arena.create(64 * mem::KB, name = "setup")
+    let mut setup       = mut setup_arena.allocator()
+    let mut pools       = Pools(
+        scratch = #alloc mem::Arena.create(16 * mem::KB, name = "scratch"),
+        files   = #alloc heap::Heap.create(32 * mem::KB, name = "files"),
+    )
+    let mut names = Array[String].with_cap(&mut setup, 4)
+    for round in 0..3 {
+        let mut round_arena = #alloc mem::Arena.create(4 * mem::KB)
+        let own mark        = mut pools.scratch.temp_begin()
+        let mut scratch     = mut pools.scratch.allocator()
+        mut names.push(&mut setup, label(&mut scratch, round))
+        mem::temp_end(own mark)
+        mut round_arena.free_all()
+    }
+    each_twice({ round => outer(&mut setup, round) })
+    // an arena put where the walk cannot tell, and read back from there
+    let mut spares = Array[mem::Arena].with_cap(&mut setup, 1)
+    mut spares.push(&mut setup, #alloc mem::Arena.create(1 * mem::KB, name = "spare"))
+    let mut spare = &mut spares[0]
+    mut spare.free_all()
+    file_names(&mut pools)
+    mut pools.scratch.free_all()
+}
+
+fn each_twice(body: #block(round: int)) {
+    body(0)
+    body(1)
+}
+
+// a pass through two functions
+fn outer(allocator: *mut mem::Allocator, round: int) { inner(mut allocator, round) }
+fn inner(allocator: *mut mem::Allocator, round: int) { println(fmt(mut allocator, "round ${round}")) }
+
+fn label(allocator: *mut mem::Allocator, round: int) -> String { return fmt(mut allocator, "n${round}") }
+
+// a field reached through a parameter
+fn file_names(pools: *mut Pools) {
+    let mut files = mut pools.files.allocator()
+    let name = fmt(&mut files, "a")
+    name.free(&mut files)
+}

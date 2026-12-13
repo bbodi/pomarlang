@@ -1,0 +1,61 @@
+// return a orelse b where the function returns a T | E: the value stays the value, an error fallback is the error
+error Bad   { why: Str }
+error Worse { code: int }
+error Either = Bad | Worse
+
+fn find(number: int) -> ?int {
+    if number > 0 { return number }
+    return none
+}
+
+fn risky(number: int) -> int | Worse {
+    if number > 5 { return Worse(code = number) }
+    return number
+}
+
+fn lifted(number: int) -> int | Bad {
+    return find(number) orelse Bad(why = "missing")
+}
+
+fn plain(number: int) -> int | Bad {
+    return find(number) orelse 7
+}
+
+fn from_result(number: int) -> int | Either {
+    return risky(number) orelse Bad(why = "risky")
+}
+
+fn block(number: int) -> int | Either {
+    return risky(number) orelse err { Bad(why = "block") }
+}
+
+fn wide(number: int) -> i64 | Bad {
+    let small: ?i32 = if number > 0 {
+        some(i32(number))
+    } else {
+        none
+    }
+    return small orelse Bad(why = "wide")
+}
+
+fn bound(number: int) -> int {
+    let result: int | Bad = find(number) orelse Bad(why = "bound")
+    return result orelse err { err.why.len() }
+}
+
+// not "return twice": the plain fallback would not have the returned type, or the return is not the fallback's
+fn to_optional(number: int) -> ?int {
+    return find(number) orelse return none
+}
+
+fn in_let(number: int) -> int | Bad {
+    let value = find(number) orelse return Bad(why = "missing")
+    return value
+}
+
+fn main() {
+    println("${lifted(3) orelse -1} ${lifted(0) orelse -1} ${plain(0) orelse -1}")
+    println("${from_result(2) orelse -1} ${from_result(9) orelse -1} ${block(9) orelse -1}")
+    println("${wide(4) orelse -1} ${wide(0) orelse -1} ${bound(2)} ${bound(0)}")
+    println("${to_optional(1) orelse -1} ${to_optional(0) orelse -1} ${in_let(1) orelse -1} ${in_let(0) orelse -1}")
+}

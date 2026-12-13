@@ -1,0 +1,28 @@
+// push and push_str: a full Array or String grows through the allocator; the last allocation of an arena in place.
+own struct Res { id: int }
+fn close(r: own Res) -> int {
+    let id = r.id
+    #unsafe forget(own r)
+    return id
+}
+#alloc fn main() {
+    let mut arena   = #alloc mem::Arena.create(1 * mem::MB, name = "a")
+    let mut a       = mut arena.allocator()
+    let mut numbers = Array[int].with_cap(&mut a, 0)
+    for i in 0..100 { mut numbers.push(&mut a, i) }
+    println(numbers.len(), " ", numbers.cap(), " ", numbers[99])
+    let mut names = Array[Str].with_cap(&mut a, 1)
+    for i in 0..20 { mut names.push(&mut a, "n") }
+    println(names.len())
+    let own resources = Array[own Res].with_cap(&mut a, 0)
+    for i in 0..10 { mut resources.push(&mut a, own Res(id = i)) }
+    let mut sum = 0
+    for resource in consume(own resources) { set sum += close(own resource) }
+    println(sum)
+    // the last allocation grows in place
+    let mut text = String.with_cap(&mut a, 4)
+    let before = text.ptr()
+    for i in 0..300 { mut text.push(&mut a, c'x') }
+    mut text.push_str(&mut a, " and a tail well past the capacity")
+    println(text.len(), " ", text.ptr() == before)
+}

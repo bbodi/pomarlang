@@ -1,0 +1,144 @@
+// Nothing | E is what a function that only fails returns: the end and a bare return succeed, an error fails.
+// orelse takes it apart, if let _ = ... { } else err { } runs either side, and it widens as any T | E does.
+// ?E is an ordinary optional that happens to hold an error.
+error Small { size: int }
+error Other
+error Big = Small | Other
+own struct Handle { id: int }
+
+fn close(handle: own Handle) {
+    println("closed ", handle.id)
+    #unsafe forget(own handle)
+}
+
+fn check(size: int) -> Nothing | Small {
+    if size > 9 then return Small(size = size)
+}
+// a bare return succeeds early
+fn check_early(size: int) -> Nothing | Small {
+    if size == 0 then return
+    if size > 9 then return Small(size = size)
+    println("checked ", size)
+}
+fn half(size: int) -> int | Small {
+    if size % 2 != 0 then return Small(size = size)
+    return size / 2
+}
+// an inline #block function: the end, a bare return and an error
+fn each_checked(count: int, body: #block(round: int)) -> Nothing | Small {
+    if count == 0 then return
+    if count > 9 then return Small(size = count)
+    for i in 0..count { body(i) }
+}
+// Nothing | Small widens to Nothing | Big on return
+fn widen_on_return(size: int) -> Nothing | Big {
+    if size < 0 then return Other
+    return check(size)
+}
+// orelse return hands the error up, widened: from a function with a value, and from one without
+fn hands_up_value(size: int) -> int | Big {
+    check(size) orelse return
+    return size * 2
+}
+fn hands_up(size: int) -> Nothing | Big {
+    check(size)             orelse return
+    let halved = half(size) orelse return
+    println("half ", halved)
+}
+// in a function that returns Nothing, orelse _ { return } drops a plain error on purpose and leaves
+fn gives_up(size: int) {
+    check(size) orelse _ { return }
+    println("kept ", size)
+}
+// the error is bound to clean up before it is handed up
+fn cleans_up(size: int) -> Nothing | Small {
+    let own handle = Handle(id = size)
+    check(size) orelse err {
+        close(own handle)
+        return err
+    }
+    close(own handle)
+}
+// return f() orelse OtherErr: the fallback is the function's own error
+fn replaced(size: int) -> Nothing | Big {
+    return check(size) orelse Other
+}
+fn note(size: int) { println("noted ", size) }
+fn describe[T, E](result: T | E) -> Str {
+    if let _ = result {
+        return "fine"
+    } else {
+        return "failed"
+    }
+}
+fn pass_on[T, E](result: T | E) -> T | E { return result }
+fn show(label: Str, result: Nothing | Big) {
+    if let _ = result {
+        println(label, ": fine")
+    } else err {
+        if err as Big.{
+            Small => println(label, ": small ", err.size)
+            Other => println(label, ": other")
+        }
+    }
+}
+
+#alloc fn main() {
+    check(12)                                             orelse err { println("check: ", err.size) }
+    check(1)                                              orelse err { println("not reached ", err.size) }
+    check_early(0)                                        orelse panic("0 failed")
+    check_early(3)                                        orelse panic("3 failed")
+    check_early(30)                                       orelse err { println("early: ", err.size) }
+    each_checked(2, { i => println("round ", i) })        orelse panic("2 failed")
+    each_checked(0, { i => println("not reached ", i) })  orelse panic("0 failed")
+    each_checked(10, { i => println("not reached ", i) }) orelse err { println("rounds: ", err.size) }
+    if let _ = check(1) {
+        println("if let: fine")
+    } else err {
+        println("not reached ", err.size)
+    }
+    if let _ = check(12) {
+        println("not reached")
+    } else err {
+        println("if let: ", err.size)
+    }
+    show("return", widen_on_return(3))
+    show("return", widen_on_return(-1))
+    show("return", widen_on_return(30))
+    println("value ", hands_up_value(4) orelse -1, " ", hands_up_value(40) orelse -1)
+    show("up", hands_up(4))
+    show("up", hands_up(7))
+    show("up", hands_up(30))
+    gives_up(5)
+    gives_up(50)
+    cleans_up(1)  orelse panic("1 failed")
+    cleans_up(11) orelse err { println("cleaned up: ", err.size) }
+    show("replaced", replaced(2))
+    show("replaced", replaced(20))
+    for size in [1, 20, 3] {
+        check(size) orelse continue
+        println("loop ", size)
+    }
+    for size in [1, 20, 3] {
+        check(size) orelse break
+        println("until ", size)
+    }
+    check(15) orelse note(15)
+    println(describe(check(1)), " ", describe(check(10)))
+    pass_on(check(16)) orelse err { println("passed on ", err.size) }
+
+    // ?E is a plain optional: orelse runs on none, and dropping one is fine
+    let mut arena  = #alloc mem::Arena.create(4 * mem::KB, name = "errors")
+    let mut memory = mut arena.allocator()
+    let mut errors = Array[Small].with_cap(&mut memory, 4)
+    mut errors.push(&mut memory, Small(size = 1))
+    mut errors.push(&mut memory, Small(size = 2))
+    loop {
+        let last: ?Small = mut errors.pop()
+        let err          = last orelse break
+        println("popped ", err.size)
+    }
+    let _ = mut errors.pop()
+    let spare: ?Small = none
+    println("spare ", (spare orelse Small(size = 9)).size)
+}

@@ -1,0 +1,32 @@
+// if let and if x as V are values with then and else, under the rules of the if expression.
+enum Shape { Circle: f64, Rect { w: f64, h: f64 } }
+error Bad  { why: Str }
+fn describe(shape: Shape) -> Str       { return if shape as Shape.Circle then "circle" else "rect" }
+fn pick    (number: ?int) -> int       { return if let value = number then value else -1 }
+fn get     (ok: bool)     -> int | Bad { if ok then return 7 else return Bad(why = "no") }
+fn main() {
+    println(
+        describe(Shape.Circle(1.0)),
+        " ",
+        describe(Shape.Rect(w = 1.0, h = 2.0)),
+        " ",
+        pick(some(3)),
+        " ",
+        pick(none),
+    )
+    let shape        = Shape.Rect(w = 2.0, h = 3.0)
+    let area = if shape as Shape.Rect then shape.w * shape.h else if shape as Shape.Circle then shape.value else 0.0
+    let doubled_good = if let value = get(true) {
+        value * 2
+    } else failure {
+        println(failure.why)
+        0
+    }
+    let doubled_bad = if let number = get(false) {
+        number * 2
+    } else failure {
+        println(failure.why)
+        -1
+    }
+    println(area, " ", doubled_good, " ", doubled_bad)
+}

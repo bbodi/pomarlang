@@ -1,0 +1,21 @@
+// a value or an error widens only its error side, and only into a set that holds the error
+error Empty
+error Wide { size: int }
+error Small = Empty
+error Big = Small | Wide
+fn small(size: int) -> int | Small {
+    if size < 0 then return Empty()
+    return size
+}
+fn big(size: int) -> int | Big {
+    if size > 9 then return Wide(size = size)
+    return small(size)
+}
+fn narrowed   (size: int) -> int | Small { return big(size) }                                     // error: expected int | Small, found int | Big
+fn other_value(size: int) -> u8 | Big    { return small(size) }                                   // error: expected u8 | Big, found int | Small
+fn optional   (size: int) -> ?int | Big  { return small(size) }                                   // error: expected ?int | Big, found int | Small
+fn twice      (size: int) -> int | Big   { return small(size) orelse return Wide(size = size) }   // error: return twice
+fn dropped(size: int) -> Nothing | Big {
+    small(size)   // error: a value that may be an error must be handled
+}
+fn main() {}

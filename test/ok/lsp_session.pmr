@@ -1,0 +1,5235 @@
+// The language server in tools/lsp, driven straight: messages in, the answers printed, the repo's folder
+// written as $ROOT. A session on test/lib/fixture.pmr: hover, definition, references, completion after a
+// dot and after ::, rename, symbols, signature help, workspace symbols, inlay hints, semantic tokens,
+// edits of ranges, quick fixes, an import alias, an edit with errors, formatting; then
+// test/lib/proj, a project whose lib/geom.pmr is checked from its main.pmr: references across it, a type's
+// definition, folding, a test run from its code lens; close and shutdown.
+import "../../tools/lsp"
+import "std/os"
+import "std/heap"
+import "../../tools/pomarc/pomarc"
+
+let FIXTURE = "test/lib/fixture.pmr"
+
+// the log of a test run holds timings: it is left out
+#alloc fn send(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    body:      Str,
+) {
+    for message in lsp::handle(mut allocator, mut documents, mut server, body) {
+        if not message.contains("window/logMessage") {
+            println(message.replace(mut allocator, root, "$ROOT"))
+        }
+    }
+    if server.test_run != none {
+        let mut stderr_memory_arena = #alloc mem::Arena.create(4 * mem::MB, name = "stderr_memory")
+        let mut stderr_memory       = mut stderr_memory_arena.allocator()
+        for message in #alloc lsp::run_pending(mut allocator, &mut stderr_memory, mut server) {
+            if not message.contains("window/logMessage") {
+                println(message.replace(mut allocator, root, "$ROOT"))
+            }
+        }
+    }
+    for message in lsp::idle(mut allocator, mut server) { println(message.replace(mut allocator, root, "$ROOT")) }
+}
+
+// a request about the fixture at the position of needle, moved on by k bytes
+#alloc fn ask(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    id:        int,
+    method:    Str,
+    needle:    Str,
+    shift:     int,
+    more:      Str,
+) {
+    #alloc ask_at(mut allocator, mut documents, mut server, root, id, method, FIXTURE, needle, shift, more)
+}
+
+#alloc fn ask_at(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    id:        int,
+    method:    Str,
+    file:      Str,
+    needle:    Str,
+    shift:     int,
+    more:      Str,
+) {
+    let text     = Str.from_bytes(os::read_file(mut allocator, file) orelse { panic("no ", file) })
+    let position = (text.index_of(needle) orelse { panic("no ", needle) }) + shift
+    let cursor   = {
+        let mut line = 0
+        let mut col  = 0
+        for i in 0..position {
+            if text.as_bytes()[i] == c'\n' {
+                set line += 1
+                set col = 0
+            } else {
+                set col += 1
+            }
+        }
+        struct(line = line, col = col)
+    }
+    println("--- ", method, " ", needle)
+    let mut request = """{"jsonrpc":"2.0","id":ID,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"position":{"line":LINE,"character":COL}MORE}}"""
+    set request = request.replace(mut allocator, "ID", fmt(mut allocator, id))
+    set request = request.replace(mut allocator, "METHOD", method)
+    set request = request.replace(mut allocator, "URI", fmt(mut allocator, "file://", root, "/", file))
+    set request = request.replace(mut allocator, "LINE", fmt(mut allocator, cursor.line))
+    set request = request.replace(mut allocator, "COL", fmt(mut allocator, cursor.col))
+    #alloc send(mut allocator, mut documents, mut server, root, request.replace(mut allocator, "MORE", more))
+}
+
+// the part of a rename's params that names the new name
+fn new_name(allocator: *mut mem::Allocator, name: Str) -> Str {
+    return fmt(mut allocator, ",\"newName\":\"", name, "\"")
+}
+
+// didOpen of a file as it is on disk
+#alloc fn open_doc(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    file:      Str,
+) {
+    let text    = Str.from_bytes(os::read_file(mut allocator, file) orelse { panic("no ", file) })
+    let request = {
+        let mut request = """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}"""
+        set request = request.replace(mut allocator, "URI", fmt(mut allocator, "file://", root, "/", file))
+        request
+    }
+    println("--- didOpen ", file)
+    #alloc send(
+        mut allocator,
+        mut documents,
+        mut server,
+        root,
+        request.replace(
+            mut allocator,
+            "TEXT",
+            text.replace(mut allocator, "\"", "\\\"").replace(mut allocator, "\n", "\\n"),
+        ),
+    )
+}
+
+#alloc fn main() {
+    let mut memory_arena   = #alloc mem::Arena.create(128 * mem::MB, name = "memory")
+    let mut memory         = mut memory_arena.allocator()
+    let mut documents_heap = #alloc heap::Heap.create(16 * mem::MB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let mut compiler_arena = #alloc mem::Arena.create(256 * mem::MB, name = "compiler")
+    let mut compiler       = mut compiler_arena.allocator()
+    let mut compiler_bytes = Array[u8].with_len(&mut compiler, 256 * mem::MB)
+    pomarc::set_memory(&mut compiler_bytes) orelse err { panic("cannot set the compiler's memory: ", err) }
+
+    let root = os::cwd(&mut memory) orelse { panic("no cwd") }
+    let mut server = lsp::Server(&mut memory, fmt(&mut memory, root, "/std"))
+    let uri  = fmt(&mut memory, "file://", root, "/", FIXTURE)
+    let text = Str.from_bytes(os::read_file(&mut memory, FIXTURE) orelse { panic("no fixture") })
+
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://ROOT/test/lib"}}""").replace(
+            &mut memory,
+            "ROOT",
+            root,
+        ),
+    )
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","method":"initialized","params":{}}""",
+    )
+    println("--- didOpen")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ).replace(&mut memory, "TEXT", text.replace(&mut memory, "\"", "\\\"").replace(&mut memory, "\n", "\\n")),
+    )
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 2, "textDocument/hover",      "point.dist2", 7, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 3, "textDocument/hover",      "point.x",     6, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 4, "textDocument/hover",      "push(",       1, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 5, "textDocument/definition", "point.dist2", 7, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 6, "textDocument/definition", "path::",      1, "")
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        7,
+        "textDocument/references",
+        "let mut numbers",
+        8,
+        ""","context":{"includeDeclaration":false}""",
+    )
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 8, "textDocument/documentHighlight", "fn dist2", 3, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 9, "textDocument/completion", "point.dist2", 6, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 10, "textDocument/completion", "path::join", 6, "")
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 11, "textDocument/prepareRename", "push(", 1, "")
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        12,
+        "textDocument/rename",
+        "fn first",
+        3,
+        ",\"newName\":\"head\"",
+    )
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        13,
+        "textDocument/rename",
+        "fn first",
+        3,
+        ",\"newName\":\"9x\"",
+    )
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 14, "textDocument/documentSymbol", "fn", 0, "")
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        20,
+        "textDocument/signatureHelp",
+        "push(&mut numbers, &mut memory, distance",
+        32,
+        "",
+    )
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        21,
+        "textDocument/signatureHelp",
+        "point.dist2()",
+        12,
+        "",
+    )
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        22,
+        "textDocument/signatureHelp",
+        "Point(x = 3, y",
+        13,
+        "",
+    )
+    println("--- workspace/symbol di")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":23,"method":"workspace/symbol","params":{"query":"di"}}""",
+    )
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 24, "textDocument/hover", "point.dist2", 7, "")   // the program loaded is still there
+
+    #alloc ask(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        25,
+        "textDocument/inlayHint",
+        "fn",
+        0,
+        ",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":30,\"character\":0}}",
+    )
+    #alloc ask(&mut memory, &mut documents, &mut server, root, 26, "textDocument/semanticTokens/full", "fn", 0, "")
+
+    // edits of ranges: let mut xs loses its mut, and a line with mixed operators comes before it
+    println("--- didChange of ranges")
+    let edits = """{"range":{"start":{"line":18,"character":8},"end":{"line":18,"character":12}},"text":""},{"range":{"start":{"line":16,"character":0},"end":{"line":16,"character":0}},"text":"    println(\"{}\", 1 & 2 | 3)\n"}"""
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[EDITS]}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ).replace(&mut memory, "EDITS", edits),
+    )
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":27,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":30,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ),
+    )
+
+    // the marks: mut x.f() on a receiver, (&mut x).f() rewritten, #unsafe before a global's mut, a mut dropped
+    println("--- codeAction on marks")
+    let marks = "test/lib/marks.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, marks)
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":40,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":40,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/", marks),
+        ),
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 41, "textDocument/completion", marks, "t.trim", 2, "")
+
+    // Explicit memories: hover on clone and on a value built in the memory.
+    println("--- codeAction on explicit allocation")
+    let fresh = "test/lib/fresh.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, fresh)
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":42,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/", fresh),
+        ),
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 43, "textDocument/hover", fresh, "clone(", 1, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 44, "textDocument/hover", fresh, "title = fmt", 1, "")
+
+    // an import under another name: the quick fix and the definition use it
+    println("--- codeAction on an import alias")
+    let alias = "test/lib/alias.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, alias)
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":45,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/", alias),
+        ),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        46,
+        "textDocument/definition",
+        alias,
+        "p::stem",
+        0,
+        "",
+    )
+
+    // a warning arrives as one, severity 2
+    println("--- a warning")
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, "test/lib/warned.pmr")
+
+    // an import nothing names is a warning; the buffers decide, not the disk: the file's own, then its _test file's
+    println("--- an unused import")
+    let imports     = "test/lib/imports.pmr"
+    let imports_uri = fmt(&mut memory, "file://", root, "/", imports)
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, imports)
+    let change = """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"text":"TEXT"}]}}"""
+    println("--- the buffer names it")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        change.replace(&mut memory, "URI", imports_uri).replace(
+            &mut memory,
+            "TEXT",
+            """import \"std/path\"\nfn base() -> Str { return path::base(\"a/b\") }\n""",
+        ),
+    )
+    println("--- the buffer stops naming it")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        change.replace(&mut memory, "URI", imports_uri).replace(
+            &mut memory,
+            "TEXT",
+            """import \"std/path\"\nfn twice(count: int) -> int { return count * 2 }\n""",
+        ),
+    )
+    println("--- the _test buffer names it")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"fn test_twice() { assert(twice(2) == 4); assert(path::base(\"a/b\") == \"b\") }\n"}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/test/lib/imports_test.pmr"),
+        ),
+    )
+    println("--- and the file checked alone reads that buffer")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        change.replace(&mut memory, "URI", imports_uri).replace(
+            &mut memory,
+            "TEXT",
+            """import \"std/path\"\nfn twice(count: int) -> int { return count * 2 }\n\n""",
+        ),
+    )
+
+    // the other fixes: let own, a slip of a name, the marks an argument lacks; and errors that have none
+    println("--- codeAction on the other fixes")
+    let quickfix = "test/lib/quickfix.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, quickfix)
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":47,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":30,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/", quickfix),
+        ),
+    )
+
+    println("--- didChange with errors")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"text":"fn  main( ) -> int {\n    let a: Str = 1\n    return 0\n}\n"}]}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ),
+    )
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":15,"method":"textDocument/formatting","params":{"textDocument":{"uri":"URI"},"options":{}}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ),
+    )
+    // a project: geom.pmr is checked from main.pmr, which imports it
+    let geom = "test/lib/proj/lib/geom.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, geom)
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        30,
+        "textDocument/references",
+        geom,
+        "area",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        31,
+        "textDocument/typeDefinition",
+        "test/lib/proj/main.pmr",
+        "&r",
+        1,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 32, "textDocument/foldingRange", geom, "pub", 0, "")
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, "test/lib/proj/lib/geom_test.pmr")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        33,
+        "textDocument/codeLens",
+        "test/lib/proj/lib/geom_test.pmr",
+        "fn",
+        0,
+        "",
+    )
+    // a module with its own main and a test file, in a folder below the project's: imports from main.pmr's
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, "test/lib/proj/lib/shape.pmr")
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, "test/lib/proj/lib/shape_test.pmr")
+    println("--- workspace/executeCommand pomar.runTest")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":34,"method":"workspace/executeCommand","params":{"command":"pomar.runTest","arguments":["ROOT/test/lib/proj/lib/geom_test.pmr","test_area"]}}""").replace(
+            &mut memory,
+            "ROOT",
+            root,
+        ),
+    )
+
+    // an enum's variants, mem:: with no import to ask, and a variant named like a struct
+    let variants = "test/lib/variants.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, variants)
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        50,
+        "textDocument/hover",
+        variants,
+        "Color.Green",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        51,
+        "textDocument/definition",
+        variants,
+        "Color.Green",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        52,
+        "textDocument/hover",
+        variants,
+        "Shape.Circle",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        53,
+        "textDocument/hover",
+        variants,
+        "Shape.Box",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        54,
+        "textDocument/definition",
+        variants,
+        "Shape.Box",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        55,
+        "textDocument/prepareRename",
+        variants,
+        "Shape.Box",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        56,
+        "textDocument/hover",
+        variants,
+        "path::Split",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 57, "textDocument/hover", variants, "mem::MB", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        58,
+        "textDocument/definition",
+        variants,
+        "mem::MB",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        59,
+        "textDocument/definition",
+        variants,
+        "mem::Allocator",
+        5,
+        "",
+    )
+
+    // the x of f(x = 1) and Point(x = 1): each has a function or a local of that name to not take for it
+    let named = "test/lib/named.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, named)
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        60,
+        "textDocument/hover",
+        named,
+        "Point(x = x()",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        61,
+        "textDocument/definition",
+        named,
+        "Point(x = x()",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        62,
+        "textDocument/hover",
+        named,
+        "Pair(first = first()",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        63,
+        "textDocument/definition",
+        named,
+        "Pair(first = first()",
+        5,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 64, "textDocument/hover", named, "Box(w = w()", 4, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        65,
+        "textDocument/definition",
+        named,
+        "Box(w = w()",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        66,
+        "textDocument/hover",
+        named,
+        "add(1, size = size)",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        67,
+        "textDocument/definition",
+        named,
+        "add(1, size = size)",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        68,
+        "textDocument/hover",
+        named,
+        "wrap(1, count",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        69,
+        "textDocument/definition",
+        named,
+        "wrap(1, count",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        70,
+        "textDocument/hover",
+        named,
+        "point.reach(scale",
+        12,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        71,
+        "textDocument/definition",
+        named,
+        "point.reach(scale",
+        12,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        72,
+        "textDocument/hover",
+        named,
+        "scaled(1, factor = 2)",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        73,
+        "textDocument/definition",
+        named,
+        "scaled(1, factor = 2)",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        74,
+        "textDocument/definition",
+        named,
+        "Size(width",
+        5,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 75, "textDocument/hover", named, "struct(left", 7, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        76,
+        "textDocument/hover",
+        named,
+        "name = \"x\"",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        77,
+        "textDocument/definition",
+        named,
+        "name = \"x\"",
+        0,
+        "",
+    )
+    // [N]T(fill = x) is the parser's word: no answer, and not the prelude's fill
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 78, "textDocument/hover", named, "fill = 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        79,
+        "textDocument/definition",
+        named,
+        "fill = 1",
+        0,
+        "",
+    )
+    // nothing checked this: by the callee, with what the source says; a method's has no answer
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        80,
+        "textDocument/hover",
+        named,
+        "Pair(first = 1",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        81,
+        "textDocument/definition",
+        named,
+        "add(1, size = 3)",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        82,
+        "textDocument/hover",
+        named,
+        "foo(size = 4)",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        83,
+        "textDocument/definition",
+        named,
+        "foo(size = 4)",
+        4,
+        "",
+    )
+    // a parameter's references and rename take its named arguments, not the local passed by the same name
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        84,
+        "textDocument/references",
+        named,
+        "add(1, size = size)",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        85,
+        "textDocument/rename",
+        named,
+        "size: int = 2",
+        0,
+        ",\"newName\":\"amount\"",
+    )
+    // a field's: its declaration, accesses and literals, from any of them; the function x stays out of it
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        86,
+        "textDocument/references",
+        named,
+        "point.x + pair",
+        6,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        87,
+        "textDocument/rename",
+        named,
+        "Point(x = x()",
+        6,
+        ",\"newName\":\"across\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        88,
+        "textDocument/references",
+        named,
+        "x    () -> int",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // a generic parameter nothing checked has uses nobody knows: no rename
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        89,
+        "textDocument/prepareRename",
+        named,
+        "unused: int",
+        0,
+        "",
+    )
+
+    let fields = "test/lib/fields.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, fields)
+    let builtins = "std/array.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, builtins)
+    // a field's own name: its type as written and its doc, and itself; a function x or lone is no answer
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 90, "textDocument/hover", fields, "x: int", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        91,
+        "textDocument/definition",
+        fields,
+        "x: int",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 92, "textDocument/hover", fields, "y:  int", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        93,
+        "textDocument/definition",
+        fields,
+        "y:  int",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 94, "textDocument/hover", fields, "lone: int", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        95,
+        "textDocument/definition",
+        fields,
+        "lone: int",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 96, "textDocument/hover", fields, "on_hit", 0, "")
+    // in a generic, as the source says it, whether anything instantiates it or not; and a variant's
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 97, "textDocument/hover", fields, "first:  T", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        98,
+        "textDocument/definition",
+        fields,
+        "first:  T",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 99, "textDocument/hover", fields, "second: ?T", 0, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 100, "textDocument/hover", fields, "spare: T", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        101,
+        "textDocument/definition",
+        fields,
+        "spare: T",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 102, "textDocument/hover", fields, "w: int", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        103,
+        "textDocument/definition",
+        fields,
+        "w: int",
+        0,
+        "",
+    )
+    // a variant's own name, not the struct Box
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 126, "textDocument/hover", fields, "Box {\n", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        127,
+        "textDocument/definition",
+        fields,
+        "Box {\n",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        128,
+        "textDocument/references",
+        fields,
+        "Box {\n",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        129,
+        "textDocument/hover",
+        fields,
+        "Circle: int",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        130,
+        "textDocument/definition",
+        fields,
+        "Circle: int",
+        0,
+        "",
+    )
+    // an extern's parameter is itself, not the function fd or count, nor the local fd
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        104,
+        "textDocument/hover",
+        fields,
+        "fd: i32, buffer",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        105,
+        "textDocument/definition",
+        fields,
+        "fd: i32, buffer",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        106,
+        "textDocument/hover",
+        fields,
+        "buffer: *u8",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        107,
+        "textDocument/hover",
+        fields,
+        "count: i64",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        108,
+        "textDocument/definition",
+        fields,
+        "count: i64",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        109,
+        "textDocument/hover",
+        fields,
+        "fd:        i32,\n    mut",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        110,
+        "textDocument/hover",
+        fields,
+        "spare: int",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        111,
+        "textDocument/definition",
+        fields,
+        "spare: int",
+        0,
+        "",
+    )
+    // no rename, and its references leave the function and the local alone
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        112,
+        "textDocument/prepareRename",
+        fields,
+        "fd: i32, buffer",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        113,
+        "textDocument/references",
+        fields,
+        "fd:        i32,\n    mut",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        114,
+        "textDocument/references",
+        fields,
+        "fd   () -> int",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        115,
+        "textDocument/references",
+        fields,
+        "let fd",
+        4,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // in *fn(by: int, Point) the by is a name of its own, the Point is the type
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        116,
+        "textDocument/hover",
+        fields,
+        "by: int, Point",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        117,
+        "textDocument/definition",
+        fields,
+        "by: int, Point",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        118,
+        "textDocument/hover",
+        fields,
+        "Point) -> int",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        119,
+        "textDocument/definition",
+        fields,
+        "Point) -> int",
+        0,
+        "",
+    )
+    // a field's rename still works from its declaration; a use still goes to it
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        120,
+        "textDocument/prepareRename",
+        fields,
+        "x: int",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        121,
+        "textDocument/definition",
+        fields,
+        "target.x",
+        7,
+        "",
+    )
+    // a #builtin's parameter, in std
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        122,
+        "textDocument/hover",
+        builtins,
+        "a: *mut Array[T], allocator",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        123,
+        "textDocument/definition",
+        builtins,
+        "a: *mut Array[T], allocator",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 124, "textDocument/hover", builtins, "x: T)", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        125,
+        "textDocument/definition",
+        builtins,
+        "x: T)",
+        0,
+        "",
+    )
+
+    // the T of a generic: nothing instantiates first and second, and each T is its own
+    let tparams = "test/lib/tparams.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, tparams)
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 200, "textDocument/hover", tparams, "first[T]", 6, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        201,
+        "textDocument/definition",
+        tparams,
+        "first[T]",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        202,
+        "textDocument/hover",
+        tparams,
+        "fallback: T",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        203,
+        "textDocument/definition",
+        tparams,
+        "fallback: T",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        204,
+        "textDocument/references",
+        tparams,
+        "fallback: T",
+        10,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        205,
+        "textDocument/documentHighlight",
+        tparams,
+        "chosen: T",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        206,
+        "textDocument/references",
+        tparams,
+        "second[T]",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // a rename leaves the other T alone, the real T too, and will not take over a name in use
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        207,
+        "textDocument/prepareRename",
+        tparams,
+        "first[T]",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        208,
+        "textDocument/rename",
+        tparams,
+        "chosen: T",
+        8,
+        ",\"newName\":\"Elem\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        209,
+        "textDocument/rename",
+        tparams,
+        "first[T]",
+        6,
+        ",\"newName\":\"elem\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        210,
+        "textDocument/rename",
+        tparams,
+        "Pair[A, B]",
+        5,
+        ",\"newName\":\"B\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        211,
+        "textDocument/rename",
+        tparams,
+        "x: Str",
+        3,
+        ",\"newName\":\"Point\"",
+    )
+    // the real T outside the generics: its references skip every T that means a parameter
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        212,
+        "textDocument/hover",
+        tparams,
+        "outside(item: T",
+        14,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        213,
+        "textDocument/definition",
+        tparams,
+        "outside(item: T",
+        14,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        214,
+        "textDocument/references",
+        tparams,
+        "struct T",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        215,
+        "textDocument/rename",
+        tparams,
+        "struct T",
+        7,
+        ",\"newName\":\"Real\"",
+    )
+    // an instance: Item stays Item, and Point's references do not go through it
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 216, "textDocument/hover", tparams, "y: Item", 3, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        217,
+        "textDocument/definition",
+        tparams,
+        "y: Item",
+        3,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 246, "textDocument/hover", tparams, "Made(x", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        247,
+        "textDocument/definition",
+        tparams,
+        "Made(x",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        218,
+        "textDocument/references",
+        tparams,
+        "struct Point",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // a struct: its own name is the type, its parameters are not
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        219,
+        "textDocument/hover",
+        tparams,
+        "first:   A",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        220,
+        "textDocument/definition",
+        tparams,
+        "first:   A",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        221,
+        "textDocument/references",
+        tparams,
+        "Pair[A, B]",
+        8,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        222,
+        "textDocument/definition",
+        tparams,
+        "*Pair[B, A]",
+        1,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        223,
+        "textDocument/definition",
+        tparams,
+        "*Pair[B, A]",
+        6,
+        "",
+    )
+    // an enum: a variant called E is not the parameter E, declared or matched
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 224, "textDocument/hover", tparams, "Some: E", 6, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        225,
+        "textDocument/definition",
+        tparams,
+        "inner: *E",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        226,
+        "textDocument/definition",
+        tparams,
+        "    E,\n",
+        4,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 227, "textDocument/hover", tparams, "    E,\n", 4, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        228,
+        "textDocument/hover",
+        tparams,
+        "E    => return 1",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        229,
+        "textDocument/definition",
+        tparams,
+        "E    => return 1",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        230,
+        "textDocument/definition",
+        tparams,
+        "maybe: Maybe2[E]",
+        14,
+        "",
+    )
+    // a function pointer, with a name and without, a #block, a body
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        231,
+        "textDocument/definition",
+        tparams,
+        "by: In",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        232,
+        "textDocument/definition",
+        tparams,
+        "fn(In)",
+        3,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        233,
+        "textDocument/definition",
+        tparams,
+        "(y: In",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        234,
+        "textDocument/definition",
+        tparams,
+        "#block(y: In) -> Out",
+        17,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        235,
+        "textDocument/definition",
+        tparams,
+        "#sizeof(Out)",
+        8,
+        "",
+    )
+    // a parameter on its own line has the doc above it
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 236, "textDocument/hover", tparams, "Elem,", 0, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 237, "textDocument/hover", tparams, "x: Elem", 3, "")
+    // a name it shadows: Str here is the parameter
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 238, "textDocument/hover", tparams, "x: Str", 3, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        239,
+        "textDocument/definition",
+        tparams,
+        "x: Str",
+        3,
+        "",
+    )
+    // a #builtin in std: answers, no rename; and Nothing is no type parameter
+    let array_std = "std/array.pmr"
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        240,
+        "textDocument/hover",
+        array_std,
+        "push[T]",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        241,
+        "textDocument/definition",
+        array_std,
+        "x: T)",
+        3,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        242,
+        "textDocument/references",
+        array_std,
+        "x: T)",
+        3,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        243,
+        "textDocument/prepareRename",
+        array_std,
+        "x: T)",
+        3,
+        "",
+    )
+    let thread_basic = "test/ok/thread_basic.pmr"
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        244,
+        "textDocument/hover",
+        thread_basic,
+        "Thread[Nothing]",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        245,
+        "textDocument/definition",
+        thread_basic,
+        "Thread[Nothing]",
+        7,
+        "",
+    )
+
+    // a variant is one thing wherever it is named: test/lib/arms.pmr and the two files it imports
+    let arms     = "test/lib/arms.pmr"
+    let arms_lib = "test/lib/arms_lib.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, arms)
+    // match arms: hover and definition, a variant named like a struct, and through if own
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        300,
+        "textDocument/hover",
+        arms,
+        "Box    => shape.w",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        301,
+        "textDocument/definition",
+        arms,
+        "Box    => shape.w",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        302,
+        "textDocument/hover",
+        arms,
+        "Circle => shape.value",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        303,
+        "textDocument/definition",
+        arms,
+        "Circle => shape.value",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        304,
+        "textDocument/hover",
+        arms,
+        "Circle => own_copy",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        305,
+        "textDocument/definition",
+        arms,
+        "Circle => own_copy",
+        0,
+        "",
+    )
+    // a generic nothing instantiates: the match names the enum, and the use or the module
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 306, "textDocument/hover", arms, "Some => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        307,
+        "textDocument/definition",
+        arms,
+        "Some => 1",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 308, "textDocument/hover", arms, "Ping => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        309,
+        "textDocument/definition",
+        arms,
+        "Ping => 1",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        310,
+        "textDocument/definition",
+        arms,
+        "Signal.Quit { return",
+        7,
+        "",
+    )
+    // x as T.{: nothing instantiates it, so no answer; one enum, that enum's; two enums, no answer
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 311, "textDocument/hover", arms, "Only => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        312,
+        "textDocument/definition",
+        arms,
+        "Only => 1",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 313, "textDocument/hover", arms, "Rest => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        314,
+        "textDocument/definition",
+        arms,
+        "Rest => 1",
+        0,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 315, "textDocument/hover", arms, "Twin => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        316,
+        "textDocument/definition",
+        arms,
+        "Twin => 1",
+        0,
+        "",
+    )
+    // a use in a block, and arms of an error set, which go to the error
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 317, "textDocument/hover", arms, "Open => 1", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        318,
+        "textDocument/definition",
+        arms,
+        "Open => 1",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        319,
+        "textDocument/definition",
+        arms,
+        "Gate.Open",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        320,
+        "textDocument/hover",
+        arms,
+        "Timeout => failure.after",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        321,
+        "textDocument/definition",
+        arms,
+        "Timeout => failure.after",
+        0,
+        "",
+    )
+    // references and highlight: the same list from the declaration, a constructor, a type, an arm and an as test
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        322,
+        "textDocument/references",
+        arms,
+        "Box { w: int, h",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        323,
+        "textDocument/references",
+        arms,
+        "Shape.Box(w = 2",
+        6,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        324,
+        "textDocument/references",
+        arms,
+        "b: Shape.Box",
+        9,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        325,
+        "textDocument/references",
+        arms,
+        "Box    => shape.w",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        326,
+        "textDocument/documentHighlight",
+        arms,
+        "Box    => shape.w",
+        0,
+        "",
+    )
+    // the other enum's Box, and the struct's: neither takes the variant
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        327,
+        "textDocument/references",
+        arms,
+        "Crate.Box",
+        6,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        328,
+        "textDocument/references",
+        arms,
+        "struct Box",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // across files, from mod::Signal.Ping, its arm and its declaration; a highlight stays in its file
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        329,
+        "textDocument/references",
+        arms,
+        "Signal.Ping(1)",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        330,
+        "textDocument/references",
+        arms,
+        "Ping => 1",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        331,
+        "textDocument/references",
+        arms_lib,
+        "Ping: int",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        332,
+        "textDocument/documentHighlight",
+        arms,
+        "Signal.Ping(1)",
+        7,
+        "",
+    )
+    // a generic enum and a used one
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        333,
+        "textDocument/references",
+        arms,
+        "Maybe2.Some(1)",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        334,
+        "textDocument/references",
+        arms,
+        "Gate.Open",
+        5,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // rename: from an arm, across files, and the struct both ways
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        335,
+        "textDocument/prepareRename",
+        arms,
+        "Box    => shape.w",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        336,
+        "textDocument/rename",
+        arms,
+        "Box    => shape.w",
+        0,
+        ",\"newName\":\"Square\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        337,
+        "textDocument/rename",
+        arms,
+        "struct Box",
+        7,
+        ",\"newName\":\"Parcel\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        338,
+        "textDocument/rename",
+        arms,
+        "Crate.Box",
+        6,
+        ",\"newName\":\"Bin\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        339,
+        "textDocument/rename",
+        arms,
+        "Ping => 1",
+        0,
+        ",\"newName\":\"Hello\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        340,
+        "textDocument/rename",
+        arms_lib,
+        "Ping: int",
+        0,
+        ",\"newName\":\"Hello\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        341,
+        "textDocument/rename",
+        arms,
+        "Maybe2.Some(1)",
+        7,
+        ",\"newName\":\"Just\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        342,
+        "textDocument/rename",
+        arms,
+        "Gate.Open",
+        5,
+        ",\"newName\":\"Ajar\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        343,
+        "textDocument/rename",
+        arms,
+        "Timeout => failure.after",
+        0,
+        ",\"newName\":\"TimedOut\"",
+    )
+    // what it refuses: not a Camel name, a name the enum has, a mixed T.{, std's, and a local whose place is the arm
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        344,
+        "textDocument/rename",
+        arms,
+        "Box    => shape.w",
+        0,
+        ",\"newName\":\"square\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        345,
+        "textDocument/rename",
+        arms,
+        "Box    => shape.w",
+        0,
+        ",\"newName\":\"SQUARE\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        346,
+        "textDocument/rename",
+        arms,
+        "Box    => shape.w",
+        0,
+        ",\"newName\":\"Circle\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        347,
+        "textDocument/rename",
+        arms,
+        "Pair1 { Twin",
+        8,
+        ",\"newName\":\"Double\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        348,
+        "textDocument/rename",
+        arms,
+        "Twin => 1",
+        0,
+        ",\"newName\":\"Double\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        349,
+        "textDocument/rename",
+        arms,
+        "Rest => 1",
+        0,
+        ",\"newName\":\"Remainder\"",
+    )
+    // x as T.{ that nothing instantiates can't be known: the rename does the rest, which still compiles
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        352,
+        "textDocument/references",
+        arms,
+        "Solo { Only",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        353,
+        "textDocument/rename",
+        arms,
+        "Solo { Only",
+        7,
+        ",\"newName\":\"Single\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        350,
+        "textDocument/prepareRename",
+        "test/ok/memory_v2_custom.pmr",
+        "Alloc => set",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        351,
+        "textDocument/prepareRename",
+        arms,
+        "own_copy.value",
+        0,
+        "",
+    )
+
+    // the words the language keeps: each hovers as itself and goes nowhere, whatever else has its name
+    let words = "test/lib/words.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, words)
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        400,
+        "textDocument/hover",
+        words,
+        "only = windows",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        401,
+        "textDocument/definition",
+        words,
+        "only = windows",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        402,
+        "textDocument/hover",
+        words,
+        "only = windows",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        403,
+        "textDocument/definition",
+        words,
+        "only = windows",
+        7,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 404, "textDocument/hover", words, "include =", 0, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 405, "textDocument/hover", words, "define =", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        406,
+        "textDocument/hover",
+        words,
+        "[3]int(fill",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        407,
+        "textDocument/definition",
+        words,
+        "[3]int(fill",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        408,
+        "textDocument/references",
+        words,
+        "[3]int(fill",
+        7,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        409,
+        "textDocument/prepareRename",
+        words,
+        "[3]int(fill",
+        7,
+        "",
+    )
+    // the fill after it is a local, and a field's fill stays a field
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        410,
+        "textDocument/definition",
+        words,
+        "(fill = fill)",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        411,
+        "textDocument/hover",
+        words,
+        "Spread(fill = a",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        412,
+        "textDocument/definition",
+        words,
+        "Spread(fill = a",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        413,
+        "textDocument/hover",
+        words,
+        "[2]Spread(fill",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        414,
+        "textDocument/definition",
+        words,
+        "[2]Spread(fill",
+        10,
+        "",
+    )
+    // builtin types; a variant of the name is the variant
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 415, "textDocument/hover", words, "-> Never", 3, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        416,
+        "textDocument/definition",
+        words,
+        "-> Never",
+        3,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 417, "textDocument/hover", words, "-> Maybe", 3, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 418, "textDocument/hover", words, "-> Nothing | Failed", 13, "")
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 419, "textDocument/hover", words, "-> Nothing {", 3, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        420,
+        "textDocument/definition",
+        words,
+        "-> Nothing",
+        3,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 421, "textDocument/hover", words, "Maybe[int]", 6, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        422,
+        "textDocument/hover",
+        words,
+        "Reply { Nothing",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        423,
+        "textDocument/definition",
+        words,
+        "Reply.Nothing",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        424,
+        "textDocument/hover",
+        words,
+        "Reply.Nothing",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        425,
+        "textDocument/definition",
+        words,
+        "Result: int",
+        0,
+        "",
+    )
+    // labels: a use goes to its own, by nesting; a local and a function of the name are no answer
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 426, "textDocument/hover", words, "outer: for", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        427,
+        "textDocument/definition",
+        words,
+        "outer: for",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        428,
+        "textDocument/hover",
+        words,
+        "continue outer",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        429,
+        "textDocument/definition",
+        words,
+        "continue outer",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        430,
+        "textDocument/definition",
+        words,
+        "break outer",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        431,
+        "textDocument/definition",
+        words,
+        "break inner",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        432,
+        "textDocument/definition",
+        words,
+        "if i == 2 then break inner",
+        21,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        433,
+        "textDocument/references",
+        words,
+        "outer: for",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        434,
+        "textDocument/references",
+        words,
+        "continue outer",
+        9,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        435,
+        "textDocument/references",
+        words,
+        "outer: loop",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        436,
+        "textDocument/rename",
+        words,
+        "outer: for",
+        0,
+        ",\"newName\":\"all\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        437,
+        "textDocument/rename",
+        words,
+        "outer: for",
+        0,
+        ",\"newName\":\"inner\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        438,
+        "textDocument/rename",
+        words,
+        "outer: for",
+        0,
+        ",\"newName\":\"Outer\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        439,
+        "textDocument/rename",
+        words,
+        "outer: for",
+        0,
+        ",\"newName\":\"for\"",
+    )
+    // a sibling's name is fine
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        440,
+        "textDocument/rename",
+        words,
+        "outer: loop",
+        0,
+        ",\"newName\":\"inner\"",
+    )
+    // the local outer and the function are not the label
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        441,
+        "textDocument/hover",
+        words,
+        "outer + inner",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        442,
+        "textDocument/definition",
+        words,
+        "outer + inner",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        443,
+        "textDocument/definition",
+        words,
+        "outer()",
+        0,
+        "",
+    )
+    // a keyword type
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        444,
+        "textDocument/hover",
+        words,
+        "-> int { return 7",
+        3,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        445,
+        "textDocument/definition",
+        words,
+        "-> int { return 7",
+        3,
+        "",
+    )
+
+    // errors in a file that isn't open reach the root; open it and they move home; close the root and the rest moves on
+    let far     = "test/lib/far.pmr"
+    let far_lib = "test/lib/far_lib.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, far)
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 450, "textDocument/hover", far, "break lost", 6, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        451,
+        "textDocument/definition",
+        far,
+        "break lost",
+        6,
+        "",
+    )
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, far_lib)
+    println("--- didClose far")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""").replace(
+            &mut memory,
+            "URI",
+            fmt(&mut memory, "file://", root, "/", far),
+        ),
+    )
+
+    // names in a generic nothing instantiates
+    let generic_body = "test/lib/generic_body.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, generic_body)
+    // the innermost binding, and the outer one again once the block ends
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        500,
+        "textDocument/hover",
+        generic_body,
+        "total > 0",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        501,
+        "textDocument/definition",
+        generic_body,
+        "total > 0",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        502,
+        "textDocument/definition",
+        generic_body,
+        "    let total = x + 1\n    if",
+        16,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        503,
+        "textDocument/definition",
+        generic_body,
+        "        let total = x",
+        20,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        504,
+        "textDocument/definition",
+        generic_body,
+        "return total\n",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        505,
+        "textDocument/hover",
+        generic_body,
+        "let y = x",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        506,
+        "textDocument/definition",
+        generic_body,
+        "let y = x",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        507,
+        "textDocument/references",
+        generic_body,
+        "shadows[T](x: int",
+        11,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        508,
+        "textDocument/references",
+        generic_body,
+        "    let total = x + 1\n    if",
+        8,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        509,
+        "textDocument/documentHighlight",
+        generic_body,
+        "return total\n",
+        7,
+        "",
+    )
+    // no rename: a name beside it could be taken over
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        510,
+        "textDocument/prepareRename",
+        generic_body,
+        "let y = x",
+        4,
+        "",
+    )
+    // a function, a global, a parameter called
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        511,
+        "textDocument/hover",
+        generic_body,
+        "scale(x)",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        512,
+        "textDocument/definition",
+        generic_body,
+        "scale(x)",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        513,
+        "textDocument/definition",
+        generic_body,
+        "scale(x)",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        514,
+        "textDocument/definition",
+        generic_body,
+        "+ LIMIT",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        515,
+        "textDocument/definition",
+        generic_body,
+        "less(a, a)",
+        0,
+        "",
+    )
+    // every way to bind a name
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        516,
+        "textDocument/definition",
+        generic_body,
+        "count += i",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        517,
+        "textDocument/definition",
+        generic_body,
+        "count += i",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        518,
+        "textDocument/hover",
+        generic_body,
+        "for i, element in items",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        519,
+        "textDocument/definition",
+        generic_body,
+        "println(got)",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        520,
+        "textDocument/definition",
+        generic_body,
+        "println(good)",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        521,
+        "textDocument/definition",
+        generic_body,
+        "bad.why",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        522,
+        "textDocument/definition",
+        generic_body,
+        "lost.why",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        523,
+        "textDocument/definition",
+        generic_body,
+        "println(item, kept)",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        524,
+        "textDocument/definition",
+        generic_body,
+        "println(item, kept)",
+        14,
+        "",
+    )
+    // behind a dot on an untyped value: nothing, though the module has an x and a total
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        525,
+        "textDocument/hover",
+        generic_body,
+        "bad.why",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        526,
+        "textDocument/definition",
+        generic_body,
+        "bad.why",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        527,
+        "textDocument/hover",
+        generic_body,
+        "value.x +",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        528,
+        "textDocument/definition",
+        generic_body,
+        "value.x +",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        529,
+        "textDocument/hover",
+        generic_body,
+        "value.total()",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        530,
+        "textDocument/definition",
+        generic_body,
+        "value.total()",
+        6,
+        "",
+    )
+    // behind a dot on a type as written
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        531,
+        "textDocument/definition",
+        generic_body,
+        "box.weigh()",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        532,
+        "textDocument/hover",
+        generic_body,
+        "box.weight",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        533,
+        "textDocument/definition",
+        generic_body,
+        "box.weight",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        534,
+        "textDocument/definition",
+        generic_body,
+        "made.weight",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        535,
+        "textDocument/definition",
+        generic_body,
+        "out.push",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        536,
+        "textDocument/definition",
+        generic_body,
+        "out.len()",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        537,
+        "textDocument/references",
+        generic_body,
+        "weight: int",
+        0,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // the module a qualifier names, not this one's name of that spelling
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        538,
+        "textDocument/definition",
+        generic_body,
+        "mem::free_bytes",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        539,
+        "textDocument/hover",
+        generic_body,
+        "sizes_lib::ROW",
+        11,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        540,
+        "textDocument/definition",
+        generic_body,
+        "sizes_lib::ROW",
+        11,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        541,
+        "textDocument/references",
+        generic_body,
+        "let raw",
+        4,
+        ",\"context\":{\"includeDeclaration\":true}",
+    )
+    // two prelude functions: the first argument picks, if its type is written
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        542,
+        "textDocument/definition",
+        generic_body,
+        "contains(numbers",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        543,
+        "textDocument/hover",
+        generic_body,
+        "contains(unknown",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        544,
+        "textDocument/definition",
+        generic_body,
+        "contains(unknown",
+        0,
+        "",
+    )
+    // a block's use
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        545,
+        "textDocument/definition",
+        generic_body,
+        "double(SIZE)",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        546,
+        "textDocument/definition",
+        generic_body,
+        "double(SIZE)",
+        7,
+        "",
+    )
+    // the constant of an array's size, by a use and by a qualifier
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        547,
+        "textDocument/hover",
+        generic_body,
+        "[SIZE]int",
+        1,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        548,
+        "textDocument/definition",
+        generic_body,
+        "[SIZE]int",
+        1,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        549,
+        "textDocument/definition",
+        generic_body,
+        "[sizes_lib::ROW]int",
+        12,
+        "",
+    )
+
+    // the x of v.x in a generic nothing instantiates, by what v's type is written as
+    let members  = "test/lib/members.pmr"
+    let everyone = ",\"context\":{\"includeDeclaration\":true}"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, members)
+    // the error of orelse err and of if let's else, from the function's header or the value's type
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 800, "textDocument/hover", members, "err.code", 4, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        801,
+        "textDocument/definition",
+        members,
+        "err.code",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        802,
+        "textDocument/definition",
+        members,
+        "second_failure.why",
+        15,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        803,
+        "textDocument/definition",
+        members,
+        "second_failure.why.len",
+        19,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        804,
+        "textDocument/definition",
+        members,
+        "good.weight",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        805,
+        "textDocument/definition",
+        members,
+        "bad.code",
+        4,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        806,
+        "textDocument/definition",
+        members,
+        "inner.mark.len",
+        11,
+        "",
+    )
+    // narrowing, its then only; the one field of Circle: Item, whose place is the variant's; a match's arms
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        807,
+        "textDocument/definition",
+        members,
+        "shape.first.weight",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        808,
+        "textDocument/definition",
+        members,
+        "shape.first.weight",
+        12,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        809,
+        "textDocument/hover",
+        members,
+        "return shape.first\n",
+        13,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        810,
+        "textDocument/definition",
+        members,
+        "return shape.first\n",
+        13,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        811,
+        "textDocument/hover",
+        members,
+        "shape.value.weight",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        812,
+        "textDocument/definition",
+        members,
+        "shape.value.weight",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        813,
+        "textDocument/definition",
+        members,
+        "shape.value.weight",
+        12,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        814,
+        "textDocument/definition",
+        members,
+        "shape.second.weigh",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        815,
+        "textDocument/definition",
+        members,
+        "shape.second.weigh",
+        13,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        816,
+        "textDocument/definition",
+        members,
+        "shape.value.weigh()",
+        12,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        817,
+        "textDocument/definition",
+        members,
+        "else   => return shape.first",
+        23,
+        "",
+    )
+    // a local from what it was set to, a global likewise
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        818,
+        "textDocument/definition",
+        members,
+        "item.mark.len",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        819,
+        "textDocument/definition",
+        members,
+        "g.mark.ptr",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        820,
+        "textDocument/definition",
+        members,
+        "item.weigh()",
+        5,
+        "",
+    )
+    // for over a written type, and a[i]; the index of two variables has no members
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        821,
+        "textDocument/definition",
+        members,
+        "x.weight",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        822,
+        "textDocument/definition",
+        members,
+        "item.weight",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        823,
+        "textDocument/definition",
+        members,
+        "position.len",
+        9,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        824,
+        "textDocument/definition",
+        members,
+        "slot.weight",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        825,
+        "textDocument/definition",
+        members,
+        "k.len",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        826,
+        "textDocument/definition",
+        members,
+        "w.weight",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        827,
+        "textDocument/definition",
+        members,
+        "items[0].weight",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        828,
+        "textDocument/definition",
+        members,
+        "view[1].mark.len",
+        13,
+        "",
+    )
+    // a member of the T around it: a hover that says so, nowhere to go, nothing to rename
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        829,
+        "textDocument/hover",
+        members,
+        "item.describe",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        830,
+        "textDocument/definition",
+        members,
+        "item.describe",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        831,
+        "textDocument/references",
+        members,
+        "item.describe",
+        5,
+        everyone,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        832,
+        "textDocument/rename",
+        members,
+        "item.describe",
+        5,
+        ",\"newName\":\"other\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        833,
+        "textDocument/hover",
+        members,
+        "entry.size",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        834,
+        "textDocument/hover",
+        members,
+        "present.size",
+        8,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        835,
+        "textDocument/hover",
+        members,
+        "result.size",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        836,
+        "textDocument/hover",
+        members,
+        "pointer.size",
+        8,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 837, "textDocument/hover", members, "x.size", 2, "")
+    // a T of Box's or of identity's is not this generic's: no answer, and no claim about it
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        838,
+        "textDocument/hover",
+        members,
+        "held.weight",
+        5,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        839,
+        "textDocument/hover",
+        members,
+        "same.weight",
+        5,
+        "",
+    )
+    // a slice's two have no declaration, a Ruler's do, and a function pointer's result says nothing
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        840,
+        "textDocument/hover",
+        members,
+        "s.len + r.len",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        841,
+        "textDocument/definition",
+        members,
+        "s.len + r.len",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        842,
+        "textDocument/hover",
+        members,
+        "s.len + r.len",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        843,
+        "textDocument/definition",
+        members,
+        "s.len + r.len",
+        10,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        844,
+        "textDocument/hover",
+        members,
+        "make().len",
+        7,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        845,
+        "textDocument/definition",
+        members,
+        "make().len",
+        7,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 846, "textDocument/hover", members, "s.ptr", 2, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        847,
+        "textDocument/definition",
+        members,
+        "s.ptr",
+        2,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        848,
+        "textDocument/definition",
+        members,
+        "got.weigh()",
+        4,
+        "",
+    )
+    // a constant's every use, in array types and through a qualifier, so a rename has them too
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        849,
+        "textDocument/references",
+        members,
+        "let SIZE",
+        4,
+        everyone,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        850,
+        "textDocument/references",
+        members,
+        "[SIZE]u8",
+        1,
+        everyone,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        851,
+        "textDocument/rename",
+        members,
+        "let SIZE",
+        4,
+        ",\"newName\":\"CELLS\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        852,
+        "textDocument/references",
+        members,
+        "[sizes_lib::SLOTS]u8",
+        12,
+        everyone,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        853,
+        "textDocument/rename",
+        members,
+        "[sizes_lib::SLOTS]u8",
+        12,
+        ",\"newName\":\"COLUMNS\"",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        854,
+        "textDocument/references",
+        members,
+        "let DOUBLE",
+        4,
+        everyone,
+    )
+    let hooks = "test/lib/hook_navigation.pmr"
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, hooks)
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        900,
+        "textDocument/definition",
+        hooks,
+        "op::add",
+        4,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 901, "textDocument/hover", hooks, "op::add", 4, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        902,
+        "textDocument/definition",
+        hooks,
+        "op::index",
+        4,
+        "",
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 903, "textDocument/hover", hooks, "op::index", 4, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        904,
+        "textDocument/definition",
+        hooks,
+        "json::to_json",
+        6,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        905,
+        "textDocument/hover",
+        hooks,
+        "json::to_json",
+        6,
+        "",
+    )
+    let renames           = "test/lib/renames.pmr"
+    let rename_method     = "textDocument/rename"
+    let prepare_method    = "textDocument/prepareRename"
+    let references_method = "textDocument/references"
+    let context           = ""","context":{"includeDeclaration":true}"""
+    #alloc open_doc(&mut memory, &mut documents, &mut server, root, renames)
+    // the local an if own matches, from its let and from a use in an arm: one name, and never the arm's token
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        700,
+        rename_method,
+        renames,
+        "own_copy = own r",
+        0,
+        new_name(&mut memory, "held_one"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        701,
+        prepare_method,
+        renames,
+        "own_copy.value.id",
+        0,
+        "",
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        702,
+        references_method,
+        renames,
+        "own_copy.value.id",
+        0,
+        context,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        703,
+        rename_method,
+        renames,
+        "own_copy.value.id",
+        0,
+        new_name(&mut memory, "held_one"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        704,
+        rename_method,
+        renames,
+        "kept = own r",
+        0,
+        new_name(&mut memory, "stays"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        705,
+        rename_method,
+        renames,
+        "own_copy = own r",
+        0,
+        new_name(&mut memory, "id"),
+    )
+    // types: the wrong case, a name taken, a builtin, a good one
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        706,
+        rename_method,
+        renames,
+        "struct Point",
+        7,
+        new_name(&mut memory, "point"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        707,
+        rename_method,
+        renames,
+        "error Lost",
+        6,
+        new_name(&mut memory, "lost"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        708,
+        rename_method,
+        renames,
+        "struct Point",
+        7,
+        new_name(&mut memory, "Taken"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        709,
+        rename_method,
+        renames,
+        "struct Point",
+        7,
+        new_name(&mut memory, "Array"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        710,
+        rename_method,
+        renames,
+        "error Lost",
+        6,
+        new_name(&mut memory, "Gone"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        711,
+        rename_method,
+        renames,
+        "struct Taken",
+        7,
+        new_name(&mut memory, "Spare"),
+    )
+    // functions and globals: the wrong case, a word, a name taken, one used around here, a local's that would catch it
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        712,
+        rename_method,
+        renames,
+        "fn taken",
+        3,
+        new_name(&mut memory, "Taken"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        713,
+        rename_method,
+        renames,
+        "fn taken",
+        3,
+        new_name(&mut memory, "then"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        714,
+        rename_method,
+        renames,
+        "fn taken",
+        3,
+        new_name(&mut memory, "helper"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        715,
+        rename_method,
+        renames,
+        "fn taken",
+        3,
+        new_name(&mut memory, "println"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        716,
+        rename_method,
+        renames,
+        "fn taken",
+        3,
+        new_name(&mut memory, "plenty"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        717,
+        rename_method,
+        renames,
+        "fn helper",
+        3,
+        new_name(&mut memory, "doubled"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        718,
+        rename_method,
+        renames,
+        "let LIMIT",
+        4,
+        new_name(&mut memory, "helper"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        719,
+        rename_method,
+        renames,
+        "let LIMIT",
+        4,
+        new_name(&mut memory, "doubled"),
+    )
+    // a call in a generic nothing instantiates moves too
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        720,
+        rename_method,
+        renames,
+        "fn helper",
+        3,
+        new_name(&mut memory, "aid"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        721,
+        rename_method,
+        renames,
+        "fn each_of",
+        3,
+        new_name(&mut memory, "walk_of"),
+    )
+    // locals: the same scope, a binding that would catch a use, a use it would catch, the wrong case, a word, a good one
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        722,
+        rename_method,
+        renames,
+        "let other",
+        4,
+        new_name(&mut memory, "outer"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        723,
+        rename_method,
+        renames,
+        "let late",
+        4,
+        new_name(&mut memory, "other"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        724,
+        rename_method,
+        renames,
+        "let outer",
+        4,
+        new_name(&mut memory, "inner"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        725,
+        rename_method,
+        renames,
+        "let inner",
+        4,
+        new_name(&mut memory, "outer"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        726,
+        rename_method,
+        renames,
+        "let inner",
+        4,
+        new_name(&mut memory, "helper"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        727,
+        rename_method,
+        renames,
+        "let late",
+        4,
+        new_name(&mut memory, "helper"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        728,
+        rename_method,
+        renames,
+        "let inner",
+        4,
+        new_name(&mut memory, "Inner"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        729,
+        rename_method,
+        renames,
+        "let inner",
+        4,
+        new_name(&mut memory, "for"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        730,
+        rename_method,
+        renames,
+        "let outer",
+        4,
+        new_name(&mut memory, "start"),
+    )
+    // parameters: one beside it, a let in the body, a good one
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        731,
+        rename_method,
+        renames,
+        "first: int",
+        0,
+        new_name(&mut memory, "second"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        732,
+        rename_method,
+        renames,
+        "first: int",
+        0,
+        new_name(&mut memory, "outer"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        733,
+        rename_method,
+        renames,
+        "first: int",
+        0,
+        new_name(&mut memory, "begin"),
+    )
+    // fields: one beside it, a word, the wrong case; a generic reads x from two types, so x stays
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        734,
+        rename_method,
+        renames,
+        "y: int }",
+        0,
+        new_name(&mut memory, "x"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        735,
+        rename_method,
+        renames,
+        "y: int }",
+        0,
+        new_name(&mut memory, "for"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        736,
+        rename_method,
+        renames,
+        "y: int }",
+        0,
+        new_name(&mut memory, "Y"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        737,
+        rename_method,
+        renames,
+        "x: int, y",
+        0,
+        new_name(&mut memory, "z"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        738,
+        rename_method,
+        renames,
+        "y: int }",
+        0,
+        new_name(&mut memory, "height"),
+    )
+    // Hook implementations can be renamed; main is the entry point.
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        739,
+        rename_method,
+        renames,
+        "fn add(a: Vec",
+        3,
+        new_name(&mut memory, "plus"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        740,
+        rename_method,
+        renames,
+        "fn visit(vec:",
+        3,
+        new_name(&mut memory, "walk"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        741,
+        rename_method,
+        renames,
+        "fn sum",
+        3,
+        new_name(&mut memory, "op_sub"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        742,
+        rename_method,
+        renames,
+        "fn main",
+        3,
+        new_name(&mut memory, "start"),
+    )
+    // a generic nothing instantiates: its parameters and locals follow its parse
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        743,
+        rename_method,
+        renames,
+        "count: int, thing",
+        0,
+        new_name(&mut memory, "amount"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        744,
+        rename_method,
+        renames,
+        "let doubled",
+        4,
+        new_name(&mut memory, "twice"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        745,
+        rename_method,
+        renames,
+        "let doubled",
+        4,
+        new_name(&mut memory, "count"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        746,
+        rename_method,
+        renames,
+        "let count = doubled",
+        4,
+        new_name(&mut memory, "doubled"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        747,
+        rename_method,
+        renames,
+        "part =>",
+        0,
+        new_name(&mut memory, "piece"),
+    )
+    #alloc ask_at(&mut memory, &mut documents, &mut server, root, 748, prepare_method, renames, "thing: T", 0, "")
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        749,
+        rename_method,
+        renames,
+        "thing: T",
+        0,
+        new_name(&mut memory, "count"),
+    )
+    // nothing can tell what v is in a generic nothing instantiates: a name it might mean stays
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        750,
+        rename_method,
+        renames,
+        "hidden: int }",
+        0,
+        new_name(&mut memory, "seen"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        751,
+        rename_method,
+        renames,
+        "hidden: int) -> int { return hidden",
+        0,
+        new_name(&mut memory, "seen"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        752,
+        rename_method,
+        renames,
+        "fn named_arg",
+        3,
+        new_name(&mut memory, "called"),
+    )
+    // an extern's parameters have no body; without #link its name is the C function's
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        753,
+        rename_method,
+        renames,
+        "value: i32",
+        0,
+        new_name(&mut memory, "other_value"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        754,
+        rename_method,
+        renames,
+        "value: i32",
+        0,
+        new_name(&mut memory, "amount"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        755,
+        rename_method,
+        renames,
+        "fn c_abs",
+        3,
+        new_name(&mut memory, "my_abs"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        756,
+        rename_method,
+        renames,
+        "fn labs",
+        3,
+        new_name(&mut memory, "my_labs"),
+    )
+    // its own name is no change
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        757,
+        rename_method,
+        renames,
+        "let late",
+        4,
+        new_name(&mut memory, "late"),
+    )
+    // a function called bare and as a method only in a generic nothing instantiates moves everywhere
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        758,
+        references_method,
+        renames,
+        "fn weigh",
+        3,
+        context,
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        759,
+        rename_method,
+        renames,
+        "fn weigh",
+        3,
+        new_name(&mut memory, "heft"),
+    )
+    // [N] reads capitals: a constant that sizes an array keeps them, one that doesn't needn't
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        761,
+        rename_method,
+        renames,
+        "let ROWS",
+        4,
+        new_name(&mut memory, "rows"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        762,
+        rename_method,
+        renames,
+        "let ROWS",
+        4,
+        new_name(&mut memory, "LINES"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        763,
+        rename_method,
+        renames,
+        "let spare",
+        4,
+        new_name(&mut memory, "extra"),
+    )
+    // a test file sees only its own module's program: what other files share stays, what is only here may move
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        764,
+        rename_method,
+        "test/lib/proj/lib/geom_test.pmr",
+        "area(&r)",
+        0,
+        new_name(&mut memory, "size_of"),
+    )
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        765,
+        rename_method,
+        "test/lib/proj/lib/geom_test.pmr",
+        "let r",
+        4,
+        new_name(&mut memory, "box"),
+    )
+    // v.elsewhere(free = 2) can't mean free_arg's free
+    #alloc ask_at(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        760,
+        rename_method,
+        renames,
+        "free: int",
+        0,
+        new_name(&mut memory, "loose"),
+    )
+
+    println("--- didClose")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""").replace(
+            &mut memory,
+            "URI",
+            uri,
+        ),
+    )
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":16,"method":"textDocument/implementation","params":{}}""",
+    )
+    #alloc send(&mut memory, &mut documents, &mut server, root, """{"jsonrpc":"2.0","id":17,"method":"shutdown"}""")
+    #alloc send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":18,"method":"textDocument/hover","params":{}}""",
+    )
+    #alloc send(&mut memory, &mut documents, &mut server, root, """{"jsonrpc":"2.0","method":"exit"}""")
+    #alloc send(&mut memory, &mut documents, &mut server, root, "{ not json")
+    println("shutdown ", server.shutdown, ", exit ", server.exit)
+    #alloc edges(&mut memory, &mut documents, root)
+}
+
+// A second session for what the first leaves alone: positions in UTF-8 bytes, workspace folders, a client's
+// answer, another command, a URI with escapes, and the folding of comment runs, import runs and a string.
+#alloc fn edges(allocator: *mut mem::Allocator, documents: *mut mem::Allocator, root: Str) {
+    println("--- a second session")
+    let mut server = lsp::Server(mut allocator, fmt(mut allocator, root, "/std"))
+    #alloc send(
+        mut allocator,
+        mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16","utf-8"]}},"workspaceFolders":[{"uri":"file://ROOT/test/lib/proj","name":"proj"}],"rootUri":"file://ROOT/test/lib"}}""").replace(
+            mut allocator,
+            "ROOT",
+            root,
+        ),
+    )
+    #alloc send(mut allocator, mut documents, &mut server, root, """{"jsonrpc":"2.0","id":99,"result":null}""")
+    #alloc send(
+        mut allocator,
+        mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":2,"method":"workspace/executeCommand","params":{"command":"other","arguments":[]}}""",
+    )
+    #alloc send(
+        mut allocator,
+        mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":"area"}}""",
+    )
+    // "fold z%zz.pmr": %20 and %7a decode, %zz is no escape and stays
+    let uri               = fmt(mut allocator, "file://", root, "/test/lib/fold%20%7a%zz.pmr")
+    let lines: Array[Str] = [
+        "// Folds.",
+        "// Two comment lines.",
+        "import \"std/os\"",
+        "import \"std/path\"",
+        "",
+        "fn f() -> int {",
+        "    let s = \"é\"; let n = 2",
+        "    let long = \"\"\"a",
+        "b\"\"\"",
+        "    return g(",
+        "        n,",
+        "        long.len(),",
+        "    ) + s.len()",
+        "}",
+        "",
+        "fn g(a: int, b: int) -> int { return a << 2 + b }",
+        "// a lone comment",
+        "import \"std/json\"",
+        "import \"std/log\"",
+        "// the end",
+        "// of it",
+        "enum Shape { Dot: int, Rect { w: int, h: int } }",
+        "fn shapes() { let a = Shape.Rect(w = 1, h = 2); let b = Shape.Dot(3) }",
+        "",
+    ]
+    let text = join(lines, mut allocator, "\\n").replace(mut allocator, "\"", "\\\"")
+    #alloc send(
+        mut allocator,
+        mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}""").replace(
+            mut allocator,
+            "URI",
+            uri,
+        ).replace(mut allocator, "TEXT", text),
+    )
+    for method in ["textDocument/foldingRange", "textDocument/inlayHint", "textDocument/codeAction"] {
+        println("--- ", method, " fold z%zz.pmr")
+        #alloc send(
+            mut allocator,
+            mut documents,
+            &mut server,
+            root,
+            ("""{"jsonrpc":"2.0","id":4,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}}}}""").replace(
+                mut allocator,
+                "URI",
+                uri,
+            ).replace(mut allocator, "METHOD", method),
+        )
+    }
+    // a variant's fields, and its one value
+    for character in [40, 66] {
+        println("--- textDocument/signatureHelp fold z%zz.pmr 22:", character)
+        let request = """{"jsonrpc":"2.0","id":4,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"URI"},"position":{"line":22,"character":CHARACTER}}}"""
+        #alloc send(
+            mut allocator,
+            mut documents,
+            &mut server,
+            root,
+            request.replace(mut allocator, "URI", uri).replace(
+                mut allocator,
+                "CHARACTER",
+                fmt(mut allocator, character),
+            ),
+        )
+    }
+    // what a message leaves out: no context, no newName, no params, no changes, a URI of another scheme
+    println("--- members left out")
+    let lacking = [
+        """{"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{"textDocument":{"uri":"URI"},"position":{"line":15,"character":3}}}""",
+        """{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"URI"},"position":{"line":15,"character":3}}}""",
+        """{"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"URI"}}}""",
+        """{"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{}}""",
+        """{"jsonrpc":"2.0","id":9,"method":"textDocument/hover"}""",
+        """{"jsonrpc":"2.0","id":10,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"}}}""",
+        """{"jsonrpc":"2.0","id":11,"method":"workspace/symbol","params":{}}""",
+        """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI"}}}""",
+        """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:x","text":"fn main() {}"}}}""",
+        """{"jsonrpc":"2.0","method":"textDocument/didClose","params":{}}""",
+        """[1, 2]""",
+        """{"jsonrpc":"2.0","id":12}""",
+    ]
+    for body in lacking {
+        #alloc send(mut allocator, mut documents, &mut server, root, body.replace(mut allocator, "URI", uri))
+    }
+    #alloc send(
+        mut allocator,
+        mut documents,
+        &mut server,
+        root,
+        ("""{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""").replace(
+            mut allocator,
+            "URI",
+            uri,
+        ),
+    )
+}

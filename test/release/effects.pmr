@@ -1,0 +1,159 @@
+// Calls may read through an alias, mutate through a default argument, or depend on a global.
+#unsafe let mut current: int = 0
+
+fn bits        (x: int)  -> int { return x ^ 3 }
+fn through_bits(x: int)  -> int { return bits(x) }
+fn read_ptr    (p: *int) -> int { return *p }
+fn through_ptr (p: *int) -> int { return read_ptr(p) }
+fn get         ()        -> int { return current }
+fn through_get ()        -> int { return get() }
+
+fn view_length(items: []int)  -> int { return items.len }
+fn from_header(items: *[]int) -> int { return view_length(items) }
+
+fn change(x: int) -> int {
+    #unsafe set current = x
+    return x
+}
+
+fn default_value(x: int = change(9)) -> int { return x }
+fn use_default  () -> int { return default_value() }
+fn copy(src: *int, dst: *mut int) -> int {
+    let value = *src
+    set *dst  = value
+    return value
+}
+fn generic[T](x: T) -> T { return x }
+
+fn read_both(a: *int, b: *int) -> int {
+    let left  = *a
+    let right = *b
+    return left ^ right
+}
+
+fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
+
+#link("abs")    extern fn c_abs    (x: i32)         -> i32
+#link("strcmp") extern fn c_compare(a: *u8, b: *u8) -> i32
+
+fn value_to_extern(src: *i32) -> i32 {
+    let n = *src
+    return #unsafe c_abs(n)
+}
+
+fn pointer_to_extern(src: *u8) -> u8 {
+    let first = *src
+    let _ = #unsafe c_compare(src, src)
+    return first
+}
+
+fn recast(p: *int) -> *mut int { return #cast(*mut int, p) }
+fn through_cast(p: *int) -> int {
+    let before = *p
+    let mut writable = recast(p)
+    set *writable = 42
+    return before
+}
+
+fn even(n: int) -> bool {
+    if n == 0 then return true
+    return odd(wrapping_sub(n, 1))
+}
+
+fn odd(n: int) -> bool {
+    if n == 0 then return false
+    return even(wrapping_sub(n, 1))
+}
+
+fn checked (x: int) -> int { return x + 1 }
+fn quotient(x: int) -> int { return 12 / x }
+
+fn clear_bits(x: int) -> int {
+    let mut left = x
+    while left != 0 {
+        set left = left & wrapping_sub(left, 1)
+    }
+    return left
+}
+
+fn recursive_caller(n: int) -> bool { return odd(n) }
+
+struct Pair { first: int, second: int }
+
+fn scan_range(limit: int) -> int {
+    let mut bits = 0
+    for i in 0..limit { set bits = bits ^ i }
+    return bits
+}
+
+fn scan_fixed(values: [3]int) -> int {
+    let mut bits = 0
+    for value in values { set bits = bits ^ value }
+    return bits
+}
+
+fn scan_bytes(text: Str) -> u8 {
+    let mut bits: u8 = 0
+    for byte in text.as_bytes() { set bits = bits ^ byte }
+    return bits
+}
+
+fn scan_split(text: Str) -> int {
+    let mut bits = 0
+    for piece in text.split_byte(c',') { set bits = bits ^ piece.len() }
+    return bits
+}
+
+fn write_scan(values: []int) -> int {
+    for value in values { #unsafe set current = value }
+    return current
+}
+
+fn first_branch(p: *Pair) -> bool {
+    if p.first < p.second then return true
+    return false
+}
+
+fn short_circuit(flag: bool, p: *int) -> bool {
+    if flag and (*p == 1) then return true
+    return false
+}
+
+fn main() {
+    println(through_bits(5))
+    println(through_get())
+    let _ = apply(change, 7)
+    println(through_get())
+    let mut x = 11
+    println(through_ptr(&x))
+    set x = 13
+    println(through_ptr(&x))
+    println(even(4))
+    println(recursive_caller(3))
+    println(checked(clear_bits(7)))
+    println(quotient(3))
+    let _ = use_default()
+    println(through_get())
+    let source = generic(23)
+    let _ = copy(&source, &mut x)
+    println(x)
+    println(read_both(&source, &x))
+    println(through_cast(&x))
+    println(x)
+    let negative: i32 = -5
+    println(value_to_extern(&negative))
+    let nul: u8 = 0
+    println(pointer_to_extern(&nul))
+    let mut items: []int = [1]
+    println(from_header(items))
+    set items = [1, 2]
+    println(from_header(items))
+    println(scan_range(3))
+    println(scan_fixed([1, 2, 4]))
+    println(scan_bytes("ab"))
+    println(scan_split("a,bc,"))
+    println(write_scan([1, 2]))
+    let pair = Pair(first = 1, second = 2)
+    println(first_branch(&pair))
+    println(short_circuit(flag = false, p = &source))
+}

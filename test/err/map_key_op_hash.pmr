@@ -1,0 +1,21 @@
+// A Map compares a key part through its op::eq and hashes it through its op::hash: it needs both, in their forms.
+struct Name { text: Str }
+struct Holder { name: Name }
+struct Hashed { text: Str }
+struct Pointed { text: Str }
+struct Wide { text: Str }
+
+#impl(op::eq) fn equals(a: Name, b: Name) -> bool { return a.text == b.text }
+#impl(op::hash) fn hash(hashed: Hashed) -> u64 { return u64(hashed.text.len()) }
+#impl(op::eq) fn equals(a: Pointed, b: *Pointed) -> bool { return a.text == b.text }   // error: signature mismatch for #impl(op::eq)
+#impl(op::hash) fn hash(pointed: Pointed) -> u64 { return 0 }
+#impl(op::eq) fn equals(a: Wide, b: Wide) -> bool { return a.text == b.text }
+#impl(op::hash) fn hash(wide: Wide) -> int { return 0 }   // error: signature mismatch for #impl(op::hash)
+
+fn make(allocator: *mut mem::Allocator) {
+    let names   = Map[Name, int].with_cap(mut allocator, 2)      // error: Name has an op::eq, so a Map needs #impl(op::hash) too: equal keys must hash the same
+    let holders = Map[Holder, int].with_cap(mut allocator, 2)    // a part inside the key: the same error
+    let hashed  = Map[Hashed, int].with_cap(mut allocator, 2)    // error: Hashed has an op::hash but no #impl(op::eq): a Map that hashes keys by op::hash compares them by op::eq
+}
+
+fn main() { }

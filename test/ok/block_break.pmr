@@ -1,0 +1,104 @@
+// break in a block leaves the call the block was passed to: the whole for, the rest of the inline function included.
+fn inner(body: #block(x: int)) {
+    let mut counter = 0
+    while counter < 3 {
+        body(counter)
+        set counter += 1
+    }
+    body(100)
+    println("inner done")
+}
+
+// an iterator that is a for over another block iterator: break must leave both
+fn outer(body: #block(x: int)) {
+    for x in inner() {
+        body(x)
+        println("tail ", x)
+    }
+    println("outer done")
+}
+
+// the block passed on: break leaves the call it was written at
+fn via(body: #block(x: int)) {
+    inner(body)
+    println("via done")
+}
+
+fn twice(body: #block()) {
+    body()
+    body()
+    println("twice done")
+}
+
+fn count_to(count: int, body: #block(x: int)) -> int {
+    for i in 0..count { body(i) }
+    return count
+}
+
+fn main() {
+    for x in inner() {
+        println("got ", x)
+        if x == 0 then break
+    }
+    println("--")
+    for x in outer() {
+        println("got ", x)
+        if x == 1 then break
+    }
+    println("--")
+    for x in via() {
+        println("got ", x)
+        if x == 1 then break
+    }
+    println("--")
+    let mut total = 0
+    twice({
+        set total += 1
+        println("run ", total)
+        break
+    })
+    println("-- n ", total)
+    // continue ends this run of the block, the iterator goes on
+    for x in inner() {
+        if x == 1 then continue
+        println("got ", x)
+    }
+    println("--")
+    // a labelled continue from inside a nested iterator ends the run of the for's own body only
+    o: for x in outer() {
+        if x == 1 then continue o
+        println("got ", x)
+    }
+    println("--")
+    // break inside a loop of the body leaves that loop only
+    for x in inner() {
+        loop {
+            println("in ", x)
+            break
+        }
+        if x == 1 then break
+    }
+    println("--")
+    // nested fors over iterators: an unlabelled break leaves the inner one, a labelled one both
+    for x in inner() {
+        for y in inner() {
+            if y == 1 then break
+            println("pair ", x, " ", y)
+        }
+        if x == 1 then break
+    }
+    println("--")
+    outer: for x in inner() {
+        for y in inner() {
+            if y == 1 then break outer
+            println("pair ", x, " ", y)
+        }
+    }
+    println("--")
+    // the for discards the iterator's value, so break is fine there
+    for x in count_to(5) {
+        if x == 2 then break
+        println("count ", x)
+    }
+    println("end")
+}

@@ -1,0 +1,13 @@
+// Nested anonymous structs must deduplicate cleanly without corrupting the outer type's field range.
+fn make_pair() -> struct { a: struct { x: int, y: int }, b: struct { x: int, y: int } } {
+    return struct(a = struct(x = 1, y = 2), b = struct(x = 3, y = 4))
+}
+
+fn sum_pair(pair: struct { a: struct { x: int, y: int }, b: struct { x: int, y: int } }) -> int {
+    return pair.a.x + pair.a.y + pair.b.x + pair.b.y
+}
+
+fn main() {
+    let pair = make_pair()
+    println(sum_pair(pair))
+}

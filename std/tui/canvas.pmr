@@ -1,0 +1,292 @@
+// ---- canvas ----
+
+// How a canvas packs its dots into cells.
+// - Braille: 2 dots across and 4 down per cell, braille characters. One style per cell, the last dot plotted's.
+// - HalfBlock: 1 across and 2 down, drawn as ▀ ▄ █. Every dot has its own color, its style's fg: the top dot's
+//   color is the cell's foreground and the bottom dot's its background.
+// - Quadrant: 2 across and 2 down, the quadrant blocks ▘ ▝ ▖ ▗ ▚ ▞ ▀ ▄ ▌ ▐ ▛ ▜ ▙ ▟ █. One style per cell, as Braille.
+pub enum CanvasMode { Braille, HalfBlock, Quadrant }
+
+// A surface of dots, drawn with block or braille characters as its mode says.
+// A dot's x grows to the right and its y downwards, from the top left dot. w and h count cells, and dots_w and
+// dots_h count dots.
+pub struct Canvas {
+    pub w:      int,
+    pub h:      int,
+    pub dots_w: int,
+    pub dots_h: int,
+    pub mode:   CanvasMode,
+    // per cell: the dots that are on, as bits, and the style of the last one plotted
+    bits:   Array[u8],
+    styles: Array[Style],
+    // per dot, HalfBlock only: its color (DEFAULT for the style draw_canvas is given)
+    colors: Array[u32],
+}
+
+// An empty canvas of w by h cells. A Braille canvas has 2w by 4h dots, a HalfBlock one w by 2h and a Quadrant
+// one 2w by 2h.
+// cost: two Arrays of w * h elements in allocator, and for HalfBlock one of 2 * w * h colors; scratch remains
+// until the allocator is reset or freed
+pub fn Canvas(allocator: *mut mem::Allocator, w: int, h: int, mode: CanvasMode = CanvasMode.Braille) -> Canvas {
+    let cells_wide = max(w, 0)
+    let cells_high = max(h, 0)
+    let dots_w     = cells_wide * dots_across(mode)
+    let dots_h     = cells_high * dots_down(mode)
+    return Canvas.with_fields(
+        w      = cells_wide,
+        h      = cells_high,
+        dots_w = dots_w,
+        dots_h = dots_h,
+        mode   = mode,
+        bits   = Array[u8].with_len(mut allocator, cells_wide * cells_high),
+        styles = Array[Style].with_len(mut allocator, cells_wide * cells_high),
+        colors = Array[u32].with_len(mut allocator, if mode == CanvasMode.HalfBlock then dots_w * dots_h else 0),
+    )
+}
+
+// dots per cell across and down
+fn dots_across(mode: CanvasMode) -> int { return if mode == CanvasMode.HalfBlock then 1 else 2 }
+fn dots_down  (mode: CanvasMode) -> int { return if mode == CanvasMode.Braille then 4 else 2 }
+
+// Turns every dot off.
+pub fn clear(canvas: *mut Canvas) {
+    for i in 0..len(canvas.bits) {
+        set canvas.bits[i]   = 0
+        set canvas.styles[i] = Style()
+    }
+    for mut color in &mut canvas.colors { set *color = DEFAULT }
+}
+
+// The bit of the dot dx, dy inside its cell. Braille follows the braille code points' dot order (dx 0..1, dy
+// 0..3); the others count across, then down.
+fn dot_bit(mode: CanvasMode, dx: int, dy: int) -> int {
+    if mode != CanvasMode.Braille then return 1 << ((dy * dots_across(mode)) + dx)
+    let base = if dx == 0 then 1 else 8
+    return if dy < 3 then base << dy else if dx == 0 then 0x40 else 0x80
+}
+
+// the index of the cell that holds the dot x, y
+fn dot_cell(canvas: *Canvas, x: int, y: int) -> int {
+    return ((y / dots_down(canvas.mode)) * canvas.w) + (x / dots_across(canvas.mode))
+}
+
+// Turns the dot x, y on, in style. Where style has no color, the style given to draw_canvas shows instead.
+// A HalfBlock dot keeps style's fg as its own color; in the other modes the cell takes the whole style.
+// A dot outside the canvas is ignored.
+pub fn plot(canvas: *mut Canvas, x: int, y: int, style: Style = Style()) {
+    if (x < 0) or (y < 0) or (x >= canvas.dots_w) or (y >= canvas.dots_h) then return
+    let across                    = dots_across(canvas.mode)
+    let down                      = dots_down(canvas.mode)
+    let cell_index                = dot_cell(canvas, x, y)
+    set canvas.bits[cell_index]   = canvas.bits[cell_index] | u8(dot_bit(canvas.mode, x % across, y % down))
+    set canvas.styles[cell_index] = style
+    if canvas.mode == CanvasMode.HalfBlock {
+        set canvas.colors[(y * canvas.dots_w) + x] = style.fg
+    }
+}
+
+// Whether the dot x, y is on. A dot outside the canvas is never on.
+pub fn plotted(canvas: *Canvas, x: int, y: int) -> bool {
+    if (x < 0) or (y < 0) or (x >= canvas.dots_w) or (y >= canvas.dots_h) then return false
+    let bit = dot_bit(canvas.mode, x % dots_across(canvas.mode), y % dots_down(canvas.mode))
+    return (int(canvas.bits[dot_cell(canvas, x, y)]) & bit) != 0
+}
+
+// Plots a line of dots from x0, y0 to x1, y1, including both ends. The part off the canvas is cut away before the
+// dots are stepped, so a line with far-off ends costs only the dots that show.
+pub fn line(canvas: *mut Canvas, x0: int, y0: int, x1: int, y1: int, style: Style = Style()) {
+    let ends   = clip_line(canvas, Segment(x0 = x0, y0 = y0, x1 = x1, y1 = y1)) orelse return
+    let dx     = abs(ends.x1 - ends.x0)
+    let dy     = 0 - abs(ends.y1 - ends.y0)
+    let step_x = if ends.x0 < ends.x1 then 1 else -1
+    let step_y = if ends.y0 < ends.y1 then 1 else -1
+    let mut err = dx + dy
+    let mut x   = ends.x0
+    let mut y   = ends.y0
+    loop {
+        plot(mut canvas, x, y, style = style)
+        if (x == ends.x1) and (y == ends.y1) then break
+        let doubled_error = 2 * err
+        if doubled_error >= dy {
+            set err += dy
+            set x   += step_x
+        }
+        if doubled_error <= dx {
+            set err += dx
+            set y   += step_y
+        }
+    }
+}
+
+struct Segment { x0: int, y0: int, x1: int, y1: int }
+
+// The part of the segment on the canvas (Liang-Barsky), or none when it misses it. A segment wholly on the canvas
+// comes back as it is, so its dots do not move.
+fn clip_line(canvas: *Canvas, seg: Segment) -> ?Segment {
+    let right  = canvas.dots_w - 1
+    let bottom = canvas.dots_h - 1
+    if (right < 0) or (bottom < 0) then return none
+    let on_canvas = (min(seg.x0, seg.x1) >= 0) and
+        (max(seg.x0, seg.x1) <= right) and
+        (min(seg.y0, seg.y1) >= 0) and
+        (max(seg.y0, seg.y1) <= bottom)
+    if on_canvas then return some(seg)
+    let dx = f64(seg.x1 - seg.x0)
+    let dy = f64(seg.y1 - seg.y0)
+    // each edge as direction * t <= distance, for the segment's points at t from 0 to 1: left, right, top, bottom
+    let directions = [0.0 - dx, dx, 0.0 - dy, dy]
+    let distances  = [f64(seg.x0), f64(right - seg.x0), f64(seg.y0), f64(bottom - seg.y0)]
+    let mut enter = 0.0
+    let mut leave = 1.0
+    for k in 0..4 {
+        let direction = directions[k]
+        let distance  = distances[k]
+        if direction == 0.0 {
+            // parallel to this edge: wholly outside it, or no limit from it
+            if distance < 0.0 then return none
+            continue
+        }
+        let crossing = distance / direction
+        if direction < 0.0 {
+            set enter = max(enter, crossing)
+        } else {
+            set leave = min(leave, crossing)
+        }
+        if enter > leave then return none
+    }
+    return some(Segment(
+        x0 = clamp(seg.x0 + int(round(enter * dx)), 0, right),
+        y0 = clamp(seg.y0 + int(round(enter * dy)), 0, bottom),
+        x1 = clamp(seg.x0 + int(round(leave * dx)), 0, right),
+        y1 = clamp(seg.y0 + int(round(leave * dy)), 0, bottom),
+    ))
+}
+
+// Plots a rectangle of w by h dots whose top left corner is at x, y. It plots the outline, or with fill the
+// whole rectangle.
+pub fn rect(canvas: *mut Canvas, x: int, y: int, w: int, h: int, fill: bool = false, style: Style = Style()) {
+    if (w <= 0) or (h <= 0) then return
+    if fill {
+        for j in y..(y + h) {
+            for i in x..(x + w) { plot(mut canvas, i, j, style = style) }
+        }
+        return
+    }
+    mut canvas.line(x, y, (x + w) - 1, y, style = style)
+    mut canvas.line(x, (y + h) - 1, (x + w) - 1, (y + h) - 1, style = style)
+    mut canvas.line(x, y, x, (y + h) - 1, style = style)
+    mut canvas.line((x + w) - 1, y, (x + w) - 1, (y + h) - 1, style = style)
+}
+
+// Plots a circle of radius r dots around the center cx, cy: its outline, or with fill the whole disc.
+// The disc covers exactly the dots inside the outline, and the outline is the same with or without fill.
+pub fn circle(canvas: *mut Canvas, cx: int, cy: int, r: int, fill: bool = false, style: Style = Style()) {
+    if r < 0 then return
+    let mut x   = r
+    let mut y   = 0
+    let mut err = 1 - r
+    while x >= y {
+        if fill {
+            row_span(mut canvas, cx - x, cx + x, cy + y, style)
+            row_span(mut canvas, cx - x, cx + x, cy - y, style)
+            row_span(mut canvas, cx - y, cx + y, cy + x, style)
+            row_span(mut canvas, cx - y, cx + y, cy - x, style)
+        } else {
+            plot(mut canvas, cx + x, cy + y, style = style)
+            plot(mut canvas, cx - x, cy + y, style = style)
+            plot(mut canvas, cx + x, cy - y, style = style)
+            plot(mut canvas, cx - x, cy - y, style = style)
+            plot(mut canvas, cx + y, cy + x, style = style)
+            plot(mut canvas, cx - y, cy + x, style = style)
+            plot(mut canvas, cx + y, cy - x, style = style)
+            plot(mut canvas, cx - y, cy - x, style = style)
+        }
+        set y += 1
+        if err < 0 {
+            set err += (2 * y) + 1
+        } else {
+            set x -= 1
+            set err += (2 * (y - x)) + 1
+        }
+    }
+}
+
+// the dots from x0 to x1 on row y, cut to the canvas first
+fn row_span(canvas: *mut Canvas, x0: int, x1: int, y: int, style: Style) {
+    if (y < 0) or (y >= canvas.dots_h) then return
+    for x in max(x0, 0)..(min(x1, canvas.dots_w - 1) + 1) { plot(mut canvas, x, y, style = style) }
+}
+
+// Draws the canvas with its top left cell at r's top left, cut to r.
+// A cell with no dots is left alone, so what was drawn under it shows.
+// Each cell's own style is laid over style: its colors where it has some, and the attributes of both.
+// A HalfBlock cell with both dots on in different colors sets the cell's background too.
+// cost: no allocation
+pub fn draw_canvas(frame: *mut Frame, r: Rect, canvas: *Canvas, style: Style = Style()) {
+    for j in 0..min(canvas.h, r.h) {
+        for i in 0..min(canvas.w, r.w) {
+            let cell_index = (j * canvas.w) + i
+            let dots       = int(canvas.bits[cell_index])
+            if dots == 0 then continue
+            let look = mixed(style, canvas.styles[cell_index])
+            if canvas.mode as CanvasMode.{
+                Braille   => set_cell_in(mut frame, r.x + i, r.y + j, u32(0x2800 + dots), look, r)
+                Quadrant  => set_cell_in(mut frame, r.x + i, r.y + j, QUADRANTS[dots], look, r)
+                HalfBlock => half_block(mut frame, r, i, j, dots, canvas, look, style.fg)
+            }
+        }
+    }
+}
+
+// the quadrant block of each set of dots: bit 1 top left, 2 top right, 4 bottom left, 8 bottom right
+let QUADRANTS: [16]u32 = [
+    0x0020, 0x2598, 0x259D, 0x2580, 0x2596, 0x258C, 0x259E, 0x259B,
+    0x2597, 0x259A, 0x2590, 0x259C, 0x2584, 0x2599, 0x259F, 0x2588,
+]
+
+// The HalfBlock cell i, j of canvas, whose dots are on as the bits say, at r's i, j. A dot with no color of its
+// own takes fallback. The half in the terminal's own color (DEFAULT) is always drawn as the foreground, since a
+// background cannot be "the text's color".
+fn half_block(frame: *mut Frame, r: Rect, i: int, j: int, dots: int, canvas: *Canvas, look: Style, fallback: u32) {
+    let top_index = ((j * 2) * canvas.dots_w) + i
+    let top       = paint_dot(canvas.colors[top_index], fallback)
+    let bottom    = paint_dot(canvas.colors[top_index + canvas.dots_w], fallback)
+    let x         = r.x + i
+    let y         = r.y + j
+    if dots == 1 {
+        set_cell_in(mut frame, x, y, 0x2580, look.fg(top), r)
+    } else if dots == 2 {
+        set_cell_in(mut frame, x, y, 0x2584, look.fg(bottom), r)
+    } else if top == bottom {
+        set_cell_in(mut frame, x, y, 0x2588, look.fg(top), r)
+    } else if bottom == DEFAULT {
+        set_cell_in(mut frame, x, y, 0x2584, look.fg(bottom).bg(top), r)
+    } else {
+        set_cell_in(mut frame, x, y, 0x2580, look.fg(top).bg(bottom), r)
+    }
+}
+
+fn paint_dot(color: u32, fallback: u32) -> u32 { return if color == DEFAULT then fallback else color }
+
+// ---- shaders ----
+
+// Fills r with pixels two to a cell, the color of each from body: a fragment shader on the terminal. body gets the
+// pixel's x (0 to r.w - 1) and y (0 to 2 * r.h - 1) inside r and the frame's time, and returns the pixel's color
+// (rgb or hex_rgb). Each cell is a ▀ in the top pixel's color over the bottom pixel's.
+// Only the cells inside the frame's clip, and not under an overlay, are drawn, and body runs only for those.
+// cost: no allocation; body runs twice per cell drawn
+pub fn draw_shader(frame: *mut Frame, r: Rect, body: #block(x: int, y: int, time: f64) -> u32) {
+    let area = intersect(intersect(r, frame.clip), frame.area)
+    let time = frame.time
+    for row in area.y..(area.y + area.h) {
+        let y = (row - r.y) * 2
+        for col in area.x..(area.x + area.w) {
+            if covered(frame, col, row) then continue
+            let top    = body(col - r.x, y, time)
+            let bottom = body(col - r.x, y + 1, time)
+            set_cell_in(mut frame, col, row, UPPER_HALF, Style().fg(top).bg(bottom), area)
+        }
+    }
+}
+
+let UPPER_HALF: u32 = 0x2580

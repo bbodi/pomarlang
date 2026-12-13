@@ -1,0 +1,13 @@
+// push records the pointer in each appended String view.
+fn add(allocator: *mut mem::Allocator, g: *mut Array[Str], text: Str) { push(mut g, mut allocator, text) }
+#alloc fn main() {
+    println("start")
+    let mut storage_arena      = #alloc mem::Arena.create(64 * mem::KB, name = "storage")
+    let mut storage            = mut storage_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut names              = Array[Str].with_cap(&mut storage, 4)
+    add(&mut storage, &mut names, fmt(&mut frame_memory, "n", 1))
+    mut frame_memory_arena.free_all()
+    println(names[0])
+}

@@ -1,0 +1,32 @@
+// [N][M]T(fill = x) fills every T when x is a T, and every row when x is a [M]T; the fill runs once
+enum Cell      { Empty, Wall }
+struct Counter { calls: int }
+
+#unsafe let mut BOARD = [3][4]Cell(fill = Cell.Wall)
+#unsafe let mut CUBE  = [2][3][4]int(fill = 7)
+#unsafe let mut ROWS  = [2][3]u8(fill = [3]u8(fill = 5))
+
+fn next(c: *mut Counter) -> int {
+    set c.calls = c.calls + 1
+    return 40 + c.calls
+}
+
+fn main() {
+    let board = [8][8]Cell(fill = Cell.Empty)
+    let rows  = [8][8]Cell(fill = [8]Cell(fill = Cell.Wall))
+    println(int(board[0][0]), " ", int(board[7][7]), " ", int(rows[3][5]))
+    let cube = [2][3][4]int(fill = 7)
+    let mut sum = 0
+    for plane in cube { for row in plane { for value in row { set sum = sum + value } } }
+    println("cube sum ", sum)
+    let mid = [2][3][4]int(fill = [4]int[1, 2, 3, 4])
+    println(mid[1][2][3], " ", mid[0][1][0])
+    let mut counter = Counter(calls = 0)
+    let grid = [5][6]int(fill = next(&mut counter))
+    println("calls ", counter.calls, " grid ", grid[4][5], " ", grid[0][0])
+    let zeros = [3][3]int(fill = 0)
+    println(zeros[2][2])
+    println(int(BOARD[2][3]), " ", CUBE[1][2][3], " ", ROWS[1][2])
+    #unsafe set BOARD[1][1] = Cell.Empty
+    println(int(BOARD[1][1]), " ", int(BOARD[1][2]))
+}

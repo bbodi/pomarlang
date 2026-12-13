@@ -1,0 +1,46 @@
+#alloc fn test_no_rects_fit() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "rect_pack")
+    let mut memory = mut arena.allocator()
+    let mut rects  = Array[Rect].with_cap(&mut memory, 0)
+    assert(pack(&mut memory, 16, 16, &mut rects))
+}
+
+#alloc fn test_overflow_leaves_rects_unpacked() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "rect_pack")
+    let mut memory = mut arena.allocator()
+    let mut rects  = [5]Rect[Rect(0, 8, 8), Rect(1, 8, 8), Rect(2, 8, 8), Rect(3, 8, 8), Rect(4, 8, 8)]
+    assert(not pack(&mut memory, 16, 16, &mut rects))
+    assert(rects.count_where({ rect => rect.was_packed != 0 }) == 4)
+}
+
+#alloc fn test_an_empty_area_fits_nothing() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "rect_pack")
+    let mut memory = mut arena.allocator()
+    for size in [[2]int[0, 16], [2]int[16, 0], [2]int[-4, 16]] {
+        let mut rects = [2]Rect[Rect(0, 1, 1), Rect(1, 2, 2)]
+        assert(not pack(&mut memory, size[0], size[1], &mut rects))
+        assert(rects.count_where({ rect => rect.was_packed != 0 }) == 0)
+    }
+}
+
+#alloc fn test_a_rect_larger_than_the_area() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "rect_pack")
+    let mut memory = mut arena.allocator()
+    let mut rects  = [2]Rect[Rect(7, 40, 4), Rect(8, 4, 4)]
+    assert(not pack(&mut memory, 32, 32, &mut rects))
+    assert((rects[0].was_packed == 0) and (rects[1].was_packed != 0))
+}
+
+#alloc fn test_packed_rects_stay_inside_and_apart() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "rect_pack")
+    let mut memory = mut arena.allocator()
+    let mut rects  = [4]Rect[Rect(0, 10, 6), Rect(1, 6, 10), Rect(2, 12, 12), Rect(3, 4, 4)]
+    assert(pack(&mut memory, 32, 32, &mut rects))
+    for i, a in rects {
+        assert((a.x >= 0) and (a.y >= 0) and ((a.x + a.w) <= 32) and ((a.y + a.h) <= 32))
+        for b in rects.iter().skip(i + 1) {
+            let apart = ((a.x + a.w) <= b.x) or ((b.x + b.w) <= a.x) or ((a.y + a.h) <= b.y) or ((b.y + b.h) <= a.y)
+            assert(apart, "rects ${a.id} and ${b.id} overlap")
+        }
+    }
+}

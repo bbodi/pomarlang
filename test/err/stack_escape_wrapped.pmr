@@ -1,0 +1,109 @@
+// A pointer into a local is followed through what wraps it: a value or an error, a block, orelse, a match, a literal, a cast.
+struct Ship { hull: int }
+struct Ref  { ship: *Ship }
+error Bad   { code: int }
+error Lost  { ship: *Ship }
+enum Slot   { Empty, Full: *Ship }
+
+fn converts_to_result() -> *Ship | Bad {
+    let ship = Ship(hull = 1)
+    return &ship   // error: this points into a local variable, which ends with the function
+}
+fn result_in_let() -> *Ship | Bad {
+    let ship               = Ship(hull = 1)
+    let kept: *Ship | Bad = &ship
+    return kept   // error: this points into a local variable, which ends with the function
+}
+fn in_error() -> int | Lost {
+    let ship = Ship(hull = 1)
+    return Lost(ship = &ship)   // error: this points into a local variable, which ends with the function
+}
+fn in_block() -> *Ship {
+    let ship = Ship(hull = 1)
+    return { &ship }   // error: this points into a local variable, which ends with the function
+}
+fn if_blocks(first: bool, other: *Ship) -> *Ship {
+    let ship = Ship(hull = 1)
+    return if first {   // error: this points into a local variable, which ends with the function
+        &ship
+    } else {
+        other
+    }
+}
+fn orelse_fallback(maybe: ?*Ship) -> *Ship {
+    let ship = Ship(hull = 1)
+    return maybe orelse &ship   // error: this points into a local variable, which ends with the function
+}
+fn orelse_value() -> *Ship {
+    let ship = Ship(hull = 1)
+    let mine = some(&ship)
+    return mine orelse panic("none")   // error: this points into a local variable, which ends with the function
+}
+fn match_arm(slot: Slot, other: *Ship) -> *Ship {
+    let ship = Ship(hull = 1)
+    return if slot as Slot.{   // error: this points into a local variable, which ends with the function
+        Empty => &ship
+        Full  => other
+    }
+}
+fn value_case(code: int, other: *Ship) -> *Ship {
+    let ship = Ship(hull = 1)
+    return if code == {   // error: this points into a local variable, which ends with the function
+        1    => &ship
+        else => other
+    }
+}
+fn anonymous() -> *Ship {
+    let ship = Ship(hull = 1)
+    let pair = struct(ship = &ship, count = 1)
+    return pair.ship   // error: this points into a local variable, which ends with the function
+}
+fn fixed_fill() -> [2]*Ship {
+    let ship = Ship(hull = 1)
+    return [2]*Ship(fill = &ship)   // error: this points into a local variable, which ends with the function
+}
+fn fixed_list() -> [2]*Ship {
+    let ship = Ship(hull = 1)
+    return [2]*Ship[&ship, &ship]   // error: this points into a local variable, which ends with the function
+}
+fn list() -> [2]*Ship {
+    let ship = Ship(hull = 1)
+    return [&ship, &ship]   // error: this points into a local variable, which ends with the function
+}
+fn cast() -> *u8 {
+    let ship = Ship(hull = 1)
+    return #cast(*u8, &ship)   // error: this points into a local variable, which ends with the function
+}
+fn Ref.through_deref(seed: int) -> Ref {
+    let ship = Ship(hull = seed)
+    let held = Ref(ship = &ship)
+    let via  = &held
+    return *via   // error: this points into a local variable, which ends with the function
+}
+fn temporary() -> *Ship {
+    return &Ship(hull = 1)   // error: this points into a local variable, which ends with the function
+}
+fn if_let_copy() -> *Ship {
+    let ship  = Ship(hull = 1)
+    let maybe = some(&ship)
+    if let found = maybe { return found }   // error: this points into a local variable, which ends with the function
+    panic("none")
+}
+fn for_pointer() -> *int {
+    let cells = [3]int(fill = 0)
+    for cell in &cells { return cell }   // error: this points into a local variable, which ends with the function
+    panic("none")
+}
+fn for_copy() -> *Ship {
+    let ship  = Ship(hull = 1)
+    let ships = [&ship, &ship]
+    for each in ships { return each }   // error: this points into a local variable, which ends with the function
+    panic("none")
+}
+fn replaced() -> *Ship {
+    let ship  = Ship(hull = 1)
+    let other = Ship(hull = 2)
+    let mut held = &ship
+    return mem::replace(&mut held, &other)   // error: this points into a local variable, which ends with the function
+}
+fn main() {}

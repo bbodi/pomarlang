@@ -1,0 +1,202 @@
+// HTTP requests that do not wait: the browser's fetch, for a program that runs frames.
+//
+//     import "std/fetch"
+//     import "std/http"
+//
+//     let own r = fetch::Request.get("/state")                        // goes out now, returns at once
+//     ...
+//     if r.done() {                                                    // on a later frame
+//         let resp = fetch::finish(own r, mut allocator) orelse e { ... }   // an http::Response, its body in allocator
+//         println(resp.status, " ", http::header(resp.headers, "content-type") orelse "-")
+//     }
+//     fetch::abort(own r)                                              // or drop it, finished or not
+//
+// A Request is own: end it with finish or abort. Several may be in flight at once.
+// Request.send (and so get and post) copies what it is given, so the url, headers and body may be freed
+// before finish. Redirects are followed, 20 at most, as the browser's fetch does.
+// A status of 404 or 500 is a Response, not an error. The errors are http::HttpError's:
+// - a request that got no answer is a net::ConnectFailed (in a browser its reason is the browser's message)
+// - a request that took more than http::CLIENT_TIMEOUT seconds in all is a net::TimedOut
+// - a URL that cannot be fetched is an http::BadUrl
+// - a body larger than http::BODY_MAX, or larger than the allocator has room for, is an http::BadMessage
+//
+// In a browser (--target web) the page's fetch sends the request, and a relative URL is relative to the page.
+// Natively, std/http sends the request when finish is called. Under --target wasm in node, the host sends it
+// when the request starts, so done is always true there and the call that sends waits for the answer.
+// Natively and in node there is no page, so a relative URL is a BadUrl.
+import "std/build"
+import "std/http"
+import "std/net"
+
+// A request in flight. Its id is the page's number for the request in a browser, or natively the
+// runtime's copy of it.
+pub own struct Request { id: int }
+
+// Starts a GET request for url.
+pub fn Request.get(url: Str) -> own Request {
+    return Request.send("GET", url, NO_HEADERS, "")
+}
+
+// Starts a POST request that sends body to url, with content_type as its Content-Type.
+pub fn Request.post(url: Str, content_type: Str, body: []u8) -> own Request {
+    let headers = [http::Header(name = "Content-Type", value = content_type)]
+    return Request.send("POST", url, headers, body)
+}
+
+// Starts a request with any method, headers and body.
+// cost: a copy of the request outside the program's allocators, held until finish or abort: by the page in a browser, by the runtime natively
+pub fn Request.send(method: Str, url: Str, headers: []http::Header, body: []u8) -> own Request {
+    if build::WASM {
+        let id = #unsafe host_fetch_open(method.ptr(), method.len(), url.ptr(), url.len())
+        for header in headers {
+            #unsafe host_fetch_header(id, header.name.ptr(), header.name.len(), header.value.ptr(), header.value.len())
+        }
+        #unsafe host_fetch_send(id, body.ptr(), body.len(), http::CLIENT_TIMEOUT)
+        return Request(id = id)
+    }
+    let id = #unsafe rt_fetch_open()
+    keep(id, Part.Method, method)
+    keep(id, Part.Url, url)
+    for header in headers {
+        keep(id, Part.Headers, header.name)
+        keep(id, Part.Headers, ": ")
+        keep(id, Part.Headers, header.value)
+        keep(id, Part.Headers, "\r\n")
+    }
+    keep(id, Part.Body, body)
+    return Request(id = id)
+}
+
+let NO_HEADERS: Array[http::Header] = []
+
+// Whether the answer has arrived or the request has failed, so that finish can give the result.
+// Always true natively.
+pub fn done(request: *Request) -> bool {
+    if build::WASM then return (#unsafe host_fetch_state(request.id)) != int(State.Running)
+    return true
+}
+
+// Ends the request and returns the answer (status, headers and body) copied into allocator, or the error.
+// Natively the request is sent here.
+// cost: the body, the header text and the Header list in allocator
+// panics: in a browser, the request is not done yet
+pub fn finish(request: own Request, allocator: *mut mem::Allocator) -> http::Response | http::HttpError {
+    let id = request.id
+    #unsafe forget(own request)
+    if build::WASM {
+        let got = answer(id, mut allocator)
+        #unsafe host_fetch_close(id)
+        return got
+    }
+    let url     = clone(mut allocator, part(id, Part.Url))
+    let headers = header_list(mut allocator, part(id, Part.Headers)) orelse {
+        #unsafe rt_fetch_free(id)
+        return http::BadMessage(why = "request memory full")
+    }
+    let got = http::Response.send(
+        mut allocator,
+        part(id, Part.Method),
+        url,
+        headers,
+        part(id, Part.Body),
+        redirects = 20,
+    )
+    #unsafe rt_fetch_free(id)
+    return got
+}
+
+// Drops the request without reading its answer. In a browser a request that is still running is aborted.
+pub fn abort(request: own Request) {
+    let id = request.id
+    #unsafe forget(own request)
+    if build::WASM {
+        #unsafe host_fetch_close(id)
+    } else {
+        #unsafe rt_fetch_free(id)
+    }
+}
+
+// ---- in a browser: the page holds the request (host_fetch_* in rt/wasm/core.mjs) ----
+
+#link("host_fetch_open")   extern fn host_fetch_open(method: *u8, mlen: int, url: *u8, ulen: int) -> int
+#link("host_fetch_header") extern fn host_fetch_header(id: int, name: *u8, nlen: int, value: *u8, vlen: int)
+#link("host_fetch_send")   extern fn host_fetch_send(id: int, body: *u8, blen: int, timeout: f64)
+#link("host_fetch_state")  extern fn host_fetch_state (id: int)            -> int
+#link("host_fetch_status") extern fn host_fetch_status(id: int)            -> int
+#link("host_fetch_len")    extern fn host_fetch_len   (id: int, part: int) -> int
+#link("host_fetch_copy")   extern fn host_fetch_copy(id: int, part: int, dst: *mut u8)
+#link("host_fetch_close")  extern fn host_fetch_close(id: int)
+
+// What became of a request, as host_fetch_state says it.
+enum State { Running, Answered, Failed, TimedOut, BadUrl }
+
+// What host_fetch_len and host_fetch_copy give: the response's headers as "name: value\r\n" lines,
+// its body (a failure's message when there is no response), and the url as it was started.
+enum Answer { Headers, Body, Url }
+
+// the page's answer to request id, read into allocator
+fn answer(id: int, allocator: *mut mem::Allocator) -> http::Response | http::HttpError {
+    let state = State(#unsafe host_fetch_state(id))
+    if state == State.Running then panic("fetch::finish: the request is not done; ask done() first")
+    if state == State.TimedOut then return net::TimedOut
+    let body = page_bytes(mut allocator, id, Answer.Body) orelse {
+        if (#unsafe host_fetch_len(id, int(Answer.Body))) > http::BODY_MAX {
+            return http::BadMessage(why = "body too large")
+        }
+        return memory_full()
+    }
+    if (state == State.Failed) or (state == State.BadUrl) {
+        let url = Str.from_bytes(page_bytes(mut allocator, id, Answer.Url) orelse return memory_full())
+        if state == State.BadUrl then return http::BadUrl(url = url, why = Str.from_bytes(body))
+        return net::ConnectFailed(addr = url, reason = Str.from_bytes(body))
+    }
+    let head    = Str.from_bytes(page_bytes(mut allocator, id, Answer.Headers) orelse return memory_full())
+    let headers = header_list(mut allocator, head) orelse return memory_full()
+    return http::Response(status = #unsafe host_fetch_status(id), headers = headers, body = body)
+}
+
+// one part of the page's answer, copied into allocator; none when it does not fit
+fn page_bytes(allocator: *mut mem::Allocator, id: int, which: Answer) -> ?Array[u8] {
+    let length = #unsafe host_fetch_len(id, int(which))
+    if (which == Answer.Body) and (length > http::BODY_MAX) then return none
+    let mut buf = Array[u8].try_with_len(mut allocator, length) orelse return
+    if length > 0 {
+        #unsafe host_fetch_copy(id, int(which), &mut buf[0])
+    }
+    return some(buf)
+}
+
+fn memory_full() -> http::HttpError { return http::BadMessage(why = "request memory full") }
+
+// ---- natively: the runtime holds the request until finish (std/fetch in rt/rt.c) ----
+
+#link("rt_fetch_open")     extern fn rt_fetch_open() -> int
+#link("rt_fetch_append")   extern fn rt_fetch_append(id: int, part: int, data: *u8, n: int)
+#link("rt_fetch_part")     extern fn rt_fetch_part    (id: int, part: int) -> *u8
+#link("rt_fetch_part_len") extern fn rt_fetch_part_len(id: int, part: int) -> int
+#link("rt_fetch_free")     extern fn rt_fetch_free(id: int)
+
+// The parts of the runtime's copy.
+enum Part { Method, Url, Headers, Body }
+
+fn keep(id: int, which: Part, data: []u8) { #unsafe rt_fetch_append(id, int(which), data.ptr(), data.len()) }
+
+// a part of the copy, valid until rt_fetch_free
+fn part(id: int, which: Part) -> Str {
+    return #unsafe Str.from_ptr(#unsafe rt_fetch_part(id, int(which)), #unsafe rt_fetch_part_len(id, int(which)))
+}
+
+// ---- both ----
+
+// "name: value\r\n" lines as Headers, slices of text; none when allocator has no room for the list
+fn header_list(allocator: *mut mem::Allocator, text: Str) -> ?Array[http::Header] {
+    let count  = text.count_matches("\n")
+    let memory = #unsafe mem::try_alloc[http::Header](mut allocator, count) orelse return
+    let mut list = #unsafe Array[http::Header].from_ptr(memory, count)
+    mut list.clear()
+    for line in text.lines() {
+        let cut = line.split_once(": ") orelse continue
+        mut list.push(mut allocator, http::Header(name = cut.before, value = cut.after))
+    }
+    return some(list)
+}

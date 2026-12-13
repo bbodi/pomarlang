@@ -1,0 +1,13 @@
+// A builtin's named arguments follow the names of its std declaration, in a bare call too.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut seen         = Map[int, bool].with_cap(&mut memory, 4)
+    let _                = mut seen.put(&mut memory, 1, value = true)       // error: put has no parameter value
+    let _                = mut seen.put(&mut memory, key = 1, key = 2)      // error: key passed twice
+    let mut items        = Array[int].with_cap(&mut memory, 4)
+    push(&mut items, allocator = &mut memory, 3)                            // error: positional arguments come before named ones
+    let _                = put(&mut seen, &mut memory, key = 5, val = true) // no error: a named argument outside a call
+    push(&mut items, &mut memory, x = 4)                                    // no error: push has no parameter
+    println(seen.len(), items.len())
+}

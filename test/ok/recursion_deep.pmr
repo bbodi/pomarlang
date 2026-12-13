@@ -1,0 +1,41 @@
+// Deep (but sane) recursion, mutual recursion, and recursion through a pointer.
+fn depth(levels: int) -> int {
+    if levels == 0 then return 0
+    return 1 + depth(levels - 1)
+}
+
+fn is_even(number: int) -> bool {
+    if number == 0 then return true
+    return is_odd(number - 1)
+}
+
+fn is_odd(number: int) -> bool {
+    if number == 0 then return false
+    return is_even(number - 1)
+}
+
+fn ackermann(left: int, right: int) -> int {
+    if left == 0 then return right + 1
+    if right == 0 then return ackermann(left - 1, 1)
+    return ackermann(left - 1, ackermann(left, right - 1))
+}
+
+fn count_down(sum: *mut int, steps: int) {
+    if steps == 0 then return
+    set *sum += steps
+    count_down(mut sum, steps - 1)
+}
+
+fn gcd(a: int, b: int) -> int {
+    return if b == 0 then a else gcd(b, a % b)
+}
+
+fn main() {
+    println("depth ", depth(100000))
+    println("parity ", is_even(10000), " ", is_odd(10000), " ", is_even(7))
+    println("ack ", ackermann(2, 3))
+    let mut total = 0
+    count_down(&mut total, 1000)
+    println("total ", total)
+    println("gcd ", gcd(1071, 462), " ", gcd(17, 5))
+}

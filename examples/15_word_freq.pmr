@@ -1,0 +1,111 @@
+// Word frequencies of a text file: the program every language's tutorial
+// writes, with one pomarlang twist. The counting map is keyed by Str slices
+// into the text itself, so no word is ever copied -- the text is read once
+// into one buffer, lowercased in place, and every key, every table row and
+// the final report point into it.
+//
+// Run:  cd examples && pomar run 15_word_freq.pmr [file.txt]
+import "std/os"
+
+struct Entry { word: Str, count: int }
+
+fn is_letter(byte: u8) -> bool {
+    return ((byte >= c'a') and (byte <= c'z')) or (byte == c'\'')
+}
+
+// Byte order, shorter first when one is a prefix of the other.
+fn less_str(left: Str, right: Str) -> bool {
+    let shared = min(left.len(), right.len())
+    for i in 0..shared {
+        if left.as_bytes()[i] != right.as_bytes()[i] then return left.as_bytes()[i] < right.as_bytes()[i]
+    }
+    return left.len() < right.len()
+}
+
+fn before(left: Entry, right: Entry) -> bool {
+    return (left.count > right.count) or ((left.count == right.count) and less_str(left.word, right.word))
+}
+
+// Insertion sort (the language has no sort builtin yet).
+fn sort_rows(mut rows: []mut Entry) {
+    for i in 1..rows.len() {
+        let x = rows[i]
+        let mut slot = i
+        while (slot > 0) and before(x, rows[slot - 1]) {
+            set rows[slot] = rows[slot - 1]
+            set slot -= 1
+        }
+        set rows[slot] = x
+    }
+}
+
+#alloc fn main() {
+    let mut count_memory_arena = #alloc mem::Arena.create(512 * mem::KB, name = "count_memory")
+    let mut count_memory       = mut count_memory_arena.allocator()
+
+    // The file to read: the first argument, or the bundled text.
+    let argv = os::args()
+    let path = if argv.len() > 0 then argv[0] else "data/alice.txt"
+    let mut data = os::read_file(&mut count_memory, path) orelse panic("cannot read ", path)
+    for mut byte in &mut data {
+        if (*byte >= c'A') and (*byte <= c'Z') {
+            set *byte = *byte + 32
+        }
+    }
+    let text: Str = as_str(data)
+
+    // Count. One map lookup per word; the key is a slice of `text`.
+    let mut counts = Map[Str, int].with_cap(&mut count_memory, 4096)
+    let words = {
+        let mut total   = 0
+        let mut longest = text.slice(0, 0)
+        let mut cursor  = 0
+        while cursor < text.len() {
+            while (cursor < text.len()) and (not is_letter(text.as_bytes()[cursor])) { set cursor += 1 }
+            let start = cursor
+            while (cursor < text.len()) and is_letter(text.as_bytes()[cursor]) { set cursor += 1 }
+            if cursor == start then continue
+            let word = text.slice(start, cursor)
+            if let mut counter = mut counts.get_ptr(word) {
+                set *counter += 1
+            } else {
+                mut counts.put(&mut count_memory, word, 1)
+            }
+            set total += 1
+            if word.len() > longest.len() {
+                set longest = word
+            }
+        }
+        struct(total = total, longest = longest)
+    }
+
+    // Into an array of rows, sorted by count and then alphabetically.
+    let rows = {
+        let mut rows = Array[Entry].with_cap(&mut count_memory, counts.len())
+        for w, count in counts { mut rows.push(&mut count_memory, Entry(word = w, count = count)) }
+        sort_rows(&mut rows)
+        rows
+    }
+
+    println(path, ": ", text.len(), " bytes, ", words.total, " words, ", rows.len(), " distinct")
+    println("longest word: ", words.longest)
+    let mut once = 0
+    for row in rows {
+        if row.count == 1 {
+            set once += 1
+        }
+    }
+    println(once, " words appear once")
+    println("")
+    println("  count  word")
+    for k in 0..15 {
+        let row = rows[k]
+        let num = fmt(&mut count_memory, row.count)
+        let mut line = String.with_cap(&mut count_memory, 64)
+        for _ in 0..(7 - num.len()) { mut line.push(&mut count_memory, c' ') }
+        mut line.push_str(&mut count_memory, num)
+        mut line.push_str(&mut count_memory, "  ")
+        mut line.push_str(&mut count_memory, row.word)
+        println(line)
+    }
+}

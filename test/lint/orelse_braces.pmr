@@ -1,0 +1,67 @@
+// A one-line orelse block that holds one exit or one operand: a warning that names the bare form.
+// Quiet: two statements, an operator, an if, a bound error, a block over several lines, a return that would say return twice.
+error Missing { key: int }
+
+fn find(key: int) -> ?int {
+    if key > 0 { return some(key) }
+    return none
+}
+
+fn load(key: int) -> int | Missing {
+    if key > 0 { return key }
+    return Missing(key = key)
+}
+
+fn note(_: int) {}
+
+fn warned(key: int) -> int {
+    for step in 0..3 {
+        let near = find(key - step) orelse { continue }
+        let next = find(near)       orelse { break }
+        note(next)
+    }
+    let first   = find(key) orelse { return 0 }
+    let loaded  = load(key) orelse { panic("not loaded") }
+    let seven   = find(key) orelse { 7 }
+    let minus   = find(key) orelse { -1 }
+    let counted = max(find(key) orelse { return 1 }, 2)
+    return first + loaded + seven + minus + counted
+}
+
+fn warned_in_a_function_with_no_value(key: int) {
+    let found = find(key) orelse { return }
+    note(found)
+}
+
+fn quiet_in_nothing_or_error(key: int) -> Nothing | Missing {
+    let found  = find(key) orelse { return }   // quiet: bare orelse return on an optional is refused here
+    let loaded = load(key) orelse { return }   // quiet: bare orelse return would hand Missing up instead of succeeding
+    note(found + loaded)
+}
+
+fn quiet(key: int) -> int {
+    let both = find(key) orelse {
+        note(key)
+        7
+    }
+    let sum     = find(key) orelse { key + 1 }
+    let chosen  = find(key) orelse { if key > 2 then 1 else 2 }
+    let bound   = load(key) orelse err { return err.key }
+    let chained = find(key) orelse { find(key + 1) orelse 0 }
+    let spread  = find(key) orelse {
+        panic("a block over several lines keeps its braces")
+    }
+    let bare = find(key) orelse return 0
+    return both + sum + chosen + bound + chained + spread + bare
+}
+
+fn quiet_return_twice(key: int) -> int | Missing {
+    return load(key) orelse { return Missing(key = 0) }
+}
+
+fn main() {
+    warned_in_a_function_with_no_value(1)
+    let _ = quiet_in_nothing_or_error(1)
+    let _ = quiet_return_twice(1)
+    println(warned(1) + quiet(1))
+}

@@ -1,0 +1,97 @@
+// Terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets.
+// `import "std/tui"`
+//
+//     let own t = tui::Terminal.open(mut allocator) orelse return   // where the terminal lasts
+//     let mut state = tui::ListState()
+//     loop {
+//         let mut f = tui::Frame(&mut frame, &mut t)    // waits for a key, a click or a resize; frame: the frame arena's Allocator
+//         let r = tui::rows(&mut frame, f.area, [tui::Size.Len(1), tui::Size.Fill(1)])
+//         tui::text(&mut f, r[0], "q quits", style = tui::Style().bold())
+//         if tui::list(&mut f, &mut frame, r[1], names, &mut state) { open(names[state.sel]) }   // enter on an item
+//         if tui::pressed(&mut f, tui::Key.Q) or tui::pressed(&mut f, tui::Key.C, ctrl = true) then break
+//         tui::show(&mut f)                             // writes only the cells that changed
+//         mut frame_arena.free_all()
+//     }
+//     tui::close(own t)
+//
+// Every frame draws the whole screen again from the program's own state. Between frames the library keeps only
+// that state, the focus, the cursor of the focused input, the open popups and a text area's undo history.
+//
+// A frame carries the one event that woke it, and the widgets read it as they are drawn: list moves its
+// selection, input edits its String, and button says whether it was pressed. A widget that uses the event
+// marks it as taken. So after an input has taken the q key, tui::pressed(&mut f, tui::Key.Q) is false.
+// For that reason, check the program's own keys after the widgets.
+// What moves while a key is down, as in a game, asks held(f, key) instead, on a terminal opened with held_keys.
+//
+// Focus goes to the widgets in the order they are drawn. Tab and shift+tab move it, and a click gives it.
+// The first widget has it at the start. If widgets come and go, keep their order stable, or the focus moves
+// with them, or name the widget with name_next(f, "search"): a named widget keeps the focus wherever it is drawn,
+// set_focus(f, "search") gives it the focus, is_focused(f, "search") asks, and clear_focus(f) takes it from all.
+// An open popup (the list of select, a menu or a dialog) takes every event, even before the widgets drawn ahead of
+// it. Popups stack: with several open, the one drawn last takes the events, and each covers what is drawn after it.
+// overlay(f, r, { ... }) draws anything that way, as toast does.
+//
+// A frame shows the state as each part saw it when it was drawn. If a key that changes the state is read
+// after the part it changes, that part shows the change one frame late. Either read the key earlier, or call
+// again(f), which brings the next frame at once.
+//
+// Colors come out as the terminal can show them. Terminal.open guesses 24-bit, 256 or 16 colors from COLORTERM
+// and TERM, and use_colors overrides the guess.
+//
+// A frame allocates in the allocator it is given. Its scratch memory (rows, cols, wrapped text) stays until
+// that allocator is freed, so a long-running loop uses a frame arena and frees it after each frame.
+// The terminal's own buffers live in the arena it was made in, and are made once, at the largest size the
+// screen can have (max_width by max_height cells). So make the terminal in an arena that lasts, in main or in
+// the program's state.
+//
+// While the UI is up, stderr goes to a held file, which is shown after close. A panic's message is held too.
+// Exit, and panics too, restore the terminal. On Windows a panic ends the process without that, and the console
+// keeps its mode.
+// A cell holds a grapheme: one code point, or a cluster of them (combining marks, flags, emoji sequences) kept in a
+// pool of 64 KB per screen; when the pool is full, a cluster shows its first code point alone. Widths come from a
+// table of the wide ranges (East Asian wide characters, emoji) plus VS16 and flags, so a rare sequence can come
+// out wrong.
+//
+// Widgets are functions of one shape: widget(f, r, <data>, state, <options by name>), or
+// widget(f, allocator, r, ...) for a widget that allocates. A widget draws in the rect r, and returns what
+// happened: true for enter or a click, ?int for a pick, a Reply for a dialog.
+// State that must outlive a frame is a struct made by a constructor: ListState(), TableState(), ScrollState(),
+// TreeState(), LogState(), FileState(allocator, dir).
+// A Style parameter is named style, or after the part it styles (hit, active, key, unfilled). Left out, it is the
+// frame's theme's style for that part. The widgets with no style parameter draw with the theme too.
+// The Theme a terminal starts with uses only attributes and two of the 16 named colors, so it shows everywhere in
+// the terminal's own colors. set_theme(t, theme) sets another for every frame (Theme.vivid() is one in 24-bit
+// colors), and setting a field of f.theme changes it for what is drawn after.
+// A widget that depends on time takes it as a parameter, in seconds (elapsed for spinner, age for toast), and
+// keeps no clock of its own.
+//
+// The sections of the module:
+// - text and spans.
+// - block, gauge, line_gauge, sparkline and scrollbar.
+// - widgets that take the keys: list, checklist, radio, table, input, textarea, select, menu, tabs, button,
+//   checkbox, tree and file_picker.
+// - scrolling: viewport, pager and log_view.
+// - dialog and confirm.
+// - status: spinner, help, paginator, badge and toast, and ease for what moves with time.
+// - images: Image and draw_image, in the terminal's graphics protocol (kitty's, iTerm2's or sixel; see
+//   use_image_protocol), else in half blocks.
+// - data: Canvas, draw_shader (a color per pixel from a block, two pixels a cell), bar_chart, group_chart and
+//   line_chart.
+// - filtering: Filter, which finds the lines holding a query a slice of time each frame, over millions of
+//   lines; find_match, the smart-case search it uses; draw_matches, a line with its matches lit.
+// - layout: pad and place.
+// - cells: clipped, which cuts what its block draws to a rect, and cell, set_cell, dim_rect and tint, which read
+//   and restyle what is drawn.
+// - motion: animate, which brings the next frame on a steady tick, Spring and Spring2D, easing, tint_cell and
+//   tint_subcell, which blend over the text, hbar and vbar by eighths of a cell, and animated_cursor.
+//
+// A month calendar, big letters and a Markdown renderer are in std/tui/extras: widgets few programs need, kept out
+// of what every program compiles.
+//
+// For tests, Terminal.headless(allocator, w, h) makes a terminal with no screen. feed(t, bytes) queues input,
+// dump(t, allocator) gives the screen's text, output(t) gives what the last show would have written,
+// set_size(t, allocator, w, h) resizes it, and advance(t, dt) moves its clock.
+
+// The error Terminal.open returns when the terminal cannot show a UI: stdin or stdout is not a terminal, raw mode
+// could not be set, or the build is wasm. why says which.
+pub error NoTerminal { why: Str }

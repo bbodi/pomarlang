@@ -1,0 +1,24 @@
+// ?*T crosses to C as the pointer it is: C's NULL is none, both ways and inside a struct.
+#c_source("c/opt_ptr.c")
+
+struct Pair { first: ?*mut i32, second: ?*mut i32 }
+
+#link("c_find_above") extern fn find_above(values: *mut i32, count: i64, limit: i32) -> ?*mut i32
+#link("c_read_or")    extern fn read_or   (pointer: ?*i32, fallback: i32)            -> i32
+#link("c_pair")       extern fn pair_of   (first: ?*mut i32, second: ?*mut i32)      -> Pair
+#link("c_pair_count") extern fn pair_count(pair: Pair)                               -> i32
+
+fn main() {
+    let mut values: [4]i32 = [3, 9, 4, 12]
+    let mut hit = #unsafe find_above(&mut values[0], 4, 5)
+    let miss = #unsafe find_above(&mut values[0], 4, 50)
+    println(hit == none, " ", miss == none)
+    if let mut found = hit {
+        set *found += 1
+    }
+    println(values[1], " ", #unsafe read_or(hit, -1), " ", #unsafe read_or(miss, -1), " ", #unsafe read_or(none, -2))
+    println(#unsafe read_or(&values[3], 0))
+    let both = #unsafe pair_of(hit, miss)
+    println(both.first == none, " ", both.second == none, " ", #unsafe pair_count(both))
+    println(#unsafe pair_count(Pair(first = none, second = none)))
+}

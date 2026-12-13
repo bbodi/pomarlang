@@ -1,0 +1,38 @@
+// An optional that holds an error, from a builtin, a generic or a declared ?E, is an ordinary optional: orelse
+// works on it and it may be dropped. A function that only fails returns Nothing | E instead.
+error Bad { code: int }
+
+fn first[T](items: []T) -> ?T {
+    if items.len() == 0 then return none
+    return items[0]
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut errors       = Array[Bad].with_cap(&mut memory, 4)
+    mut errors.push(&mut memory, Bad(code = 1))
+    mut errors.push(&mut memory, Bad(code = 2))
+    mut errors.push(&mut memory, Bad(code = 3))
+
+    let last = mut errors.pop() orelse Bad(code = 0)
+    println("popped ", last.code)
+    mut errors.pop()
+    println("left ", errors.len())
+
+    let head = first(errors.slice(0, errors.len())) orelse Bad(code = 0)
+    println("first ", head.code)
+    first(errors.slice(0, 0))
+    let nothing = first(errors.slice(0, 0)) orelse Bad(code = -1)
+    println("first of none ", nothing.code)
+
+    let mut by_name = Map[Str, Bad].with_cap(&mut memory, 4)
+    set by_name["disk"] = Bad(code = 5)
+    let disk            = by_name.get("disk") orelse Bad(code = 0)
+    let net             = by_name.get("net")  orelse Bad(code = 0)
+    by_name.get("disk")
+    println("disk ", disk.code, " net ", net.code)
+    if let found = by_name.get("disk") {
+        println("found ", found.code)
+    }
+}

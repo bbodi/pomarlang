@@ -1,0 +1,175 @@
+// Bindings to stb_image_write, which encodes 8-bit pixels as PNG, BMP, TGA or JPEG.
+// The pixels are rows top to bottom with comp channels per pixel: 1 grey, 2 grey and alpha, 3 RGB, 4 RGBA.
+// The write_* functions save a file and encode_png returns the PNG bytes. Each first checks the size and that
+// the pixels are long enough, so a bad size gives BadSize and a short array BadPixels, not a bad read in C.
+#c_source("c/impl_image_write.c", include = "c")
+
+#link("stbi_write_png") pub #alloc extern fn png_c(
+    filename:        *u8,
+    w:               i32,
+    h:               i32,
+    comp:            i32,
+    data:            *u8,
+    stride_in_bytes: i32,
+) -> i32
+#link("stbi_write_bmp") pub #alloc extern fn bmp_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
+#link("stbi_write_tga") pub #alloc extern fn tga_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
+#link("stbi_write_jpg") pub #alloc extern fn jpg_c(
+    filename: *u8,
+    w:        i32,
+    h:        i32,
+    comp:     i32,
+    data:     *u8,
+    quality:  i32,
+) -> i32
+#link("stbi_write_hdr")        pub #alloc extern fn hdr_c(filename: *u8, w: i32, h: i32, comp: i32, data: *f32) -> i32
+#link("stbi_write_png_to_mem") pub #alloc extern fn png_to_mem(
+    pixels:          *u8,
+    stride_in_bytes: i32,
+    w:               i32,
+    h:               i32,
+    comp:            i32,
+    out_len:         *mut i32,
+) -> ?*u8
+#link("stbi_flip_vertically_on_write") pub extern fn flip_vertically_on_write(flag: i32)
+#link("free") extern fn c_free(p: *u8)
+
+// stb could not write the file at path, for example because the folder does not exist.
+pub error WriteFailed { path: Str }
+// The pixels array is too short: it has have bytes, but w * h * comp (need) are required.
+pub error BadPixels { need: int, have: int }
+// w or h is not positive, or comp is not 1 to 4.
+pub error BadSize { w: int, h: int, comp: int }
+// stb could not encode the PNG in memory.
+pub error EncodeFailed
+
+fn check(w: int, h: int, comp: int, pixels: []u8) -> Nothing | BadSize | BadPixels {
+    if (w <= 0) or (h <= 0) or (comp < 1) or (comp > 4) then return BadSize(w = w, h = h, comp = comp)
+    let need = w * h * comp
+    if pixels.len() < need then return BadPixels(need = need, have = pixels.len())
+}
+
+// What the write_* functions can fail with.
+pub error SaveError = WriteFailed | BadSize | BadPixels
+
+fn done(result_code: i32, path: Str) -> Nothing | SaveError {
+    if result_code == 0 then return WriteFailed(path = path)
+}
+
+// Writes w x h pixels of comp channels each, rows top to bottom, as a PNG file at path.
+// cost: allocates a NUL-terminated copy of path in allocator
+pub #alloc fn write_png(
+    allocator: *mut mem::Allocator,
+    path:      Str,
+    w:         int,
+    h:         int,
+    comp:      int,
+    pixels:    []u8,
+) -> Nothing | SaveError {
+    check(w, h, comp, pixels) orelse return
+    let path_bytes = path.to_cstr(mut allocator)
+    return done(
+        #alloc #unsafe png_c(
+            path_bytes.ptr(),
+            #cast(i32, w),
+            #cast(i32, h),
+            #cast(i32, comp),
+            pixels.ptr(),
+            #cast(i32, w * comp),
+        ),
+        path,
+    )
+}
+
+// Writes w x h pixels of comp channels each, rows top to bottom, as a BMP file at path.
+// cost: allocates a NUL-terminated copy of path in allocator
+pub #alloc fn write_bmp(
+    allocator: *mut mem::Allocator,
+    path:      Str,
+    w:         int,
+    h:         int,
+    comp:      int,
+    pixels:    []u8,
+) -> Nothing | SaveError {
+    check(w, h, comp, pixels) orelse return
+    let path_bytes = path.to_cstr(mut allocator)
+    return done(
+        #alloc #unsafe bmp_c(path_bytes.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr()),
+        path,
+    )
+}
+
+// Writes w x h pixels of comp channels each, rows top to bottom, as a TGA file at path.
+// cost: allocates a NUL-terminated copy of path in allocator
+pub #alloc fn write_tga(
+    allocator: *mut mem::Allocator,
+    path:      Str,
+    w:         int,
+    h:         int,
+    comp:      int,
+    pixels:    []u8,
+) -> Nothing | SaveError {
+    check(w, h, comp, pixels) orelse return
+    let path_bytes = path.to_cstr(mut allocator)
+    return done(
+        #alloc #unsafe tga_c(path_bytes.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr()),
+        path,
+    )
+}
+
+// Writes w x h pixels of comp channels each, rows top to bottom, as a JPEG file at path.
+// quality runs from 1 (smallest file) to 100 (best picture).
+// cost: allocates a NUL-terminated copy of path in allocator
+pub #alloc fn write_jpg(
+    allocator: *mut mem::Allocator,
+    path:      Str,
+    w:         int,
+    h:         int,
+    comp:      int,
+    pixels:    []u8,
+    quality:   int,
+) -> Nothing | SaveError {
+    check(w, h, comp, pixels) orelse return
+    let path_bytes = path.to_cstr(mut allocator)
+    return done(
+        #alloc #unsafe jpg_c(
+            path_bytes.ptr(),
+            #cast(i32, w),
+            #cast(i32, h),
+            #cast(i32, comp),
+            pixels.ptr(),
+            #cast(i32, quality),
+        ),
+        path,
+    )
+}
+
+// Encodes w x h pixels of comp channels each, rows top to bottom, as a PNG, and returns the file's bytes.
+// Nothing is written to disk.
+// cost: one Array in allocator for the result, plus a temporary buffer from C's malloc that is freed before return
+pub #alloc fn encode_png(
+    allocator: *mut mem::Allocator,
+    w:         int,
+    h:         int,
+    comp:      int,
+    pixels:    []u8,
+) -> Array[u8] | EncodeError {
+    check(w, h, comp, pixels) orelse return
+    let mut length: i32 = 0
+    let encoded = #alloc #unsafe png_to_mem(
+        pixels.ptr(),
+        #cast(i32, w * comp),
+        #cast(i32, w),
+        #cast(i32, h),
+        #cast(i32, comp),
+        &mut length,
+    )
+    let src = encoded orelse return EncodeFailed()
+    let mut out = Array[u8].with_len(mut allocator, int(length))
+    #unsafe mem::copy(&mut out[0], src, int(length))
+    #unsafe c_free(src)
+    return out
+}
+
+// What encode_png can fail with.
+pub error EncodeError = BadSize | BadPixels | EncodeFailed

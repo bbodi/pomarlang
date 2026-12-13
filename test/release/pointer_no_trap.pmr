@@ -1,0 +1,15 @@
+// Release builds have no pointer trap: the read that panics in a debug build
+// (test/ok/abort_pointer_after_free.pmr) goes through.
+struct Holder { items: Array[int] }
+fn put_in(h: *mut Holder, a: Array[int]) { set h.items = a }
+#alloc fn main() {
+    let mut storage_arena      = #alloc mem::Arena.create(64 * mem::KB, name = "storage")
+    let mut storage            = mut storage_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut holders            = Array[Holder].with_len(&mut storage, 1)
+    let tmp = Array[int].with_len(&mut frame_memory, 2)
+    put_in(&mut holders[0], tmp)
+    mut frame_memory_arena.free_all()
+    println("no trap, first item ", holders[0].items[0])
+}

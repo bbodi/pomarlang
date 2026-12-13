@@ -1,0 +1,377 @@
+// the array helpers: generic over int, f64, a struct and Str (through the _where variants); empty, one, all equal.
+
+import "std/rand"
+import "std/math"
+
+struct P { key: int, tag: int }
+
+fn show(a: *Array[int]) {
+    print("[")
+    for i, x in a {
+        if i > 0 {
+            print(" ")
+        }
+        print(x)
+    }
+    println("]")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let numbers = [5, 3, 8, 3, 1]
+    let mut empty = Array[int].with_cap(&mut memory, 4)
+    let mut one   = Array[int].with_cap(&mut memory, 4)
+    push(&mut one, &mut memory, 7)
+    let mut same = clone(&mut memory, [4, 4, 4, 4])
+
+    // index_of, contains
+    println(
+        "index ",
+        index_of(numbers, 3) orelse -1,
+        " ",
+        index_of(numbers, 1) orelse -1,
+        " ",
+        index_of(numbers, 9) orelse -1,
+        " ",
+        index_of(empty, 1) orelse -1,
+    )
+    println(
+        "contains ",
+        contains(numbers, 8),
+        " ",
+        contains(numbers, 2),
+        " ",
+        contains(empty, 0),
+        " ",
+        contains(one, 7),
+    )
+    let fs = [1.5, 2.5, 0.5]
+    println("f64 index ", index_of(fs, 2.5) orelse -1, " contains ", contains(fs, 0.5), " ", contains(fs, 0.6))
+    let nans = [1.0, math::NAN]
+    println("nan ", contains(nans, math::NAN), " ", index_of(nans, math::NAN) orelse -1, " ", math::is_nan(sum(nans)))
+
+    // the _where family, with ints, structs and Str
+    println(
+        "where ",
+        index_of_where(numbers, { x => x > 4 }) orelse -1,
+        " ",
+        index_of_where(numbers, { x => x > 40 }) orelse -1,
+        " ",
+        contains_where(numbers, { x => (x % 2) == 0 }),
+        " ",
+        contains_where(empty, { x => true }),
+    )
+    println(
+        "count ",
+        count_where(numbers, { x => x == 3 }),
+        " ",
+        count_where(empty, { x => true }),
+        " ",
+        count_where(same, { x => x == 4 }),
+    )
+    let words = ["pear", "fig", "apple", "fig"]
+    println(
+        "str index ",
+        index_of_where(words, { word => word == "apple" }) orelse -1,
+        " contains ",
+        contains_where(words, { word => word == "kiwi" }),
+        " count ",
+        count_where(words, { word => word == "fig" }),
+    )
+    let mut points = Array[P].with_cap(&mut memory, 8)
+    push(&mut points, &mut memory, P(key = 2, tag = 0))
+    push(&mut points, &mut memory, P(key = 1, tag = 1))
+    push(&mut points, &mut memory, P(key = 2, tag = 2))
+    push(&mut points, &mut memory, P(key = 1, tag = 3))
+    println(
+        "struct index ",
+        index_of_where(points, { entry => entry.key == 1 }) orelse -1,
+        " count ",
+        count_where(points, { entry => entry.key == 2 }),
+    )
+
+    // reverse
+    let mut five_numbers = clone(&mut memory, [1, 2, 3, 4, 5])
+    let mut four_numbers = clone(&mut memory, [1, 2, 3, 4])
+    reverse(&mut five_numbers)
+    reverse(&mut four_numbers)
+    reverse(&mut empty)
+    reverse(&mut one)
+    show(&five_numbers)
+    show(&four_numbers)
+    println("reverse empty ", empty.len(), " one ", one[0])
+    let mut letters = clone(&mut memory, ["a", "b", "c"])
+    reverse(&mut letters)
+    println(letters[0], " ", letters[1], " ", letters[2])
+
+    // equal
+    let base       = [1, 2, 3]
+    let equal_copy = [1, 2, 3]
+    let differs    = [1, 2, 4]
+    let shorter    = [1, 2]
+    println(
+        "equal ",
+        equal(base, equal_copy),
+        " ",
+        equal(base, differs),
+        " ",
+        equal(base, shorter),
+        " ",
+        equal(empty, empty),
+        " ",
+        equal(empty, one),
+    )
+    let w1 = ["x", "y"]
+    let w2 = ["x", "y"]
+    let w3 = ["x", "z"]
+    println(
+        "equal_where ",
+        equal_where(w1, w2, { left, right => left == right }),
+        " ",
+        equal_where(w1, w3, { left, right => left == right }),
+        " ",
+        equal_where(empty, empty, { left, right => false }),
+    )
+    println("equal nan ", equal(nans, nans))
+
+    // fill
+    let mut zeros = clone(&mut memory, [0, 0, 0])
+    fill(&mut zeros, 9)
+    fill(&mut empty, 1)
+    show(&zeros)
+    println("fill empty ", empty.len())
+    let mut float_zeros = clone(&mut memory, [0.0, 0.0])
+    fill(&mut float_zeros, 2.5)
+    println(float_zeros[0], " ", float_zeros[1])
+
+    // extend
+    let mut dst = Array[int].with_cap(&mut memory, 5)
+    push(&mut dst, &mut memory, 1)
+    extend(&mut dst, &mut memory, base)
+    extend(&mut dst, &mut memory, empty)
+    show(&dst)
+    println("len ", dst.len(), " cap ", dst.cap())
+    extend(&mut dst, &mut memory, one)
+    show(&dst)
+
+    // compact
+    let runs = clone(&mut memory, [1, 1, 2, 2, 2, 3, 1, 1])
+    let mut run_values = Array[int].with_cap(&mut memory, 8)
+    extend(&mut run_values, &mut memory, runs)
+    compact(&mut run_values)
+    show(&run_values)
+    compact(&mut empty)
+    compact(&mut one)
+    let mut deduped = Array[int].with_cap(&mut memory, 4)
+    extend(&mut deduped, &mut memory, same)
+    compact(&mut deduped)
+    println("compact empty ", empty.len(), " one ", one.len(), " all equal ", deduped.len(), " ", deduped[0])
+    let mut word_runs = ["a", "a", "b", "a", "a", "c"].iter().into_array(&mut memory)
+    compact_where(&mut word_runs, { x, y => x == y })
+    println("compact_where ", word_runs.len(), " ", word_runs[0], " ", word_runs[1], " ", word_runs[2])
+
+    // remove_range, truncate
+    let mut cut = clone(&mut memory, [1, 2, 3, 4, 5, 6])
+    remove_range(&mut cut, 1, 3)
+    show(&cut)
+    remove_range(&mut cut, 2, 2)
+    remove_range(&mut cut, 0, 1)
+    show(&cut)
+    remove_range(&mut cut, 2, 3)
+    show(&cut)
+    truncate(&mut cut, 2)
+    truncate(&mut cut, 1)
+    show(&cut)
+    remove_range(&mut cut, 0, 1)
+    truncate(&mut empty, 0)
+    remove_range(&mut empty, 0, 0)
+    remove_range(&mut cut, 0, 0)
+    println("cut ", cut.len(), " empty ", empty.len())
+    let mut fruit = clone(&mut memory, ["fig", "pear", "plum"])
+    remove_range(&mut fruit, 0, 2)
+    println("str cut ", fruit.len(), " ", fruit[0])
+
+    // remove_all, remove_where
+    let mut picks = clone(&mut memory, [3, 1, 3, 3, 2, 3])
+    println("remove_all ", remove_all(&mut picks, 9), " ", remove_all(&mut picks, 3), " ", remove_all(&mut empty, 1))
+    show(&picks)
+    let mut fours = clone(&mut memory, [4, 4, 4])
+    println("all equal ", remove_all(&mut fours, 4), " ", fours.len())
+    let mut figs = clone(&mut memory, ["fig", "pear", "fig"])
+    println("str ", remove_all(&mut figs, "fig"), " ", figs.len(), " ", figs[0])
+    let mut odds = clone(&mut memory, [1, 2, 3, 4, 5, 6])
+    println(
+        "remove_where ",
+        remove_where(&mut odds, { x => (x % 2) == 0 }),
+        " ",
+        remove_where(&mut odds, { x => x > 9 }),
+        " ",
+        remove_where(&mut empty, { _ => true }),
+    )
+    show(&odds)
+    let mut ones = points.iter().into_array(&mut memory)
+    let dropped = remove_where(&mut ones, { entry => entry.key == 2 })
+    println("struct ", dropped, " ", ones.len(), " ", ones[0].tag, " ", ones[1].tag)
+
+    // min_of, max_of, min_by, max_by
+    println("min ", min_of(numbers) orelse -1, " max ", max_of(numbers) orelse -1)
+    println("empty min ", min_of(empty) orelse -1, " max ", max_of(empty) orelse -1)
+    println(
+        "one ",
+        min_of(one) orelse -1,
+        " ",
+        max_of(one) orelse -1,
+        " all equal ",
+        min_of(same) orelse -1,
+        " ",
+        max_of(same) orelse -1,
+    )
+    println("f64 ", min_of(fs) orelse 0.0, " ", max_of(fs) orelse 0.0)
+    println("empty f64 ", min_of(Array[f64].with_cap(&mut memory, 2)) orelse -9.0)
+    let lo = min_by(points, { x, y => x.key < y.key }) orelse P(key = -1, tag = -1)
+    let hi = max_by(points, { x, y => x.key < y.key }) orelse P(key = -1, tag = -1)
+    println("min_by tag ", lo.tag, " max_by tag ", hi.tag, " (first of equals)")
+    let longest  = max_by(words, { x, y => x.len() < y.len() }) orelse "?"
+    let shortest = min_by(words, { x, y => x.len() < y.len() }) orelse "?"
+    println(longest, " ", shortest)
+
+    // binary_search by predicate and by value
+    let sorted = [1, 3, 3, 3, 7, 9]
+    println(
+        "search ",
+        binary_search(sorted.len(), { i => sorted[i] >= 3 }),
+        " ",
+        binary_search(sorted.len(), { i => sorted[i] >= 100 }),
+        " ",
+        binary_search(sorted.len(), { i => sorted[i] >= 0 }),
+    )
+    println("search 0 ", binary_search(0, { i => true }))
+    println(
+        "bsearch ",
+        binary_search(sorted, 3) orelse -1,
+        " ",
+        binary_search(sorted, 1) orelse -1,
+        " ",
+        binary_search(sorted, 9) orelse -1,
+        " ",
+        binary_search(sorted, 4) orelse -1,
+        " ",
+        binary_search(sorted, 0) orelse -1,
+    )
+    println(
+        "bsearch past ",
+        binary_search(sorted, 10) orelse -1,
+        " empty ",
+        binary_search(empty, 1) orelse -1,
+        " one ",
+        binary_search(one, 7) orelse -1,
+        " ",
+        binary_search(one, 8) orelse -1,
+    )
+    let float_items = [0.5, 1.5, 2.5]
+    println("bsearch f64 ", binary_search(float_items, 1.5) orelse -1, " ", binary_search(float_items, 1.0) orelse -1)
+    let word_items = ["ant", "bee", "cat", "dog"]
+    println("search str ", binary_search(word_items.len(), { i => not (word_items[i].len() < 4) }))
+    println(
+        "search str lex ",
+        binary_search(word_items.len(), { i => (word_items[i] == "cat") or (word_items[i] == "dog") }),
+    )
+
+    // is_sorted
+    println(
+        "is_sorted ",
+        is_sorted(sorted),
+        " ",
+        is_sorted(numbers),
+        " ",
+        is_sorted(empty),
+        " ",
+        is_sorted(one),
+        " ",
+        is_sorted(same),
+        " ",
+        is_sorted(float_items),
+    )
+    println(
+        "is_sorted_by ",
+        is_sorted_by(words, { x, y => x.len() < y.len() }),
+        " ",
+        is_sorted_by(word_items, { x, y => x.len() < y.len() }),
+    )
+
+    // sum
+    let fsum = [0.5, 0.25]
+    println("sum ", sum(numbers), " ", sum(empty), " ", sum(one), " ", sum(fsum))
+    println("sum empty f64 ", sum(Array[f64].with_cap(&mut memory, 1)))
+
+    // stable_sort: ints
+    let mut long_sample = clone(&mut memory, [5, 3, 8, 3, 1, 9, 0, 2, 7, 6, 4])
+    stable_sort(&mut long_sample, &mut memory, { x, y => x < y })
+    show(&long_sample)
+    let mut short_sample = clone(&mut memory, [5, 3, 8, 3, 1])
+    stable_sort(&mut short_sample, &mut memory, { x, y => x > y })
+    show(&short_sample)
+    stable_sort(&mut empty, &mut memory, { x, y => x < y })
+    stable_sort(&mut one,   &mut memory, { x, y => x < y })
+    stable_sort(&mut same,  &mut memory, { x, y => x < y })
+    println("sort empty ", empty.len(), " one ", one[0], " all equal ", same[3])
+    let mut two = clone(&mut memory, [2, 1])
+    stable_sort(&mut two, &mut memory, { x, y => x < y })
+    show(&two)
+    let mut ascending = clone(&mut memory, [1, 2, 3, 4, 5, 6, 7])
+    stable_sort(&mut ascending, &mut memory, { x, y => x < y })
+    show(&ascending)
+    let mut descending = clone(&mut memory, [7, 6, 5, 4, 3, 2, 1])
+    stable_sort(&mut descending, &mut memory, { x, y => x < y })
+    show(&descending)
+    // f64
+    let mut sfl = clone(&mut memory, [2.5, -1.0, 0.0, 9.75])
+    stable_sort(&mut sfl, &mut memory, { x, y => x < y })
+    println(sfl[0], " ", sfl[1], " ", sfl[2], " ", sfl[3])
+    // Str, by length: equal lengths keep their order
+    let mut sws = clone(&mut memory, ["ccc", "a", "bb", "d", "ee", "f"])
+    stable_sort(&mut sws, &mut memory, { x, y => x.len() < y.len() })
+    for word in sws { print(word, " ") }
+    println("")
+    // Str, by first letter
+    let mut sal = clone(&mut memory, ["pear", "fig", "apple", "fig", "banana"])
+    stable_sort(&mut sal, &mut memory, { x, y => x.as_bytes()[0] < y.as_bytes()[0] })
+    for word in sal { print(word, " ") }
+    println("")
+    // structs: stable on the key
+    stable_sort(&mut points, &mut memory, { x, y => x.key < y.key })
+    for entry in points { print(entry.key, ":", entry.tag, " ") }
+    println("")
+
+    // stable_sort on 500 random keys from a few values: sorted, and equal keys keep their order
+    let mut g = rand::Rng(123)
+    let big = {
+        let mut keyed = Array[P].with_cap(&mut memory, 500)
+        for i in 0..500 { push(&mut keyed, &mut memory, P(key = rand::intn(&mut g, 7), tag = i)) }
+        stable_sort(&mut keyed, &mut memory, { x, y => x.key < y.key })
+        keyed
+    }
+    let mut ok = true
+    for i in 1..500 {
+        if big[i].key < big[i - 1].key {
+            set ok = false
+        }
+        if (big[i].key == big[i - 1].key) and (big[i].tag < big[i - 1].tag) {
+            set ok = false
+        }
+    }
+    println("big stable ", ok)
+    // the same on ints, against the prelude sort
+    let mut first_set  = Array[int].with_cap(&mut memory, 300)
+    let mut second_set = Array[int].with_cap(&mut memory, 300)
+    for i in 0..300 {
+        let x = rand::range(&mut g, -50, 50)
+        push(&mut first_set, &mut memory, x)
+        push(&mut second_set, &mut memory, x)
+    }
+    stable_sort(&mut first_set, &mut memory, { x, y => x < y })
+    sort(&mut second_set)
+    println("matches sort ", equal(first_set, second_set))
+}

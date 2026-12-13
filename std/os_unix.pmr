@@ -1,0 +1,366 @@
+// The linux and macos side of std/os. It makes POSIX calls directly into libc.
+
+#link("rt_argc")           extern fn rt_argc      ()                                  -> int
+#link("rt_argv")           extern fn rt_argv      (i: int)                            -> *u8
+#link("rt_strlen")         extern fn rt_strlen    (p: *u8)                            -> int
+#link("read")              extern fn c_read       (fd: i32, buf: *mut u8, n: int)     -> int
+#link("write")             extern fn c_write      (fd: i32, buf: *u8, n: int)         -> int
+#link("lseek")             extern fn c_lseek      (fd: i32, offset: int, whence: i32) -> int
+#link("close")             extern fn c_close      (fd: i32)                           -> i32
+#link("unlink")            extern fn c_unlink     (path: *u8)                         -> i32
+#link("rt_file_stat")      extern fn rt_file_stat (path: *u8, size: *mut int, mtime: *mut f64, is_dir: *mut int) -> int
+#link("rt_make_dir")       extern fn rt_make_dir  (path: *u8, perm: int)              -> int
+#link("rt_file_open")      extern fn rt_file_open (path: *u8, mode: int, perm: int)   -> int
+#link("rt_path_kind")      extern fn rt_path_kind (path: *u8, follow: int)            -> int
+#link("rt_list_dir")       extern fn rt_list_dir  (path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_rename")         extern fn rt_rename    (from: *u8, to: *u8)                -> int
+#link("rt_remove_dir")     extern fn rt_remove_dir(path: *u8)                         -> int
+#link("rt_chdir")          extern fn rt_chdir     (path: *u8)                         -> int
+#link("rt_getcwd")         extern fn rt_getcwd    (buf: *mut u8, cap: int)            -> int
+#link("rt_executable")     extern fn rt_executable(buf: *mut u8, cap: int)            -> int
+#link("rt_getenv")         extern fn rt_getenv    (name: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_setenv")         #alloc extern fn rt_setenv(name: *u8, value: *u8) -> int
+#link("rt_temp_dir")       extern fn rt_temp_dir    (buf: *mut u8, cap: int)            -> int
+#link("rt_file_mode")      extern fn rt_file_mode   (path: *u8)                         -> int
+#link("rt_chmod")          extern fn rt_chmod       (path: *u8, mode: int)              -> int
+#link("rt_is_link")        extern fn rt_is_link     (path: *u8)                         -> int
+#link("rt_read_link")      extern fn rt_read_link   (path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_symlink")        extern fn rt_symlink     (target: *u8, link: *u8)            -> int
+#link("rt_fsync")          extern fn rt_fsync       (fd: int)                           -> int
+#link("isatty")            extern fn c_isatty       (fd: i32)                           -> i32
+#link("rt_pipe_cloexec")   extern fn rt_pipe_cloexec(fds: *mut i32)                     -> int
+#link("rt_ignore_sigpipe") extern fn rt_ignore_sigpipe()
+#link("poll")              extern fn c_poll     (fds: *mut Pollfd, n: int, timeout: i32) -> i32
+#link("getpid")            extern fn c_getpid   ()                                       -> i32
+#link("nanosleep")         extern fn c_nanosleep(req: *Timespec, rem: *mut Timespec)     -> i32
+
+struct Timespec { sec: int, nsec: int }
+
+// struct pollfd
+struct Pollfd { fd: i32, events: i16, revents: i16 }
+let POLLIN: i16  = 1
+let POLLOUT: i16 = 4
+
+let SEEK_SET: i32 = 0
+let SEEK_END: i32 = 2
+
+fn arg_count() -> int { return #unsafe rt_argc() }
+
+fn arg(allocator: *mut mem::Allocator, index: int) -> Str {
+    let argument = #unsafe rt_argv(index)
+    return #unsafe Str.from_ptr(argument, #unsafe rt_strlen(argument))
+}
+
+// the path with a nul after it, for C
+fn c_path(path: Str) -> [4096]u8 {
+    assert(path.len() < 4096, "path too long")
+    let mut b = [4096]u8(fill = 0)
+    #unsafe mem::copy(&mut b[0], path.ptr(), path.len())
+    return b
+}
+
+fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let c_string = c_path(path)
+    let fd       = i32(#unsafe rt_file_open(c_string.ptr(), 0, 0))   // close-on-exec: a spawned program does not get it
+    if fd < 0 then return none
+    let size = #unsafe c_lseek(fd, 0, SEEK_END)
+    if (size < 0) or ((#unsafe c_lseek(fd, 0, SEEK_SET)) < 0) {
+        #unsafe c_close(fd)
+        return none
+    }
+    let mut buf = Array[u8].try_with_len(mut allocator, size) orelse {
+        #unsafe c_close(fd)
+        return none
+    }
+    let mut got = 0
+    while got < size {
+        // read may stop short of n: go on from where it stopped
+        let r = #unsafe c_read(fd, &mut buf[got], size - got)
+        if r <= 0 {
+            buf.free(mut allocator)
+            #unsafe c_close(fd)
+            return none
+        }
+        set got += r
+    }
+    #unsafe c_close(fd)
+    return some(buf)
+}
+
+fn file_len(path: Str) -> int {
+    let info = file_info(path) orelse return -1
+    return info.size
+}
+
+fn file_time(path: Str) -> ?f64 {
+    let info = file_info(path) orelse return none
+    return some(info.mtime)
+}
+
+fn file_info(path: Str) -> ?FileInfo {
+    let c_string = c_path(path)
+    let mut size      = 0
+    let mut mtime     = 0.0
+    let mut directory = 0
+    if (#unsafe rt_file_stat(c_string.ptr(), &mut size, &mut mtime, &mut directory)) == 0 then return none
+    return some(FileInfo(size = size, mtime = mtime, is_dir = directory != 0))
+}
+
+fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int) -> ?Array[u8] {
+    let c_string = c_path(path)
+    let fd       = i32(#unsafe rt_file_open(c_string.ptr(), 0, 0))
+    if fd < 0 then return none
+    if (#unsafe c_lseek(fd, offset, SEEK_SET)) < 0 {
+        #unsafe c_close(fd)
+        return none
+    }
+    let mut buf = Array[u8].try_with_len(mut allocator, length) orelse {
+        #unsafe c_close(fd)
+        return none
+    }
+    let mut got = 0
+    while got < length {
+        let r = #unsafe c_read(fd, &mut buf[got], length - got)
+        if r < 0 {
+            buf.free(mut allocator)
+            #unsafe c_close(fd)
+            return none
+        }
+        if r == 0 then break   // the end of the file
+        set got += r
+    }
+    #unsafe c_close(fd)
+    mut buf.resize(mut allocator, got)
+    return some(buf)
+}
+
+fn new_dir(path: Str, perm: int) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_make_dir(c_string.ptr(), perm)) != 0
+}
+
+fn put_file(path: Str, data: []u8, perm: int) -> bool {
+    let c_string = c_path(path)
+    let fd       = i32(#unsafe rt_file_open(c_string.ptr(), 1, perm))   // close-on-exec
+    if fd < 0 then return false
+    let mut done = 0
+    while done < data.len() {
+        let w = #unsafe c_write(fd, #unsafe mem::at(data.ptr(), done), data.len() - done)
+        if w <= 0 then break
+        set done += w
+    }
+    return ((#unsafe c_close(fd)) == 0) and (done == data.len())
+}
+
+fn delete_file(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe c_unlink(c_string.ptr())) == 0
+}
+
+fn stdin_bytes(allocator: *mut mem::Allocator) -> Str {
+    let mut buf    = Array[u8].with_len(mut allocator, 65536)
+    let mut filled = 0
+    loop {
+        if filled == buf.len() {
+            let mut bigger = Array[u8].with_len(mut allocator, 2 * filled)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], filled)
+            set buf = bigger
+        }
+        let r = #unsafe c_read(0, &mut buf[filled], buf.len() - filled)
+        if r <= 0 then break
+        set filled += r
+    }
+    return Str.from_bytes(buf.slice(0, filled))
+}
+
+fn pause(seconds: f64) {
+    if seconds <= 0.0 then return
+    let sec      = int(floor(seconds))
+    let duration = Timespec(sec = sec, nsec = int((seconds - f64(sec)) * 1000000000.0))
+    let mut rest = Timespec(sec = 0, nsec = 0)
+    #unsafe c_nanosleep(duration, &mut rest)
+}
+
+// 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
+fn path_kind(path: Str, follow: bool) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_path_kind(c_string.ptr(), if follow then 1 else 0)
+}
+
+// the entries as repeated 'd' or 'f', the name, a nul; none when path is no folder
+fn dir_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let c_string = c_path(path)
+    let mut buf = Array[u8].try_with_len(mut allocator, 4096) orelse return
+    loop {
+        let length = #unsafe rt_list_dir(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 {
+            buf.free(mut allocator)
+            return none
+        }
+        if length <= buf.len() {
+            mut buf.resize(mut allocator, length)
+            return some(buf)
+        }
+        buf.free(mut allocator)
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return   // it did not fit: ask again with room
+    }
+}
+
+fn move_path(from: Str, destination: Str) -> bool {
+    let a = c_path(from)
+    let b = c_path(destination)
+    return (#unsafe rt_rename(a.ptr(), b.ptr())) != 0
+}
+
+fn delete_dir(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_remove_dir(c_string.ptr())) != 0
+}
+
+fn set_cwd(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_chdir(c_string.ptr())) != 0
+}
+
+fn exe_path(allocator: *mut mem::Allocator) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 1024) orelse return
+    loop {
+        let length = #unsafe rt_executable(&mut buf[0], buf.len())
+        if length < 0 {
+            buf.free(mut allocator)
+            return none
+        }
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        buf.free(mut allocator)
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+fn get_cwd(allocator: *mut mem::Allocator) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 1024) orelse return
+    loop {
+        let length = #unsafe rt_getcwd(&mut buf[0], buf.len())
+        if length < 0 {
+            buf.free(mut allocator)
+            return none
+        }
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        buf.free(mut allocator)
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+fn fd_is_tty(fd: int) -> bool { return (#unsafe c_isatty(i32(fd))) == 1 }
+
+fn env_get(allocator: *mut mem::Allocator, name: Str) -> ?Str {
+    let c_string = c_path(name)
+    let mut buf = Array[u8].try_with_len(mut allocator, 256) orelse return
+    loop {
+        let length = #unsafe rt_getenv(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 {
+            buf.free(mut allocator)
+            return none
+        }
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        buf.free(mut allocator)
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+#alloc fn env_set(name: Str, value: Str) -> bool {
+    let a = c_path(name)
+    let b = c_path(value)
+    return (#unsafe #alloc rt_setenv(a.ptr(), b.ptr())) != 0
+}
+
+fn tmp_dir(allocator: *mut mem::Allocator) -> Str {
+    let mut buf = Array[u8].with_len(mut allocator, 1024)
+    loop {
+        let length = #unsafe rt_temp_dir(&mut buf[0], buf.len())
+        if length < buf.len() then return Str.from_bytes(buf.slice(0, length))
+        set buf = Array[u8].with_len(mut allocator, length + 1)
+    }
+}
+
+// the file calls under File: a descriptor; mode 0 read, 1 create, 2 append; perm for a file it makes
+fn fh_open(path: Str, mode: int, perm: int) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_file_open(c_string.ptr(), mode, perm)
+}
+
+fn fh_read(h: int, buf: *mut u8, count: int) -> int { return #unsafe c_read(i32(h), mut buf, count) }
+
+fn fh_write(h: int, data: *u8, count: int) -> int { return #unsafe c_write(i32(h), data, count) }
+
+// from: 0 start, 1 current, 2 end
+fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe c_lseek(i32(h), offset, i32(from)) }
+
+fn fh_close(h: int) -> bool { return (#unsafe c_close(i32(h))) == 0 }
+
+// permissions and links: the mode bits or -1; done or not; where a link points, none when it can't be read
+fn fs_mode(path: Str) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_file_mode(c_string.ptr())
+}
+
+fn fs_chmod(path: Str, mode: int) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_chmod(c_string.ptr(), mode)) != 0
+}
+
+fn fs_is_link(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_is_link(c_string.ptr())) != 0
+}
+
+fn fs_read_link(allocator: *mut mem::Allocator, path: Str) -> ?Str {
+    let c_string = c_path(path)
+    let mut buf = Array[u8].try_with_len(mut allocator, 256) orelse return
+    loop {
+        let length = #unsafe rt_read_link(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 {
+            buf.free(mut allocator)
+            return none
+        }
+        if length <= buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        buf.free(mut allocator)
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return
+    }
+}
+
+fn fs_symlink(target: Str, link: Str) -> bool {
+    let c_target = c_path(target)
+    let c_link   = c_path(link)
+    return (#unsafe rt_symlink(c_target.ptr(), c_link.ptr())) != 0
+}
+
+fn fh_sync(h: int) -> bool { return (#unsafe rt_fsync(h)) != 0 }
+
+// a new file to write, only when nothing is at path: the descriptor, -2 when something is there, -1 on failure
+fn fh_create_new(path: Str, perm: int) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_file_open(c_string.ptr(), 3, perm)
+}
+
+// a pipe whose ends a spawned program does not get, read then write; the runtime makes it, since macos has no
+// pipe2 and fcntl is variadic
+fn fh_pipe() -> ?[2]int {
+    let mut raw = [2]i32(fill = -1)
+    if (#unsafe rt_pipe_cloexec(&mut raw[0])) != 0 then return none
+    #unsafe rt_ignore_sigpipe()
+    return some([2]int[int(raw[0]), int(raw[1])])
+}
+
+// whether read returns at once: poll with no wait; a poll error is left for read to report
+fn fh_readable(h: int) -> bool {
+    let mut poll = Pollfd(fd = i32(h), events = POLLIN, revents = 0)
+    return (#unsafe c_poll(&mut poll, 1, 0)) != 0
+}
+
+// whether a write of up to PIPE_BUF bytes returns at once: poll with no wait; a poll error is left for write
+fn fh_writable(h: int) -> bool {
+    let mut poll = Pollfd(fd = i32(h), events = POLLOUT, revents = 0)
+    return (#unsafe c_poll(&mut poll, 1, 0)) != 0
+}
+
+fn process_id() -> int { return int(#unsafe c_getpid()) }

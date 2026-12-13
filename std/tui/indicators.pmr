@@ -1,0 +1,318 @@
+// ---- spinners ----
+
+// The look of a spinner: each kind has its own frames, which it cycles through at a speed that suits them.
+pub enum Spinner { Line, Dot, MiniDot, Jump, Pulse, Points, Globe, Moon, Monkey, Meter, Hamburger, Ellipsis }
+
+// Every kind of Spinner, in the order of the enum, for a program that lists them.
+pub let SPINNERS = [
+    Spinner.Line,
+    Spinner.Dot,
+    Spinner.MiniDot,
+    Spinner.Jump,
+    Spinner.Pulse,
+    Spinner.Points,
+    Spinner.Globe,
+    Spinner.Moon,
+    Spinner.Monkey,
+    Spinner.Meter,
+    Spinner.Hamburger,
+    Spinner.Ellipsis,
+]
+
+// the frames of a kind and how many a second it shows
+struct SpinFrames { frames: Array[Str], fps: f64 }
+
+// in the order of SPINNERS
+let SPIN_SETS = [
+    SpinFrames(frames = ["|", "/", "-", "\\"], fps = 10.0),
+    SpinFrames(frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"], fps = 10.0),
+    SpinFrames(frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], fps = 12.0),
+    SpinFrames(frames = ["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"], fps = 10.0),
+    SpinFrames(frames = ["█", "▓", "▒", "░"], fps = 8.0),
+    SpinFrames(frames = ["∙∙∙", "●∙∙", "∙●∙", "∙∙●"], fps = 7.0),
+    SpinFrames(frames = ["🌍", "🌎", "🌏"], fps = 4.0),
+    SpinFrames(frames = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"], fps = 8.0),
+    SpinFrames(frames = ["🙈", "🙉", "🙊"], fps = 3.0),
+    SpinFrames(frames = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰", "▰▰▱", "▰▱▱", "▱▱▱"], fps = 7.0),
+    SpinFrames(frames = ["☱", "☲", "☴", "☲"], fps = 3.0),
+    SpinFrames(frames = ["", ".", "..", "..."], fps = 3.0),
+]
+
+fn spin_index(kind: Spinner) -> int {
+    return if kind as Spinner.{
+        Line      => 0
+        Dot       => 1
+        MiniDot   => 2
+        Jump      => 3
+        Pulse     => 4
+        Points    => 5
+        Globe     => 6
+        Moon      => 7
+        Monkey    => 8
+        Meter     => 9
+        Hamburger => 10
+        Ellipsis  => 11
+    }
+}
+
+// The text of the frame that a Spinner of this kind shows at time elapsed, in seconds on the program's clock
+// (os::now()). The same elapsed always gives the same frame.
+pub fn spinner_frame(kind: Spinner, elapsed: f64) -> Str {
+    let spin_set = &SPIN_SETS[spin_index(kind)]
+    return spin_set.frames[int(max(elapsed, 0.0) * spin_set.fps) % len(spin_set.frames)]
+}
+
+// Draws the spinner frame for time elapsed at x, y. Returns the x just after it.
+pub fn spinner(frame: *mut Frame, x: int, y: int, kind: Spinner, elapsed: f64, style: Style = Style()) -> int {
+    return put(mut frame, x, y, spinner_frame(kind, elapsed), style = style)
+}
+
+// ---- help line ----
+
+// Draws key and description pairs on r's first row, like "q quit • ? more". Returns the x just after the last
+// thing drawn.
+// pairs alternates key and description: key, description, key, description, and so on. Each key is drawn in the
+// key style and everything else in style. Pairs that do not fit in r are left out, and the line then ends in "…".
+pub fn help(frame: *mut Frame, r: Rect, pairs: []Str, style: ?Style = none, key: ?Style = none) -> int {
+    let style = style orelse frame.theme.muted
+    let key   = key   orelse frame.theme.text
+    let end   = r.x + r.w
+    let mut next_x     = r.x
+    let mut pair_start = 0
+    while (pair_start + 1) < len(pairs) {
+        let lead = if pair_start > 0 then 3 else 0
+        let need = lead + str_width(pairs[pair_start]) + 1 + str_width(pairs[pair_start + 1])
+        let last = (pair_start + 3) >= len(pairs)
+        // room for the "…" unless this is the last item
+        if ((next_x + need) + (if last then 0 else 2)) > end {
+            if (next_x + 1) <= end {
+                set next_x = help_part(mut frame, r, next_x, "…", style)
+            }
+            return next_x
+        }
+        if pair_start > 0 {
+            set next_x = help_part(mut frame, r, next_x, " • ", style)
+        }
+        set next_x = help_part(mut frame, r, next_x, pairs[pair_start], key)
+        set next_x = help_part(mut frame, r, next_x + 1, pairs[pair_start + 1], style)
+        set pair_start += 2
+    }
+    return next_x
+}
+
+// s at x on r's first row, cut to r: the x after it
+fn help_part(frame: *mut Frame, r: Rect, x: int, label: Str, style: Style) -> int {
+    let room = (r.x + r.w) - x
+    if room <= 0 then return x
+    text(mut frame, Rect(x = x, y = r.y, w = room, h = 1), label, style = style)
+    return x + min(str_width(label), room)
+}
+
+// ---- paginator ----
+
+// Shows which page the program is on among count pages, on r's first row. page counts from 0.
+// Returns the x just after what was drawn.
+// By default there is one dot per page: the current page's dot is drawn in active and the others in style.
+// With dots = false, it shows the text "n/m" in style instead.
+pub fn paginator(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    page:      int,
+    count:     int,
+    dots:   bool   = true,
+    style:  ?Style = none,
+    active: ?Style = none,
+) -> int {
+    let active = active orelse frame.theme.strong
+    let style  = style  orelse frame.theme.muted
+    if (r.h <= 0) or (r.w <= 0) then return r.x
+    let row = Rect(x = r.x, y = r.y, w = r.w, h = 1)
+    let mut next_x = r.x
+    if not dots then return put_in(mut frame, next_x, r.y, fmt(mut allocator, page + 1, "/", count), style, row)
+    for i in 0..count {
+        set next_x = put_in(
+            mut frame,
+            next_x,
+            r.y,
+            if i == page then "•" else "○",
+            if i == page then active else style,
+            row,
+        )
+    }
+    return next_x
+}
+
+// ---- badge ----
+
+// " label " in style, a tag such as a title or a count: tui::badge(&mut f, x, y, "New", style = s).
+// Returns the x just after it. Left out, style is the theme's selected style in bold.
+pub fn badge(frame: *mut Frame, x: int, y: int, label: Str, style: ?Style = none) -> int {
+    let style = style orelse frame.theme.selected.bold()
+    return put(
+        mut frame,
+        put(mut frame, put(mut frame, x, y, " ", style = style), y, label, style = style),
+        y,
+        " ",
+        style = style,
+    )
+}
+
+// progress (0 to 1) eased, slow at both ends and quick in the middle (cubic): for a bar or a slide that moves
+// with time. Outside 0 to 1 it is clamped.
+pub fn ease(progress: f64) -> f64 {
+    let x = clamp(progress, 0.0, 1.0)
+    return if x < 0.5 then 4.0 * x * x * x else 1.0 - (pow((-2.0 * x) + 2.0, 3.0) / 2.0)
+}
+
+// ---- toast ----
+
+// A corner of an area, for placing a toast.
+pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+
+// A short note in a corner of area, which shows for life seconds. age is how many seconds ago it was first shown.
+// Returns true while the toast is showing. It stays above what is drawn after it, popups included.
+// The program counts age from its own clock, and stops calling toast when it returns false.
+// In the last fade seconds the text sinks into the box's color if style has 24-bit colors for both the text and the
+// box. Otherwise there is no fade, and the toast simply ends at life.
+pub fn toast(
+    frame: *mut Frame,
+    area:  Rect,
+    text:  Str,
+    age:   f64,
+    life:   f64    = 2.0,
+    fade:   f64    = 0.5,
+    corner: Corner = Corner.BottomRight,
+    style:  ?Style = none,
+) -> bool {
+    let style = style orelse frame.theme.note
+    if (age < 0.0) or (age >= life) or (area.h <= 0) or (area.w <= 0) then return false
+    let w      = min(str_width(text) + 2, area.w)
+    let right  = (area.x + area.w) - w
+    let bottom = (area.y + area.h) - 1
+    let box    = if corner as Corner.{
+        TopLeft     => Rect(x = area.x, y = area.y, w = w, h = 1)
+        TopRight    => Rect(x = right, y = area.y, w = w, h = 1)
+        BottomLeft  => Rect(x = area.x, y = bottom, w = w, h = 1)
+        BottomRight => Rect(x = right, y = bottom, w = w, h = 1)
+    }
+    let cell = faded(style, life - age, fade)
+    overlay(mut frame, box, {
+        fill(mut frame, box, cell)
+        put_in(mut frame, box.x + 1, box.y, text, cell, Rect(x = box.x + 1, y = box.y, w = max(box.w - 2, 0), h = 1))
+    })
+    return true
+}
+
+// style as a toast with left seconds to go shows it: in the last fade seconds its text sinks into its box's color,
+// when both are 24-bit
+fn faded(style: Style, left: f64, fade: f64) -> Style {
+    if (fade > 0.0) and (left < fade) and ((style.fg & RGB) != 0) and ((style.bg & RGB) != 0) {
+        return style.fg(blend(style.bg, style.fg, left / fade))
+    }
+    return style
+}
+
+// ---- breadcrumbs and status bar ----
+
+// Draws parts on r's first row as a path, joined by sep: "home › docs › guide". The last part is drawn in last
+// and the rest, seps included, in style: by default the theme's strong and muted. Returns the index of the part clicked, if one was.
+// When the path is wider than r, the first parts give way to "…" from the left, so the end of the path shows; a
+// last part that is wider than r alone is cut at r's right edge.
+pub fn breadcrumbs(
+    frame: *mut Frame,
+    r:     Rect,
+    parts: []Str,
+    sep:   Str    = " › ",
+    style: ?Style = none,
+    last:  ?Style = none,
+) -> ?int {
+    let style = style orelse frame.theme.muted
+    let last  = last  orelse frame.theme.strong
+    let count = len(parts)
+    if (count == 0) or (r.w <= 0) or (r.h <= 0) then return none
+    let row       = Rect(x = r.x, y = r.y, w = r.w, h = 1)
+    let sep_width = str_width(sep)
+    // the first part shown: the earliest one from which the rest, after a "…" when parts are left out, fits
+    let shown = {
+        let mut first = count - 1
+        let mut need  = str_width(parts[count - 1])
+        while first > 0 {
+            let more = need + sep_width + str_width(parts[first - 1])
+            let lead = if first > 1 then 1 + sep_width else 0
+            if (more + lead) > r.w then break
+            set need = more
+            set first -= 1
+        }
+        // a last part too wide for the "…" goes alone
+        struct(first = first, ellipsis = (first > 0) and ((need + 1 + sep_width) <= r.w))
+    }
+    let first = shown.first
+    let mut picked: ?int = none
+    let mut x            = row.x
+    if shown.ellipsis {
+        set x = put_in(mut frame, x, row.y, "…", style, row)
+        set x = put_in(mut frame, x, row.y, sep, style, row)
+    }
+    for i in first..count {
+        let part = Rect(x = x, y = row.y, w = min(str_width(parts[i]), max((row.x + row.w) - x, 0)), h = 1)
+        if clicked(mut frame, part) {
+            set picked = some(i)
+        }
+        set x = put_in(mut frame, x, row.y, parts[i], if i == (count - 1) then last else style, row)
+        if i < (count - 1) {
+            set x = put_in(mut frame, x, row.y, sep, style, row)
+        }
+    }
+    return picked
+}
+
+let NO_SEGMENTS: Array[Span] = []
+
+// A bar on r's first row filled with style (the theme's selected by default), with left at its left end, right at its right end, and center in the
+// middle. Each span's own style is laid over the bar's: its colors where it has some, and the attributes of both.
+// Where left and right meet, left wins; center shows only where it fits between them with a cell to spare on each
+// side.
+// cost: no allocation
+pub fn status_bar(
+    frame: *mut Frame,
+    r:     Rect,
+    left:  []Span,
+    center: Slice[Span] = NO_SEGMENTS,
+    right:  Slice[Span] = NO_SEGMENTS,
+    style:  ?Style      = none,
+) {
+    let style = style orelse frame.theme.selected
+    if (r.w <= 0) or (r.h <= 0) then return
+    let row = Rect(x = r.x, y = r.y, w = r.w, h = 1)
+    fill(mut frame, row, style)
+    let right_w  = segment_width(right)
+    let right_x  = max((row.x + row.w) - right_w, row.x)
+    let left_end = segment(mut frame, row.x, row.y, left, style, row)
+    // what left covers, right gives up
+    let right_clip = max(right_x, left_end)
+    segment(mut frame, right_x, row.y, right, style, Rect(
+        x = right_clip,
+        y = row.y,
+        w = (row.x + row.w) - right_clip,
+        h = 1,
+    ))
+    let center_w = segment_width(center)
+    let center_x = row.x + ((row.w - center_w) / 2)
+    if (center_x > left_end) and ((center_x + center_w) < right_x) {
+        segment(mut frame, center_x, row.y, center, style, row)
+    }
+}
+
+fn segment_width(items: []Span) -> int {
+    let mut total = 0
+    for item in items { set total += str_width(item.text) }
+    return total
+}
+
+// items one after another from x on row y, each over base, cut to clip: the x after the last
+fn segment(frame: *mut Frame, x: int, y: int, items: []Span, base: Style, clip: Rect) -> int {
+    let mut next_x = x
+    for item in items { set next_x = put_in(mut frame, next_x, y, item.text, mixed(base, item.style), clip) }
+    return next_x
+}

@@ -1,0 +1,15 @@
+// std/json: the writer panics when a value in an object has no key
+import "std/json"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut w = json::Writer(&mut memory, 0)
+    json::object(&mut w, {
+        json::field(&mut w, "a", 1)
+        println("before")
+        json::write(&mut w, 2)
+    })
+    println("not reached")
+}

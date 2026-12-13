@@ -1,0 +1,160 @@
+fn same_style(a: Style, b: Style) -> bool {
+    let same_line = (a.underline_style == b.underline_style) and (a.underline_color == b.underline_color)
+    return (a.fg == b.fg) and (a.bg == b.bg) and (a.attrs == b.attrs) and same_line
+}
+
+// the spans' texts joined by |
+fn texts(allocator: *mut mem::Allocator, runs: []Span) -> Str {
+    let mut out = String.with_cap(mut allocator, 64)
+    for i, run in runs {
+        if i > 0 {
+            mut out.push(mut allocator, c'|')
+        }
+        mut out.push_str(mut allocator, run.text)
+    }
+    return out.as_str()
+}
+
+#alloc fn test_ansi_plain_text_and_newlines() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "ansi")
+    let mut memory = mut arena.allocator()
+    assert(spans_from_ansi(&mut memory, "").len() == 0)
+    let plain = spans_from_ansi(&mut memory, "one\ntwo")
+    assert(texts(&mut memory, plain) == "one\ntwo")
+    assert(same_style(plain[0].style, Style()))
+    // the base style is where a reset goes back to
+    let base   = Style().fg(WHITE)
+    let styled = spans_from_ansi(&mut memory, "a\x1b[31mb\x1b[0mc\x1b[mx", base = base)
+    assert(texts(&mut memory, styled) == "a|b|c|x")
+    assert(same_style(styled[0].style, base))
+    assert(same_style(styled[1].style, Style().fg(RED)))
+    assert(same_style(styled[2].style, base))
+    assert(same_style(styled[3].style, base))
+}
+
+#alloc fn test_ansi_attributes_on_and_off() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "ansi")
+    let mut memory = mut arena.allocator()
+    let runs = spans_from_ansi(&mut memory, "\x1b[1;2;3;4;7;9ma\x1b[22mb\x1b[23;24mc\x1b[27;29md")
+    assert(texts(&mut memory, runs) == "a|b|c|d")
+    assert(same_style(runs[0].style, Style().bold().dim().italic().underline().reverse().strike()))
+    assert(same_style(runs[1].style, Style().italic().underline().reverse().strike()))
+    assert(same_style(runs[2].style, Style().reverse().strike()))
+    assert(same_style(runs[3].style, Style()))
+    // 4:3 (curly) is an underline, 4:0 takes it off
+    let curly = spans_from_ansi(&mut memory, "\x1b[4:3ma\x1b[4:0mb")
+    assert(same_style(curly[0].style, Style().underline(kind = UnderlineStyle.Curly)))
+    assert(same_style(curly[1].style, Style()))
+}
+
+#alloc fn test_ansi_colors() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "ansi")
+    let mut memory = mut arena.allocator()
+    let named = spans_from_ansi(&mut memory, "\x1b[32;44ma\x1b[91;103mb\x1b[39mc\x1b[49md")
+    assert(same_style(named[0].style, Style().fg(GREEN).bg(BLUE)))
+    assert(same_style(named[1].style, Style().fg(BRIGHT_RED).bg(BRIGHT_YELLOW)))
+    assert(same_style(named[2].style, Style().bg(BRIGHT_YELLOW)))
+    assert(same_style(named[3].style, Style()))
+    let extended = spans_from_ansi(&mut memory, "\x1b[38;5;208;48;2;1;2;3ma\x1b[1;38;2;10;20;30mb")
+    assert(same_style(extended[0].style, Style().fg(color(208)).bg(rgb(1, 2, 3))))
+    assert(same_style(extended[1].style, Style().fg(rgb(10, 20, 30)).bg(rgb(1, 2, 3)).bold()))
+    // the colon forms, with and without the color space, and an underline color
+    let colon = spans_from_ansi(&mut memory, "\x1b[38:2::9:8:7ma\x1b[48:2:4:5:6mb\x1b[38:5:3;58:5:9;1mc")
+    assert(same_style(colon[0].style, Style().fg(rgb(9, 8, 7))))
+    assert(same_style(colon[1].style, Style().fg(rgb(9, 8, 7)).bg(rgb(4, 5, 6))))
+    assert(same_style(colon[2].style, Style().fg(color(3)).bg(rgb(4, 5, 6)).bold().underline_color(color(9))))
+    // 21 is a double line, 4:5 dashed, 59 takes the underline color back to the base
+    let lines = spans_from_ansi(&mut memory, "\x1b[21;58;2;1;2;3ma\x1b[4:5;59mb")
+    assert(same_style(lines[0].style, Style().underline(kind = UnderlineStyle.Double).underline_color(rgb(1, 2, 3))))
+    assert(same_style(lines[1].style, Style().underline(kind = UnderlineStyle.Dashed)))
+    // a 256 color past the palette is clamped; a cut extended color ends the sequence
+    let broken = spans_from_ansi(&mut memory, "\x1b[38;5;999ma\x1b[0;38;2;1mb")
+    assert(same_style(broken[0].style, Style().fg(color(255))))
+    assert(same_style(broken[1].style, Style()))
+}
+
+#alloc fn test_ansi_other_sequences_are_dropped() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "ansi")
+    let mut memory = mut arena.allocator()
+    // cursor moves, clear line, private modes, a charset choice, keypad mode
+    let moves = spans_from_ansi(&mut memory, "a\x1b[2Kb\x1b[10;5Hc\x1b[?25ld\x1b(Be\x1b=f")
+    assert(texts(&mut memory, moves) == "a|b|c|d|e|f")
+    // a private SGR-like sequence is not an SGR
+    let private = spans_from_ansi(&mut memory, "\x1b[>4;2mx")
+    assert(same_style(private[0].style, Style()))
+    // OSC 8 links ended by ST or BEL, a title, a DCS string
+    let link = spans_from_ansi(
+        &mut memory,
+        "\x1b]8;;http://x.y/é\x1b\\link\x1b]8;;\x1b\\ \x1b]0;title\x07t\x1bPq#0\x1b\\d",
+    )
+    assert(texts(&mut memory, link) == "link| |t|d")
+    // cut short at the end: nothing of it shows
+    assert(texts(&mut memory, spans_from_ansi(&mut memory, "a\x1b[31")) == "a")
+    assert(texts(&mut memory, spans_from_ansi(&mut memory, "a\x1b")) == "a")
+    assert(texts(&mut memory, spans_from_ansi(&mut memory, "a\x1b]8;;http")) == "a")
+    // broken in the middle: the text after it stays, and so does a code point after a lone esc
+    assert(texts(&mut memory, spans_from_ansi(&mut memory, "a\x1b[3\nb")) == "a|\nb")
+    assert(texts(&mut memory, spans_from_ansi(&mut memory, "a\x1bé")) == "a|é")
+}
+
+#alloc fn test_ansi_spans_wrap_with_their_newlines() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "ansi")
+    let mut memory = mut arena.allocator()
+    let runs  = spans_from_ansi(&mut memory, "\x1b[1mab\ncd\x1b[0m ef")
+    let lines = wrap_spans(&mut memory, runs, 10)
+    assert(len(lines) == 2)
+    assert(lines[0][0].text == "ab")
+    assert(same_style(lines[0][0].style, Style().bold()))
+    assert(texts(&mut memory, lines[1]) == "cd| ef")
+}
+
+// the foreground color of the screen's cell at x, y after the last show
+fn fg_at(terminal: *Terminal, x: int, y: int) -> u32 { return terminal.front[(y * terminal.w) + x].fg }
+
+#alloc fn test_pager_shows_ansi_colors() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "ansi pager")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 8, 2)
+    let mut state    = ScrollState()
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    // the red runs on into the next line, and wraps at the scrollbar's column
+    pager(&mut frame, &mut memory, frame.area, "\x1b[31mab\x1b]0;t\x07\ncdefghijk\x1b[0m\nl", &mut state, ansi = true)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "ab     █\ncdefghi│")
+    assert(fg_at(&terminal, 0, 0) == RED)
+    assert(fg_at(&terminal, 6, 1) == RED)
+    // scrolled to the end: the last red piece, then plain text
+    feed(&mut terminal, "\x1b[F")
+    let mut scrolled = Frame(&mut memory, &mut terminal)
+    pager(&mut scrolled, &mut memory, scrolled.area, "\x1b[31mab\ncdefghijk\x1b[0m\nl", &mut state, ansi = true)
+    show(&mut scrolled)
+    assert(dump(&terminal, &mut memory) == "jk     │\nl      █")
+    assert(fg_at(&terminal, 0, 0) == RED)
+    assert(fg_at(&terminal, 0, 1) == 0)
+    close(own terminal)
+}
+
+#alloc fn test_log_view_shows_ansi_colors() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "ansi log")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 2)
+    let log = {
+        let mut log = Log(&mut memory, 10)
+        mut log.push("\x1b[32mok\x1b[0m done")
+        mut log.push("plain \x1b[1Kline")
+        log
+    }
+    let mut state = LogState()
+    let mut frame = Frame(&mut memory, &mut terminal)
+    log_view(&mut frame, frame.area, &log, &mut state, ansi = true)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "ok done\nplain line")
+    assert(fg_at(&terminal, 0, 0) == GREEN)
+    assert(fg_at(&terminal, 3, 0) == 0)
+    // without ansi the escape bytes are not interpreted
+    let mut raw = Frame(&mut memory, &mut terminal)
+    log_view(&mut raw, raw.area, &log, &mut state)
+    show(&mut raw)
+    assert(fg_at(&terminal, 0, 0) == 0)
+    close(own terminal)
+}

@@ -1,0 +1,16 @@
+// a view of read-only data stays read-only: it is a Slice[T], and no binding or return makes its elements writable
+fn view(a: Slice[int]) -> Slice[int, mut] {
+    return a.slice(0, 1)   // error: expected Slice[int, mut], found Slice[int]
+}
+
+fn keep(a: Slice[int]) -> Slice[int, mut] {
+    let s = a.slice(0, 1)
+    return s   // error: expected Slice[int, mut], found Slice[int]
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    let mut w = a.slice(1, 3)          // fine: a Slice[int] in a let mut
+    set w[0]     = 9                   // error: w is a Slice[int]: its elements are read-only
+    let own_view = mut a.slice(0, 1)   // error: cannot take &mut of a
+}

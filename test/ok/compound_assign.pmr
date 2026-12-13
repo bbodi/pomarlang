@@ -1,0 +1,81 @@
+// set x += 1 and friends: checked like the operator they stand for, up to the limit of the type, on locals, fields, elements and statics.
+struct Acc { small: i16, big: u64 }
+#unsafe let mut total: u8 = 250
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut a: u8        = 250
+    set a += 5
+    println("u8 ", a)
+    set a -= 255
+    println("u8 ", a)
+    set a += 100
+    set a *= 2
+    println("u8 ", a)
+    set a /= 3
+    println("u8 ", a)
+
+    let mut b: i8 = -100
+    set b -= 28
+    println("i8 ", b)
+    set b += 127
+    println("i8 ", b)
+    set b *= -127
+    println("i8 ", b)
+    set b /= -1
+    println("i8 ", b)
+
+    let mut big_signed: i64 = 3037000499
+    set big_signed *= 3037000499
+    println("i64 ", big_signed)
+    set big_signed -= 4611686018427387904
+    println("i64 ", big_signed)
+
+    let mut big_unsigned: u64 = 18446744073709551614
+    set big_unsigned += 1
+    println("u64 ", big_unsigned)
+    set big_unsigned /= 2
+    println("u64 ", big_unsigned)
+
+    let mut acc = Acc(small = 0, big = 1)
+    set acc.small += 32767
+    set acc.big *= 4294967296
+    println("fields ", acc.small, " ", acc.big)
+    set acc.small -= 32767
+    set acc.small -= 32767
+    set acc.small -= 1
+    println("fields ", acc.small)
+
+    let mut arr = Array[u16].with_len(&mut memory, 3)
+    set arr[0] += 65535
+    set arr[1] += 1
+    set arr[1] *= 65535
+    set arr[2] -= 0
+    println("array ", arr[0], " ", arr[1], " ", arr[2])
+
+    #unsafe set total += 5
+    println("static ", total)
+    #unsafe set total -= 255
+    println("static ", total)
+
+    // the right side may be narrower: it widens
+    let mut wide: i64 = 1000
+    let small: u8 = 255
+    set wide += small
+    set wide *= small
+    println("widened rhs ", wide)
+    let mut float_total: f64 = 0.5
+    let single: f32 = 0.25
+    set float_total += single
+    set float_total *= 4
+    println("float ", float_total)
+
+    // a running sum that stays inside u16: 0 + 1 + ... + 255
+    let mut sum: u16 = 0
+    for i in 0..256 { set sum += #cast(u16, i) }
+    println("sum ", sum)
+    let mut down: i16 = 32767
+    for i in 0..32767 { set down -= 1 }
+    println("down ", down)
+}

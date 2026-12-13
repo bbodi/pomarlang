@@ -1,0 +1,55 @@
+// 05: pointers and call-site mutation marks
+//
+// pomar run tour/05_pointers_and_mutation.pmr
+
+struct Counter {
+    label: Str,
+    value: int,
+}
+
+struct Window {
+    counter: *mut Counter,
+}
+
+fn main() {
+    let mut counter = Counter(label = "requests", value = 10)
+
+    // `*T` is a read-only pointer; `*mut T` can write through it.
+    // Call sites mark `&mut` when handing out a mutable pointer.
+    let name = describe(&counter)
+    println("before: ", name, " = ", counter.value)
+
+    bump(&mut counter, 5)
+    println("after bump: ", counter.value)
+
+    // A dot call that mutates its receiver writes `mut` in front of it.
+    mut counter.reset()
+    println("after reset: ", counter.value)
+
+    // Passing a struct that contains a `*mut` field still needs `mut` at the
+    // call site when the callee writes through it.
+    let mut window = Window(counter = &mut counter)
+    increment_via_window(mut window)
+    println("after window: ", counter.value)
+
+    // Standard helpers follow the same rule: `mut` marks in-place sort.
+    let mut numbers = [4]int[9, 2, 7, 1]
+    mut numbers.sort()
+    println("sorted first = ", numbers[0], ", last = ", numbers[3])
+}
+
+fn describe(counter: *Counter) -> Str {
+    return counter.label
+}
+
+fn bump(counter: *mut Counter, delta: int) {
+    set counter.value += delta
+}
+
+fn reset(counter: *mut Counter) {
+    set counter.value = 0
+}
+
+fn increment_via_window(mut window: Window) {
+    set window.counter.value += 1
+}

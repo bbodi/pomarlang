@@ -1,0 +1,80 @@
+// [N]T: plain values stored inline. Locals, fields, statics, params, nesting, loops, len.
+let SIZE = 4
+#unsafe let mut table: [4]int = [4]int(fill = 7)
+#unsafe let mut names: [2]Str = ["a", "b"]
+
+struct Board { cells: [SIZE]int, id: int }
+enum Shape { Dot, Row: [3]int, Grid { rows: [2][2]u8 } }
+
+fn total(a: [3]int) -> int {
+    let mut sum = 0
+    for x in a { set sum += x }
+    return sum
+}
+
+// the parameter is a copy: writing to a local copy leaves the caller's array alone
+fn bumped(a: [3]int) -> [3]int {
+    let mut b = a
+    set b[0] += 100
+    return b
+}
+
+fn fill_ptr(target: *mut [3]int, value: int) {
+    for mut x in mut target { set *x = value }
+    set target[1] = value + 1
+}
+
+fn main() {
+    let a = [3]int[1, 2, 3]
+    let mut b = a
+    set b[1] = 20
+    println(a[1], " ", b[1], " ", total(a), " ", total(b))
+    let bumped_copy = bumped(a)
+    println(a[0], " ", bumped_copy[0], " ", len(bumped_copy))
+
+    let z: [3]int = [4, 5, 6]
+    let nines     = [5]u8(fill = 9)
+    let zero      = [6]int(fill = 0)
+    println(z[2], " ", nines[4], " ", zero[5], " ", len(zero))
+
+    // struct fields and nested arrays
+    let mut board = Board(cells = [1, 2, 3, 4], id = 5)
+    set board.cells[2] = 30
+    let copy_bd        = board
+    set board.cells[0] = 10
+    println(board.cells[0], " ", board.cells[2], " ", copy_bd.cells[0], " ", len(board.cells))
+    let mut grid = [4][3]int(fill = [0, 0, 0])
+    for i in 0..4 { for j in 0..3 { set grid[i][j] = i * j } }
+    let row        = grid[3]
+    set grid[3][0] = 99
+    println(grid[2][2], " ", row[0], " ", grid[3][0], " ", len(grid))
+
+    // statics
+    #unsafe set table[1] = 70
+    #unsafe set names[1] = "z"
+    println(table[0], " ", table[1], " ", names[1])
+
+    // enum payloads
+    let row_shape = Shape.Row([7, 8, 9])
+    if row_shape as Shape.Row {
+        println("row ", row_shape.value[2])
+    }
+    let g = Shape.Grid(rows = [[1, 2], [3, 4]])
+    if g as Shape.Grid {
+        println("grid ", g.rows[1][0])
+    }
+
+    // pointers and loops
+    let mut counts = [3]int(fill = 0)
+    fill_ptr(&mut counts, 5)
+    for i, x in counts { print(i, ":", x, " ") }
+    println("")
+    for count_ref in &counts { print(*count_ref, " ") }
+    println("")
+    let mut total = 0
+    for mut count_slot in &mut counts {
+        set *count_slot += 1
+        set total       += *count_slot
+    }
+    println(total, " ", counts[0])
+}

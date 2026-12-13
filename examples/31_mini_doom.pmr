@@ -1,0 +1,2481 @@
+// A small Doom-like game, and a tour of loading real binary game assets.
+// The supplied Freedoom WAD supplies the map, palette, textures, sprites and
+// font. This is an independent, deliberately small game; it is not a source
+// port and does not reproduce Doom's simulation exactly.
+//
+// A port of the Goose sample samples/31_mini_doom.goose, function by function:
+// the same WAD loading, one GPU atlas of palette pictures, the same map
+// records, game rules and meshes (rebuilt every frame), and the same two GLSL
+// programs (world and HUD), here as OpenGL 3.3 core.
+//
+//   cd examples && pomar run 31_mini_doom.pmr        # reads data/freedoom1-e1m1.wad
+//   cd examples && pomar run 31_mini_doom.pmr -- --frames 30
+//   pomar run examples/31_mini_doom.pmr -- --wad path/to/freedoom1-e1m1.wad
+//
+// WASD walks, Shift runs, mouse or Left/Right turns, E or Space uses doors
+// and switches. Left mouse or Ctrl fires. 1 selects fists, 2 the pistol,
+// 3 the shotgun, 4 the chaingun. Tab shows the map; H toggles help.
+// Escape pauses and releases the mouse; click or Escape resumes. Losing
+// focus pauses too. R restarts after death or finishing. F12 saves a PNG.
+// Starts straight in E1M1. Find the blue key and reach the exit switch.
+//
+// Included: solid walls, stairs, falling, lifts, locked/secret doors, sector
+// lighting, animated liquids, damaging floors, pickups, four enemy types,
+// imp fireballs, exploding barrels, weapon/sprite animation. No sound (the
+// calls are there, they do nothing). Limits: medium difficulty only, simple
+// pursuit (no pathfinding), frontal monster sprites, approximate
+// lighting/combat, no music, saves, multiplayer, jumping or vertical mouse
+// look. Only this map's line specials are implemented.
+//
+// --frames N: a hidden window, N frames drawn into an offscreen target of the
+// same 960 x 600 pixels, the last one saved as mini_doom.png. A hidden window
+// has no focus, so the game is paused in it (as in the Goose sample's window).
+//
+// Read downwards: bytes -> pictures -> map -> movement -> game -> rendering.
+import "std/os"
+import "std/bin"
+import "std/vecmath"
+import "vendor/sdl3"
+import "vendor/gl"
+import "lib/png"
+
+use vecmath
+
+// --- small values ---------------------------------------------------------------
+
+let WHITE    = Vec4.with_fields(x = 1.0, y = 1.0, z = 1.0, w = 1.0)
+let PI: f32  = 3.14159265358979
+let TAU: f32 = 6.28318530717959
+
+fn to_float(value: int) -> f32 { return f32(value) }
+
+// --- the WAD directory and little-endian values ------------------------------
+
+struct Lump { name: Str, start: int, size: int }
+// The whole file and its directory. Read-only once loaded.
+struct Wad { bytes: Array[u8], lumps: Array[Lump] }
+
+fn require(cond: bool, message: Str) {
+    if not cond then panic("mini doom: ", message)
+}
+fn range_ok(data: []u8, offset: int, count: int) -> bool {
+    return (offset >= 0) and (count >= 0) and ((offset + count) <= data.len())
+}
+// std/bin reads the numbers (and panics past the end); these only widen them to int
+fn u16le(data: []u8, offset: int) -> int { return int(bin::u16le(data, offset)) }
+fn i16le(data: []u8, offset: int) -> int { return int(bin::i16le(data, offset)) }
+fn u32le(data: []u8, offset: int) -> int { return int(bin::u32le(data, offset)) }
+// An 8-byte name field, cut at the first zero byte. The Str points into the data.
+fn name_at(data: Slice[u8], offset: int) -> Str {
+    if not range_ok(data, offset, 8) then panic("mini doom: truncated WAD name at byte ", offset)
+    let mut length = 0
+    while (length < 8) and (data[offset + length] != 0) { set length += 1 }
+    return as_str(data).slice(offset, offset + length)
+}
+// Last definition wins, as in a normal WAD directory.
+fn find_lump(wad: *Wad, name: Str) -> int {
+    let mut index = wad.lumps.len()
+    while index > 0 {
+        set index -= 1
+        if wad.lumps[index].name == name then return index
+    }
+    return -1
+}
+// A lump comes back as a Str: a read-only view a function may return, as a slice of read-only data may not.
+fn lump_bytes(wad: *Wad, index: int) -> Str {
+    require((index >= 0) and (index < wad.lumps.len()), "missing WAD lump")
+    let lump = wad.lumps[index]
+    return as_str(wad.bytes).slice(lump.start, lump.start + lump.size)
+}
+fn lump(wad: *Wad, name: Str) -> Str {
+    let index = find_lump(wad, name)
+    if index < 0 then panic("mini doom: missing lump ", name)
+    return lump_bytes(wad, index)
+}
+fn Wad.load(allocator: *mut mem::Allocator, path: Str) -> Wad {
+    let bytes = os::read_file(mut allocator, path) orelse panic("mini doom: cannot read ", path)
+    if bytes.len() < 12 then panic("mini doom: truncated WAD header")
+    let signature = as_str(bytes).slice(0, 4)
+    let count     = u32le(bytes, 4)
+    let directory = u32le(bytes, 8)
+    require((signature == "IWAD") or (signature == "PWAD"), "expected a Doom WAD")
+    require((count <= 100000) and range_ok(bytes, directory, count * 16), "bad WAD directory")
+    let mut lumps = Array[Lump].with_cap(mut allocator, count)
+    for i in 0..count {
+        let entry = directory + (i * 16)
+        let start = u32le(bytes, entry)
+        let size  = u32le(bytes, entry + 4)
+        require(range_ok(bytes, start, size), "lump extends past end of WAD")
+        mut lumps.push(mut allocator, Lump(name = name_at(bytes, entry + 8), start = start, size = size))
+    }
+    let wad = Wad(bytes = bytes, lumps = lumps)
+    require(find_lump(wad, "E1M1") >= 0, "this sample needs the supplied E1M1 WAD")
+    return wad
+}
+
+// --- palette pictures in one GPU atlas --------------------------------------
+
+// A shelf packer suffices: each row is as tall as its tallest picture.
+// Texture coordinates repeat *within* each rectangle in the fragment shader.
+// Nearest filtering keeps the palette artwork crisp and avoids atlas bleeding.
+let ATLAS_W = 2048
+let ATLAS_H = 4096
+struct Picture {
+    name: Str,
+    kind: int,   // 0: patch, 1: wall texture, 2: flat
+    x:    int,
+    y:    int,
+    w:    int,
+    h:    int,
+    left: int,
+    top:  int,   // patch anchor (weapons and sprites)
+}
+// Filled while loading, read-only after that.
+struct Atlas {
+    pictures:     Array[Picture],
+    pixels:       Array[u8],             // ATLAS_W * ATLAS_H RGBA
+    shelf_x:      int,
+    shelf_y:      int,
+    shelf_height: int,
+    palette:      Array[u8],
+    font:         Array[int],
+    sky_picture:  int,
+    allocator:    *mut mem::Allocator,   // the one that made the arrays
+}
+fn Atlas.new(allocator: *mut mem::Allocator) -> Atlas {
+    return Atlas(
+        pictures     = Array[Picture].with_cap(mut allocator, 4096),
+        pixels       = Array[u8].with_len(mut allocator, ATLAS_W * ATLAS_H * 4),
+        shelf_x      = 0,
+        shelf_y      = 0,
+        shelf_height = 0,
+        palette      = Array[u8].with_len(mut allocator, 768),
+        font         = Array[int].with_len(mut allocator, 128),
+        sky_picture  = 0,
+        allocator    = allocator,
+    )
+}
+
+fn find_picture(atlas: *Atlas, name: Str, kind: int) -> int {
+    for i in 0..atlas.pictures.len() {
+        if (atlas.pictures[i].kind == kind) and (atlas.pictures[i].name == name) then return i
+    }
+    return -1
+}
+fn new_picture(atlas: *mut Atlas, name: Str, kind: int, w: int, h: int) -> int {
+    require((w > 0) and (h > 0) and (w <= ATLAS_W) and (h <= 1024), "bad picture dimensions")
+    if (atlas.shelf_x + w) > ATLAS_W {
+        set atlas.shelf_x = 0
+        set atlas.shelf_y += atlas.shelf_height
+        set atlas.shelf_height = 0
+    }
+    require((atlas.shelf_y + h) <= ATLAS_H, "picture atlas is full")
+    let id = atlas.pictures.len()
+    mut atlas.pictures.push(mut atlas.allocator, Picture(
+        name = name,
+        kind = kind,
+        x    = atlas.shelf_x,
+        y    = atlas.shelf_y,
+        w    = w,
+        h    = h,
+        left = 0,
+        top  = 0,
+    ))
+    set atlas.shelf_x += w
+    set atlas.shelf_height = max(atlas.shelf_height, h)
+    return id
+}
+fn pixel(atlas: *mut Atlas, pic: int, x: int, y: int, color: int) {
+    let picture = &atlas.pictures[pic]
+    if (x < 0) or (y < 0) or (x >= picture.w) or (y >= picture.h) then return
+    let offset = ((((picture.y + y) * ATLAS_W) + picture.x) + x) * 4
+    for channel in 0..3 { set atlas.pixels[offset + channel] = atlas.palette[(color * 3) + channel] }
+    set atlas.pixels[offset + 3] = 255
+}
+fn paint_patch(atlas: *mut Atlas, pic: int, data: []u8, origin_x: int, origin_y: int) {
+    let w = u16le(data, 0)
+    require(range_ok(data, 8, w * 4), "truncated patch columns")
+    for x in 0..w {
+        let mut column   = u32le(data, 8 + (x * 4))
+        let mut previous = -1
+        loop {
+            require(range_ok(data, column, 1), "unterminated patch column")
+            let mut top: int = data[column]
+            if top == 255 then break
+            require(range_ok(data, column, 4), "truncated patch post")
+            let count: int = data[column + 1]
+            require(range_ok(data, column, count + 4), "truncated patch pixels")
+            // Also accepts the relative posts used by tall Doom patches.
+            if top <= previous {
+                set top += previous
+            }
+            set previous = top
+            for y in 0..count { pixel(mut atlas, pic, origin_x + x, (origin_y + top) + y, data[(column + 3) + y]) }
+            set column += count + 4
+        }
+    }
+}
+fn patch(atlas: *mut Atlas, wad: *Wad, name: Str) -> int {
+    let cached = find_picture(atlas, name, 0)
+    if cached >= 0 then return cached
+    let data                    = lump(wad, name)
+    let id                      = new_picture(mut atlas, name, 0, u16le(data, 0), u16le(data, 2))
+    set atlas.pictures[id].left = i16le(data, 4)
+    set atlas.pictures[id].top  = i16le(data, 6)
+    paint_patch(mut atlas, id, data, 0, 0)
+    return id
+}
+fn flat(atlas: *mut Atlas, wad: *Wad, name: Str) -> int {
+    if name == "F_SKY1" then return -1
+    let cached = find_picture(atlas, name, 2)
+    if cached >= 0 then return cached
+    let data = lump(wad, name).as_bytes()
+    require(data.len() == 4096, "flat must be 64 x 64")
+    let id = new_picture(mut atlas, name, 2, 64, 64)
+    for y in 0..64 { for x in 0..64 { pixel(mut atlas, id, x, y, data[(y * 64) + x]) } }
+    return id
+}
+fn wall_texture(atlas: *Atlas, name: Str) -> int {
+    if name == "-" then return -1
+    let id = find_picture(atlas, name, 1)
+    if id < 0 then panic("mini doom: missing wall texture ", name)
+    return id
+}
+fn load_pictures(allocator: *mut mem::Allocator, atlas: *mut Atlas, wad: *Wad) {
+    let pal = lump(wad, "PLAYPAL").as_bytes()
+    require(pal.len() >= 768, "truncated palette")
+    for i in 0..768 { set atlas.palette[i] = pal[i] }
+    // Picture 0 is an opaque white pixel, useful for HUD rectangles.
+    new_picture(mut atlas, "WHITE", 0, 1, 1)
+    for i in 0..4 { set atlas.pixels[i] = 255 }
+
+    let names      = lump(wad, "PNAMES")
+    let name_count = u32le(names, 0)
+    require(range_ok(names, 4, name_count * 8), "truncated PNAMES")
+    let textures = lump(wad, "TEXTURE1")
+    let count    = u32le(textures, 0)
+    require(range_ok(textures, 4, count * 4), "truncated texture directory")
+    for i in 0..count {
+        let entry   = u32le(textures, 4 + (i * 4))
+        let name    = name_at(textures.as_bytes(), entry)
+        let id      = new_picture(mut atlas, name, 1, u16le(textures, entry + 12), u16le(textures, entry + 14))
+        let patches = u16le(textures, entry + 20)
+        require(range_ok(textures, entry + 22, patches * 10), "truncated texture patches")
+        for j in 0..patches {
+            let patch_entry = (entry + 22) + (j * 10)
+            let number      = u16le(textures, patch_entry + 4)
+            require(number < name_count, "bad patch name index")
+            let patch_name = name_at(names.as_bytes(), 4 + (number * 8))
+            paint_patch(
+                mut atlas,
+                id,
+                lump(wad, patch_name),
+                i16le(textures, patch_entry),
+                i16le(textures, patch_entry + 2),
+            )
+        }
+    }
+    // Load every sprite once. Gameplay only looks up these immutable IDs.
+    let first       = find_lump(wad, "S_START")
+    let last_sprite = find_lump(wad, "S_END")
+    require((first >= 0) and (last_sprite > first), "missing sprite markers")
+    for i in (first + 1)..last_sprite {
+        if wad.lumps[i].size > 0 {
+            patch(mut atlas, wad, wad.lumps[i].name)
+        }
+    }
+    for character in 33..96 {
+        set atlas.font[character] = patch(
+            mut atlas,
+            wad,
+            fmt(mut allocator, "STCFN", if character < 100 then "0" else "", character),
+        )
+    }
+    patch(mut atlas, wad, "STBAR")
+    patch(mut atlas, wad, "STFST00")
+    patch(mut atlas, wad, "STFST10")
+    patch(mut atlas, wad, "STFST20")
+    patch(mut atlas, wad, "STFST30")
+    patch(mut atlas, wad, "STFST40")
+    patch(mut atlas, wad, "STFDEAD0")
+    set atlas.sky_picture = wall_texture(atlas, "SKY1")
+    for name in ["NUKAGE1", "NUKAGE2", "NUKAGE3", "FWATER1", "FWATER2", "FWATER3", "FWATER4"] {
+        flat(mut atlas, wad, name)
+    }
+}
+
+// --- map records ------------------------------------------------------------
+
+struct Side { offset: Vec2, upper: int, lower: int, middle: int, sector: int }
+struct Line {
+    a:         Vec2,
+    b:         Vec2,
+    flags:     int,
+    special:   int,
+    tag:       int,
+    front:     int,
+    back:      int,
+    activated: bool,
+}
+struct Sector {
+    floor:         f32,
+    ceiling:       f32,
+    floor_pic:     int,
+    ceiling_pic:   int,
+    light:         f32,
+    special:       int,
+    tag:           int,
+    start_floor:   f32,
+    start_ceiling: f32,
+    motion:        int,
+    target:        f32,
+    wait:          f32,
+    speed:         f32,
+    secret_found:  bool,
+}
+struct Seg           { a: Vec2, b: Vec2, sector: int }
+struct Subsector     { first: int, count: int, sector: int }
+struct Node          { origin: Vec2, delta: Vec2, front: int, back: int }
+struct FloorTriangle { first: Vec2, second: Vec2, third: Vec2, sector: int }
+// The records themselves live in World, below with the things.
+
+fn front_sector(w: *World, line: *Line) -> int { return w.sides[line.front].sector }
+fn back_sector (w: *World, line: *Line) -> int { return if line.back < 0 then -1 else w.sides[line.back].sector }
+
+fn sector_at(w: *World, point: Vec2) -> int {
+    let mut child = w.nodes.len() - 1
+    let mut steps = 0
+    while child < 32768 {
+        require((child >= 0) and (child < w.nodes.len()) and (steps <= w.nodes.len()), "invalid BSP tree")
+        let node  = &w.nodes[child]
+        set child = if cross(node.delta, point - node.origin) <= 0.0 then node.front else node.back
+        set steps += 1
+    }
+    let leaf = child - 32768
+    require(leaf < w.subsectors.len(), "bad BSP leaf")
+    return w.subsectors[leaf].sector
+}
+
+// Original Doom subsectors list only their solid/portal edges, not all BSP
+// cuts. A fan of seg endpoints leaves holes! Clip a bounding polygon down
+// the BSP and then by the leaf's edges to recover each complete convex cell.
+// Append into the caller's scratch array: its capacity is fixed, so the input
+// slices (views into it) stay valid as it fills.
+fn clip_polygon(poly: Slice[Vec2], origin: Vec2, delta: Vec2, out: *mut Array[Vec2]) {
+    if poly.len() == 0 then return
+    let mut previous      = poly[poly.len() - 1]
+    let mut previous_side = cross(delta, previous - origin)
+    for current in poly {
+        let current_side = cross(delta, current - origin)
+        if (previous_side <= 0.0) != (current_side <= 0.0) {
+            if not mut out.try_push(
+                previous + ((current - previous) * (previous_side / (previous_side - current_side))),
+            ) {
+                panic("out full")
+            }
+        }
+        if current_side <= 0.0 {
+            if not mut out.try_push(current) then panic("out full")
+        }
+        set previous      = current
+        set previous_side = current_side
+    }
+}
+fn build_floors(
+    allocator: *mut mem::Allocator,
+    w:         *mut World,
+    child:     int,
+    poly:      Slice[Vec2],
+    depth:     int,
+    scratch:   *mut Array[Vec2],
+) {
+    require(depth <= w.nodes.len(), "cyclic BSP tree")
+    if poly.len() < 3 then return
+    // Every activation keeps only slices/indices. The caller owns the one
+    // scratch buffer, and each call restores its length before returning.
+    let mark = scratch.len()
+    if child >= 32768 {
+        require((child - 32768) < w.subsectors.len(), "bad floor leaf")
+        let leaf = w.subsectors[child - 32768]
+        let mut start = mark
+        for i in 0..leaf.count {
+            let edge  = w.segs[leaf.first + i]
+            let input = if i == 0 then poly else scratch.slice(start, scratch.len())
+            set start = scratch.len()
+            clip_polygon(input, edge.a, edge.b - edge.a, mut scratch)
+        }
+        let clipped = scratch.slice(start, scratch.len())
+        for i in 1..(clipped.len() - 1) {
+            // Discard numerical slivers smaller than a twentieth of a
+            // square map unit; their centroids can round across a BSP cut.
+            if abs(cross(clipped[i] - clipped[0], clipped[i + 1] - clipped[0])) > 0.1 {
+                mut w.floor_triangles.push(mut allocator, FloorTriangle(
+                    first  = clipped[0],
+                    second = clipped[i],
+                    third  = clipped[i + 1],
+                    sector = leaf.sector,
+                ))
+            }
+        }
+    } else {
+        require((child >= 0) and (child < w.nodes.len()), "bad floor node")
+        let node = w.nodes[child]
+        clip_polygon(poly, node.origin, node.delta, mut scratch)
+        let right = scratch.slice(mark, scratch.len())
+        build_floors(mut allocator, mut w, node.front, right, depth + 1, mut scratch)
+        let left_start = scratch.len()
+        clip_polygon(poly, node.origin, node.delta * (-1.0), mut scratch)
+        let left = scratch.slice(left_start, scratch.len())
+        build_floors(mut allocator, mut w, node.back, left, depth + 1, mut scratch)
+    }
+    if not mut scratch.try_resize(mark) then panic("scratch full")
+}
+fn records(wad: *Wad, name: Str, size: int) -> Str {
+    let data = lump(wad, name)
+    if (data.len() <= 0) or ((data.len() % size) != 0) then panic("mini doom: bad ", name, " record size")
+    return data
+}
+fn load_map(allocator: *mut mem::Allocator, w: *mut World) {
+    let vertexes = records(w.wad, "VERTEXES", 4)
+    for i in 0..(vertexes.len() / 4) {
+        mut w.vertices.push(
+            mut allocator,
+            Vec2(to_float(i16le(vertexes, i * 4)), to_float(i16le(vertexes, (i * 4) + 2))),
+        )
+    }
+    let sec = records(w.wad, "SECTORS", 26)
+    for i in 0..(sec.len() / 26) {
+        let offset = i * 26
+        let bottom = to_float(i16le(sec, offset))
+        let top    = to_float(i16le(sec, offset + 2))
+        mut w.sectors.push(mut allocator, Sector(
+            floor         = bottom,
+            ceiling       = top,
+            floor_pic     = flat(&mut w.atlas, w.wad, name_at(sec.as_bytes(), offset + 4)),
+            ceiling_pic   = flat(&mut w.atlas, w.wad, name_at(sec.as_bytes(), offset + 12)),
+            light         = clamp(to_float(i16le(sec, offset + 20)) / 255.0, 0.0, 1.0),
+            special       = i16le(sec, offset + 22),
+            tag           = i16le(sec, offset + 24),
+            start_floor   = bottom,
+            start_ceiling = top,
+            motion        = 0,
+            target        = 0.0,
+            wait          = 0.0,
+            speed         = 0.0,
+            secret_found  = false,
+        ))
+    }
+    let sidedefs = records(w.wad, "SIDEDEFS", 30)
+    for i in 0..(sidedefs.len() / 30) {
+        let offset = i * 30
+        let sector = u16le(sidedefs, offset + 28)
+        require(sector < w.sectors.len(), "bad sidedef sector")
+        mut w.sides.push(mut allocator, Side(
+            offset = Vec2(to_float(i16le(sidedefs, offset)), to_float(i16le(sidedefs, offset + 2))),
+            upper  = wall_texture(w.atlas, name_at(sidedefs.as_bytes(), offset + 4)),
+            lower  = wall_texture(w.atlas, name_at(sidedefs.as_bytes(), offset + 12)),
+            middle = wall_texture(w.atlas, name_at(sidedefs.as_bytes(), offset + 20)),
+            sector = sector,
+        ))
+    }
+    let linedefs = records(w.wad, "LINEDEFS", 14)
+    for i in 0..(linedefs.len() / 14) {
+        let offset       = i * 14
+        let start_vertex = u16le(linedefs, offset)
+        let end_vertex   = u16le(linedefs, offset + 2)
+        let front        = u16le(linedefs, offset + 10)
+        let back         = i16le(linedefs, offset + 12)
+        require((start_vertex < w.vertices.len()) and (end_vertex < w.vertices.len()), "bad linedef vertex")
+        require((front < w.sides.len()) and (back >= -1) and (back < w.sides.len()), "bad linedef side")
+        mut w.lines.push(mut allocator, Line(
+            a         = w.vertices[start_vertex],
+            b         = w.vertices[end_vertex],
+            flags     = u16le(linedefs, offset + 4),
+            special   = u16le(linedefs, offset + 6),
+            tag       = u16le(linedefs, offset + 8),
+            front     = front,
+            back      = back,
+            activated = false,
+        ))
+    }
+    let segs = records(w.wad, "SEGS", 12)
+    for i in 0..(segs.len() / 12) {
+        let offset       = i * 12
+        let start_vertex = u16le(segs, offset)
+        let end_vertex   = u16le(segs, offset + 2)
+        let line         = u16le(segs, offset + 6)
+        let direction    = u16le(segs, offset + 8)
+        require(
+            (start_vertex < w.vertices.len()) and
+                (end_vertex < w.vertices.len()) and
+                (line < w.lines.len()) and
+                (direction <= 1),
+            "bad seg",
+        )
+        let side = if direction == 0 then w.lines[line].front else w.lines[line].back
+        require(side >= 0, "seg has no sidedef")
+        mut w.segs.push(mut allocator, Seg(
+            a      = w.vertices[start_vertex],
+            b      = w.vertices[end_vertex],
+            sector = w.sides[side].sector,
+        ))
+    }
+    let subsectors = records(w.wad, "SSECTORS", 4)
+    for i in 0..(subsectors.len() / 4) {
+        let count = u16le(subsectors, i * 4)
+        let first = u16le(subsectors, (i * 4) + 2)
+        require((count > 0) and ((first + count) <= w.segs.len()), "bad subsector")
+        mut w.subsectors.push(mut allocator, Subsector(first = first, count = count, sector = w.segs[first].sector))
+    }
+    let nodes = records(w.wad, "NODES", 28)
+    for i in 0..(nodes.len() / 28) {
+        let offset = i * 28
+        mut w.nodes.push(mut allocator, Node(
+            origin = Vec2(to_float(i16le(nodes, offset)), to_float(i16le(nodes, offset + 2))),
+            delta  = Vec2(to_float(i16le(nodes, offset + 4)), to_float(i16le(nodes, offset + 6))),
+            front  = u16le(nodes, offset + 24),
+            back   = u16le(nodes, offset + 26),
+        ))
+    }
+    let mut bounds = Array[Vec2].with_cap(mut allocator, 4)
+    mut bounds.push(mut allocator, Vec2(-32768.0, -32768.0))
+    mut bounds.push(mut allocator, Vec2(32768.0, -32768.0))
+    mut bounds.push(mut allocator, Vec2(32768.0, 32768.0))
+    mut bounds.push(mut allocator, Vec2(-32768.0, 32768.0))
+    let mut scratch = Array[Vec2].with_cap(mut allocator, 65536)
+    build_floors(mut allocator, mut w, w.nodes.len() - 1, bounds, 0, &mut scratch)
+}
+
+// --- things, player and sound ------------------------------------------------
+
+let STEP: f32          = 1.0 / 60.0
+let PLAYER_RADIUS: f32 = 16.0
+let PLAYER_HEIGHT: f32 = 56.0
+struct Player {
+    pos:      Vec2,
+    z:        f32,
+    falling:  f32,
+    yaw:      f32,
+    health:   int,
+    armor:    int,
+    bullets:  int,
+    shells:   int,
+    weapon:   int,
+    shotgun:  bool,
+    chaingun: bool,
+    blue_key: bool,
+    cooldown: f32,
+    flash:    f32,
+    hurt:     f32,
+    bonus:    f32,
+    bob:      f32,
+}
+struct Actor {
+    pos:       Vec2,
+    z:         f32,
+    kind:      int,
+    picture:   int,
+    radius:    f32,
+    health:    int,
+    alive:     bool,
+    solid:     bool,
+    awake:     bool,
+    timer:     f32,
+    pain:      f32,
+    death:     f32,
+    attacking: f32,
+}
+struct Fireball { pos: Vec2, z: f32, velocity: Vec2, vertical_speed: f32, life: f32 }
+fn Player.new() -> Player {
+    return Player(
+        pos      = ZERO2,
+        z        = 0.0,
+        falling  = 0.0,
+        yaw      = 0.0,
+        health   = 100,
+        armor    = 0,
+        bullets  = 50,
+        shells   = 0,
+        weapon   = 2,
+        shotgun  = false,
+        chaingun = false,
+        blue_key = false,
+        cooldown = 0.0,
+        flash    = 0.0,
+        hurt     = 0.0,
+        bonus    = 0.0,
+        bob      = 0.0,
+    )
+}
+// Everything the game changes while it runs, passed down to whoever reads or writes it.
+struct World {
+    wad:   Wad,
+    atlas: Atlas,
+    // the map
+    vertices:        Array[Vec2],
+    sides:           Array[Side],
+    lines:           Array[Line],
+    sectors:         Array[Sector],
+    segs:            Array[Seg],
+    subsectors:      Array[Subsector],
+    nodes:           Array[Node],
+    floor_triangles: Array[FloorTriangle],
+    // the things and the score
+    player:         Player,
+    actors:         Array[Actor],
+    fireballs:      Array[Fireball],
+    next_fireball:  int,
+    game_time:      f32,
+    damage_clock:   f32,
+    kills:          int,
+    total_monsters: int,
+    secrets:        int,
+    total_secrets:  int,
+    won:            bool,
+    message:        String,
+    message_time:   f32,
+    random_state:   u32,
+    allocator:      *mut mem::Allocator,   // the one that made the arrays
+}
+fn World.new(allocator: *mut mem::Allocator, wad: Wad) -> World {
+    return World(
+        wad             = wad,
+        atlas           = Atlas.new(mut allocator),
+        vertices        = Array[Vec2].with_cap(mut allocator, 32768),
+        sides           = Array[Side].with_cap(mut allocator, 16384),
+        lines           = Array[Line].with_cap(mut allocator, 16384),
+        sectors         = Array[Sector].with_cap(mut allocator, 4096),
+        segs            = Array[Seg].with_cap(mut allocator, 32768),
+        subsectors      = Array[Subsector].with_cap(mut allocator, 8192),
+        nodes           = Array[Node].with_cap(mut allocator, 8192),
+        floor_triangles = Array[FloorTriangle].with_cap(mut allocator, 32768),
+        player          = Player.new(),
+        actors          = Array[Actor].with_cap(mut allocator, 512),
+        fireballs       = Array[Fireball].with_len(mut allocator, 64),
+        next_fireball   = 0,
+        game_time       = 0.0,
+        damage_clock    = 0.0,
+        kills           = 0,
+        total_monsters  = 0,
+        secrets         = 0,
+        total_secrets   = 0,
+        won             = false,
+        message         = String.with_cap(mut allocator, 256),
+        message_time    = 0.0,
+        random_state    = 12345,
+        allocator       = allocator,
+    )
+}
+
+fn random_int(w: *mut World, limit: int) -> int {
+    set w.random_state = wrapping_add(wrapping_mul(w.random_state, 1664525), 1013904223)
+    return int(w.random_state >> 8) % limit
+}
+fn say(w: *mut World, text: Str) {
+    mut w.message.clear()
+    mut w.message.push_str(mut w.allocator, text.slice(0, min(text.len(), w.message.cap())))
+    set w.message_time = 3.5
+}
+fn monster(kind: int) -> bool {
+    return if kind == {
+        3004, 9, 3001, 3002, 58 => true
+        else => false
+    }
+}
+fn monster_prefix(kind: int) -> Str {
+    if kind == {
+        3004 => return "POSS"
+        9    => return "SPOS"
+        3001 => return "TROO"
+        else => return "SARG"
+    }
+}
+fn monster_health(kind: int) -> int {
+    if kind == {
+        3004 => return 20
+        9    => return 30
+        3001 => return 60
+        else => return 150
+    }
+}
+fn thing_picture(kind: int) -> Str {
+    if kind == {
+        3004     => return "POSSA1"
+        9        => return "SPOSA1"
+        3001     => return "TROOA1"
+        3002, 58 => return "SARGA1"
+        2001     => return "SHOTA0"
+        2002     => return "MGUNA0"
+        2003     => return "LAUNA0"
+        2004     => return "PLASA0"
+        2005     => return "CSAWA0"
+        2006     => return "BFUGA0"
+        2007     => return "CLIPA0"
+        2008     => return "SHELA0"
+        2010     => return "ROCKA0"
+        2046     => return "BROKA0"
+        2047     => return "CELLA0"
+        2048     => return "AMMOA0"
+        2049     => return "SBOXA0"
+        17       => return "CELPA0"
+        8        => return "BPAKA0"
+        2011     => return "STIMA0"
+        2012     => return "MEDIA0"
+        2013     => return "SOULA0"
+        2014     => return "BON1A0"
+        2015     => return "BON2A0"
+        2018     => return "ARM1A0"
+        2019     => return "ARM2A0"
+        2023     => return "PSTRA0"
+        5        => return "BKEYA0"
+        2035     => return "BAR1A0"
+        2028     => return "COLUA0"
+        43       => return "TRE1A0"
+        54       => return "TRE2A0"
+        47       => return "SMITA0"
+        48       => return "ELECA0"
+        10       => return "PLAYW0"
+        12       => return "PLAYW0"
+        15       => return "PLAYN0"
+        18       => return "POSSL0"
+        19       => return "SPOSL0"
+        20       => return "TROOM0"
+        21       => return "SARGN0"
+        24       => return "POL5A0"
+        26       => return "POL6A0"
+        60       => return "GOR4A0"
+        else     => return ""
+    }
+}
+
+// Sound: pomarlang has no audio library, so the game calls this and it is silent.
+fn sound(_: int, _: Vec2) {}
+
+fn reset_game(w: *mut World) {
+    mut w.actors.clear()
+    for mut fireball in &mut w.fireballs { set fireball.life = 0.0 }
+    set w.next_fireball  = 0
+    set w.kills          = 0
+    set w.secrets        = 0
+    set w.total_monsters = 0
+    set w.total_secrets  = 0
+    set w.game_time      = 0.0
+    set w.damage_clock   = 0.0
+    set w.random_state   = 12345
+    set w.won            = false
+    for mut line in &mut w.lines { set line.activated = false }
+    for mut sector in &mut w.sectors {
+        set sector.floor        = sector.start_floor
+        set sector.ceiling      = sector.start_ceiling
+        set sector.motion       = 0
+        set sector.wait         = 0.0
+        set sector.secret_found = false
+        if sector.special == 9 {
+            set w.total_secrets += 1
+        }
+    }
+    set w.player = Player.new()
+    let things   = records(w.wad, "THINGS", 10)
+    let mut have_start = false
+    for i in 0..(things.len() / 10) {
+        let offset = i * 10
+        let pos    = Vec2(to_float(i16le(things, offset)), to_float(i16le(things, offset + 2)))
+        let kind   = u16le(things, offset + 6)
+        let flags  = u16le(things, offset + 8)
+        let z      = w.sectors[sector_at(w, pos)].floor
+        if kind == 1 {
+            set w.player.pos = pos
+            set w.player.z   = z
+            set w.player.yaw = (to_float(i16le(things, offset + 4)) * PI) / 180.0
+            set have_start   = true
+        }
+        // Skill bit 2 is medium; bit 16 marks multiplayer-only things.
+        if ((flags & 2) == 0) or ((flags & 16) != 0) then continue
+        let name = thing_picture(kind)
+        if name.len() == 0 then continue
+        let picture = find_picture(w.atlas, name, 0)
+        if picture < 0 then panic("mini doom: missing thing sprite ", name)
+        let enemy = monster(kind)
+        let solid = if kind == {
+            2035, 2028, 43, 54, 47, 48 => true
+            else => enemy
+        }
+        require(w.actors.len() < 512, "too many map things")
+        let health = if enemy then monster_health(kind) else if kind == 2035 then 20 else 0
+        mut w.actors.push(mut w.allocator, Actor(
+            pos       = pos,
+            z         = z,
+            kind      = kind,
+            picture   = picture,
+            radius    = if (kind == 3002) or (kind == 58) then 30.0 else 16.0,
+            health    = health,
+            alive     = true,
+            solid     = solid,
+            awake     = false,
+            timer     = 0.5 + (to_float(i % 10) * 0.1),
+            pain      = 0.0,
+            death     = 0.0,
+            attacking = 0.0,
+        ))
+        if enemy {
+            set w.total_monsters += 1
+        }
+    }
+    require(have_start, "missing player-one start")
+    say(mut w, "FIND THE BLUE KEY AND THE EXIT.  H: HELP")
+}
+
+// --- collision, sight and walking -------------------------------------------
+
+fn nearest_on_line(point: Vec2, start: Vec2, end: Vec2) -> Vec2 {
+    let direction = end - start
+    let fraction  = clamp(dot(point - start, direction) / max(dot(direction, direction), 0.001), 0.0, 1.0)
+    return start + (direction * fraction)
+}
+// Intersection distance along a finite ray. -1 means no intersection.
+fn intersect_ray(pos: Vec2, direction: Vec2, start: Vec2, end: Vec2) -> f32 {
+    let edge        = end - start
+    let denominator = cross(direction, edge)
+    if abs(denominator) < 0.00001 then return -1.0
+    let along_ray  = cross(start - pos, edge) / denominator
+    let along_edge = cross(start - pos, direction) / denominator
+    return if (along_ray > 0.001) and (along_edge >= 0.0) and (along_edge <= 1.0) then along_ray else -1.0
+}
+fn wall_distance(w: *World, pos: Vec2, z: f32, direction: Vec2, slope: f32, limit: f32) -> f32 {
+    let mut nearest = limit
+    for line in &w.lines {
+        let hit = intersect_ray(pos, direction, line.a, line.b)
+        if (hit < 0.0) or (hit >= nearest) then continue
+        let back = back_sector(w, line)
+        if back < 0 {
+            set nearest = hit
+            continue
+        }
+        let near   = &w.sectors[front_sector(w, line)]
+        let far    = &w.sectors[back]
+        let height = z + (hit * slope)
+        if (height <= max(near.floor, far.floor)) or (height >= min(near.ceiling, far.ceiling)) {
+            set nearest = hit
+        }
+    }
+    return nearest
+}
+fn visible(w: *World, start: Vec2, start_z: f32, end: Vec2, end_z: f32) -> bool {
+    let dist = distance(start, end)
+    if dist < 0.1 then return true
+    return wall_distance(w, start, start_z, (end - start) * (1.0 / dist), (end_z - start_z) / dist, dist) >=
+        (dist - 0.1)
+}
+fn can_stand(w: *World, pos: Vec2, z: f32, radius: f32, height: f32, ignore: int, enemy: bool) -> bool {
+    let here = &w.sectors[sector_at(w, pos)]
+    if (here.floor > (z + 24.0)) or (here.ceiling < (max(z, here.floor) + height)) then return false
+    for line in &w.lines {
+        // A tiny tolerance lets a circle slide along an exactly tangent
+        // wall without floating-point drift turning contact into overlap.
+        if distance(pos, nearest_on_line(pos, line.a, line.b)) >= (radius - 0.01) then continue
+        let back = back_sector(w, line)
+        if (back < 0) or ((line.flags & 1) != 0) or (enemy and ((line.flags & 2) != 0)) then return false
+        let near   = &w.sectors[front_sector(w, line)]
+        let far    = &w.sectors[back]
+        let bottom = max(near.floor, far.floor)
+        let top    = min(near.ceiling, far.ceiling)
+        if (bottom > (z + 24.0)) or ((top - max(z, bottom)) < height) then return false
+    }
+    for i in 0..w.actors.len() {
+        if i == ignore then continue
+        let actor = &w.actors[i]
+        if (not actor.alive) or (not actor.solid) then continue
+        if (abs(actor.z - z) < height) and (distance(pos, actor.pos) < (radius + actor.radius)) then return false
+    }
+    if enemy and
+        (w.player.health > 0) and
+        (abs(w.player.z - z) < height) and
+        (distance(pos, w.player.pos) < (radius + PLAYER_RADIUS)) {
+        return false
+    }
+    return true
+}
+fn slide(w: *World, pos: Vec2, z: f32, delta: Vec2, radius: f32, ignore: int, enemy: bool) -> Vec2 {
+    let mut next = pos + delta
+    if can_stand(w, next, z, radius, PLAYER_HEIGHT, ignore, enemy) then return next
+    // Axis fallback is small and forgiving. Substeps below prevent tunneling.
+    set next = Vec2(pos.x + delta.x, pos.y)
+    if not can_stand(w, next, z, radius, PLAYER_HEIGHT, ignore, enemy) {
+        set next = pos
+    }
+    let y = Vec2(next.x, pos.y + delta.y)
+    if can_stand(w, y, z, radius, PLAYER_HEIGHT, ignore, enemy) {
+        set next = y
+    }
+    return next
+}
+fn walk(w: *mut World, direction: Vec2, running: bool) {
+    let forward  = Vec2(cos(w.player.yaw), sin(w.player.yaw))
+    let right    = Vec2(forward.y, -forward.x)
+    let movement = {
+        let mut movement = (forward * direction.y) + (right * direction.x)
+        if length(movement) > 1.0 {
+            set movement = normalize(movement)
+        }
+        let speed: f32 = if running then 260.0 else 170.0
+        set movement   = movement * (speed * STEP)
+        movement
+    }
+    let old   = w.player.pos
+    let steps = max(1, #cast(int, ceil(length(movement) / 4.0)))
+    for _ in 0..steps {
+        set w.player.pos = slide(
+            w,
+            w.player.pos,
+            w.player.z,
+            movement * (1.0 / to_float(steps)),
+            PLAYER_RADIUS,
+            -1,
+            enemy = false,
+        )
+        let floor_z = w.sectors[sector_at(w, w.player.pos)].floor
+        if floor_z > w.player.z {
+            set w.player.z       = floor_z
+            set w.player.falling = 0.0
+        }
+    }
+    let ground = w.sectors[sector_at(w, w.player.pos)].floor
+    if w.player.z > ground {
+        set w.player.falling -= 700.0 * STEP
+        set w.player.z = max(ground, w.player.z + (w.player.falling * STEP))
+    } else {
+        set w.player.z       = ground
+        set w.player.falling = 0.0
+    }
+    set w.player.bob += distance(old, w.player.pos) * 0.055
+    if distance(old, w.player.pos) > 0.001 {
+        for i in 0..w.lines.len() {
+            let line = &w.lines[i]
+            if (line.special != 2) and (line.special != 88) then continue
+            let along = intersect_ray(old, w.player.pos - old, line.a, line.b)
+            if (along > 0.0) and (along <= 1.0) {
+                activate_line(mut w, i, crossing = true)
+            }
+        }
+    }
+}
+
+// --- moving sectors and use triggers ----------------------------------------
+
+fn neighbor_limits(w: *World, sector: int) -> struct { low: f32, top: f32 } {
+    let mut low      = w.sectors[sector].start_floor
+    let mut top: f32 = 32768.0
+    for line in &w.lines {
+        let front_index = front_sector(w, line)
+        let back_index  = back_sector(w, line)
+        let mut neighbor = -1
+        if front_index == sector {
+            set neighbor = back_index
+        } else if back_index == sector {
+            set neighbor = front_index
+        }
+        if (neighbor >= 0) and (neighbor != sector) {
+            set low = min(low, w.sectors[neighbor].floor)
+            set top = min(top, w.sectors[neighbor].ceiling)
+        }
+    }
+    return struct(low = low, top = top)
+}
+fn open_door(w: *mut World, index: int, fast: bool, stay: bool) {
+    let mut sector = &mut w.sectors[index]
+    let limits = neighbor_limits(w, index)
+    if limits.top == 32768.0 then return
+    set sector.target = limits.top - 4.0
+    set sector.motion = if stay then 4     else 1   // opening, waiting, closing, stay open
+    set sector.speed  = if fast then 280.0 else 90.0
+    set sector.wait   = 0.0
+}
+fn activate_line(w: *mut World, index: int, crossing: bool) {
+    let line    = w.lines[index]
+    let special = line.special
+    if crossing != ((special == 2) or (special == 88)) then return
+    if special == {
+        11 => {
+            set w.lines[index].activated = true
+            set w.won = true
+            sound(8, w.player.pos)
+            say(mut w, "LEVEL COMPLETE!  R: PLAY AGAIN")
+        }
+        1, 26, 117 => {
+            if (special == 26) and (not w.player.blue_key) {
+                say(mut w, "YOU NEED THE BLUE KEY")
+                return
+            }
+            let back = back_sector(w, &line)
+            if back >= 0 {
+                open_door(mut w, back, special == 117, stay = false)
+                sound(6, w.player.pos)
+            }
+        }
+        2, 62, 88, 23 => {
+            set w.lines[index].activated = true
+            for i in 0..w.sectors.len() {
+                if (line.tag == 0) or (w.sectors[i].tag != line.tag) then continue
+                if special == 2 {
+                    open_door(mut w, i, fast = false, stay = true)
+                } else if w.sectors[i].motion == 0 {
+                    let limits              = neighbor_limits(w, i)
+                    set w.sectors[i].target = limits.low
+                    set w.sectors[i].speed  = 120.0
+                    set w.sectors[i].motion = if special == 23 then 8 else 5
+                }
+            }
+            sound(if special == 2 then 6 else 7, w.player.pos)
+        }
+        else => {}
+    }
+}
+fn use_ahead(w: *mut World) {
+    let direction = Vec2(cos(w.player.yaw), sin(w.player.yaw))
+    let mut nearest: f32 = 80.0
+    let mut found        = -1
+    for i in 0..w.lines.len() {
+        let line  = &w.lines[i]
+        let along = intersect_ray(w.player.pos, direction, line.a, line.b)
+        if (along < 0.0) or (along >= nearest) then continue
+        let back_index = back_sector(w, line)
+        // Usable faces and closed passages stop the use ray. A farther
+        // switch must never be activated through a wall or a closed door.
+        let blocks = (back_index < 0) or
+            ((back_index >= 0) and (w.sectors[back_index].ceiling <= w.sectors[back_index].floor))
+        let usable = if line.special == {
+            0, 2, 88 => false
+            else     => cross(line.b - line.a, w.player.pos - line.a) <= 0.0
+        }
+        if blocks or usable {
+            set nearest = along
+            set found   = if usable then i else -1
+        }
+    }
+    if found >= 0 {
+        activate_line(mut w, found, crossing = false)
+    }
+}
+fn occupied(w: *World, index: int, ceiling: f32) -> bool {
+    if (sector_at(w, w.player.pos) == index) and ((w.player.z + PLAYER_HEIGHT) > ceiling) then return true
+    for actor in &w.actors {
+        if actor.alive and
+            actor.solid and
+            (sector_at(w, actor.pos) == index) and
+            ((actor.z + PLAYER_HEIGHT) > ceiling) {
+            return true
+        }
+    }
+    return false
+}
+fn move_sectors(w: *mut World) {
+    for i in 0..w.sectors.len() {
+        let mut sector = &mut w.sectors[i]
+        if sector.motion == 0 then continue
+        let amount = sector.speed * STEP
+        if sector.motion == {
+            1, 4 => {
+                set sector.ceiling = min(sector.target, sector.ceiling + amount)
+                if sector.ceiling == sector.target {
+                    set sector.motion = if sector.motion == 4 then 0 else 2
+                    set sector.wait   = 4.0
+                }
+            }
+            2 => {
+                set sector.wait -= STEP
+                if sector.wait <= 0.0 {
+                    set sector.motion = 3
+                }
+            }
+            3 => {
+                let next = max(sector.floor, sector.ceiling - amount)
+                if occupied(w, i, next) {
+                    set sector.motion = 1
+                } else {
+                    set sector.ceiling = next
+                    if next == sector.floor {
+                        set sector.motion = 0
+                    }
+                }
+            }
+            else => {
+                let old_floor = sector.floor
+                if sector.motion == {
+                    5, 8 => {
+                        set sector.floor = max(sector.target, sector.floor - amount)
+                        if sector.floor == sector.target {
+                            set sector.motion = if sector.motion == 8 then 0 else 6
+                            set sector.wait   = 3.0
+                        }
+                    }
+                    6 => {
+                        set sector.wait -= STEP
+                        if sector.wait <= 0.0 {
+                            set sector.motion = 7
+                        }
+                    }
+                    7 => {
+                        let next = min(sector.start_floor, sector.floor + amount)
+                        // A lift reverses instead of crushing someone into a ceiling.
+                        if occupied(w, i, sector.ceiling - (next - sector.floor)) {
+                            set sector.motion = 5
+                        } else {
+                            set sector.floor = next
+                            if next == sector.start_floor {
+                                set sector.motion = 0
+                            }
+                        }
+                    }
+                    else => {}
+                }
+                if (sector_at(w, w.player.pos) == i) and (abs(w.player.z - old_floor) < 0.1) {
+                    set w.player.z = sector.floor
+                }
+                for mut actor in &mut w.actors {
+                    if actor.alive and (sector_at(w, actor.pos) == i) and (abs(actor.z - old_floor) < 0.1) {
+                        set actor.z = sector.floor
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- pickups and combat -----------------------------------------------------
+
+fn hurt_player(w: *mut World, damage: int) {
+    if (w.player.health <= 0) or w.won then return
+    let absorbed = min(w.player.armor, damage / 3)
+    set w.player.armor -= absorbed
+    set w.player.health = max(0, (w.player.health - damage) + absorbed)
+    set w.player.hurt   = 0.35
+    sound(3, w.player.pos)
+    if w.player.health == 0 {
+        say(mut w, "YOU DIED.  R: TRY AGAIN")
+    }
+}
+fn pickup(w: *mut World, index: int) {
+    let mut actor = &mut w.actors[index]
+    let kind = actor.kind
+    let mut taken     = false
+    let mut text: Str = "PICKED UP AMMO"
+    if kind == {
+        5 => {
+            set w.player.blue_key = true
+            set taken             = true
+            set text              = "BLUE KEY"
+        }
+        2001 => {
+            set taken = (not w.player.shotgun) or (w.player.shells < 100)
+            if not w.player.shotgun {
+                set w.player.weapon = 3
+            }
+            set w.player.shotgun = true
+            set w.player.shells  = min(100, w.player.shells + 8)
+            set text             = "SHOTGUN"
+        }
+        2002 => {
+            set taken = (not w.player.chaingun) or (w.player.bullets < 300)
+            if not w.player.chaingun {
+                set w.player.weapon = 4
+            }
+            set w.player.chaingun = true
+            set w.player.bullets  = min(300, w.player.bullets + 20)
+            set text              = "CHAINGUN"
+        }
+        2008, 2049 => {
+            set taken           = w.player.shells < 100
+            set w.player.shells = min(100, w.player.shells + (if kind == 2049 then 20 else 4))
+            set text            = "SHELLS"
+        }
+        2007, 2048, 8, 2010, 2046, 2047, 17, 2003, 2004, 2005 => {
+            set taken            = w.player.bullets < 300
+            set w.player.bullets = min(300, w.player.bullets + (if (kind == 2048) or (kind == 8) then 50 else 10))
+            if kind == 8 {
+                set w.player.shells = min(100, w.player.shells + 8)
+            }
+            if kind == {
+                2007, 2048, 8 => {}
+                else          => set text = "SALVAGED BULLETS"
+            }
+        }
+        2011, 2012, 2013, 2014, 2023 => {
+            let maximum = if (kind == 2013) or (kind == 2014) then 200 else 100
+            set taken   = w.player.health < maximum
+            let amount  = if kind == {
+                2014 => 1
+                2011 => 10
+                2012 => 25
+                else => 100
+            }
+            if taken {
+                set w.player.health = min(maximum, w.player.health + amount)
+            }
+            set text = "HEALTH"
+        }
+        2015, 2018, 2019 => {
+            let amount = if kind == 2015 then 1 else if kind == 2018 then 100 else 200
+            set taken  = if kind == 2015 then w.player.armor < 200 else w.player.armor < amount
+            if taken {
+                set w.player.armor = if kind == 2015 then w.player.armor + 1 else amount
+            }
+            set text = "ARMOR"
+        }
+        else => {}
+    }
+    if taken {
+        set actor.alive    = false
+        set w.player.bonus = 0.18
+        say(mut w, text)
+        sound(if (kind == 2001) or (kind == 2002) then 5 else 4, w.player.pos)
+    }
+}
+fn damage_actor(w: *mut World, index: int, damage: int) {
+    let mut actor = &mut w.actors[index]
+    if (not actor.alive) or (actor.health <= 0) then return
+    set actor.health -= damage
+    set actor.awake = true
+    set actor.pain  = 0.18
+    if actor.health > 0 then return
+    set actor.solid = false
+    set actor.death = 0.001
+    if monster(actor.kind) {
+        set w.kills += 1
+        sound(11, actor.pos)
+    }
+    // Barrel explosions are processed by update_actors, avoiding recursive
+    // chain reactions on the native call stack.
+}
+fn shoot(w: *mut World) {
+    if (w.player.cooldown > 0.0) or (w.player.health <= 0) then return
+    let weapon = w.player.weapon
+    if ((weapon == 3) and (w.player.shells == 0)) or (((weapon == 2) or (weapon == 4)) and (w.player.bullets == 0)) {
+        set w.player.weapon = 1
+        say(mut w, "OUT OF AMMO - FISTS")
+        return
+    }
+    if weapon == 3 {
+        set w.player.shells -= 1
+    } else if weapon != 1 {
+        set w.player.bullets -= 1
+    }
+    set w.player.cooldown = if weapon == {
+        1    => 0.42
+        2    => 0.28
+        3    => 0.85
+        else => 0.10
+    }
+    set w.player.flash = 0.09
+    sound(if weapon == 1 then 2 else if weapon == 3 then 1 else 0, w.player.pos)
+    let pellets = if weapon == 3 then 7 else 1
+    for _ in 0..pellets {
+        let mut spread: f32 = 0.0
+        if weapon == 3 {
+            set spread = to_float(random_int(mut w, 101) - 50) * 0.0015
+        } else if weapon == 4 {
+            set spread = to_float(random_int(mut w, 101) - 50) * 0.0005
+        }
+        let direction = Vec2(cos(w.player.yaw + spread), sin(w.player.yaw + spread))
+        let mut nearest: f32 = if weapon == 1 then 70.0 else 1800.0
+        let mut target       = -1
+        for i in 0..w.actors.len() {
+            let actor = &w.actors[i]
+            if (not actor.alive) or (actor.health <= 0) then continue
+            let delta  = actor.pos - w.player.pos
+            let along  = dot(delta, direction)
+            let across = abs(cross(direction, delta))
+            if (along <= 0.0) or (along >= nearest) or (across > actor.radius) then continue
+            // Classic horizontal aiming: a modest automatic vertical aim
+            // helps with stairs, but a ray through the opening must be clear.
+            if abs((actor.z + 28.0) - (w.player.z + 41.0)) > (40.0 + (along * 0.5)) then continue
+            if visible(w, w.player.pos, w.player.z + 41.0, actor.pos, actor.z + 28.0) {
+                set target  = i
+                set nearest = along
+            }
+        }
+        if target >= 0 {
+            let damage = if weapon == 1 then 12 + random_int(mut w, 12) else 5 * (1 + random_int(mut w, 3))
+            damage_actor(mut w, target, damage)
+        }
+    }
+    // Noise wakes nearby monsters only through open sight lines.
+    for mut actor in &mut w.actors {
+        if monster(actor.kind) and
+            (distance(actor.pos, w.player.pos) < 1000.0) and
+            visible(w, actor.pos, actor.z + 32.0, w.player.pos, w.player.z + 32.0) {
+            set actor.awake = true
+        }
+    }
+}
+fn launch_fireball(w: *mut World, shooter: *Actor) {
+    let delta = w.player.pos - shooter.pos
+    let dist  = max(1.0, length(delta))
+    set w.fireballs[w.next_fireball] = Fireball(
+        pos            = shooter.pos,
+        z              = shooter.z + 32.0,
+        velocity       = delta * (280.0 / dist),
+        vertical_speed = ((((w.player.z + 30.0) - shooter.z) - 32.0) * 280.0) / dist,
+        life           = 5.0,
+    )
+    set w.next_fireball = (w.next_fireball + 1) % w.fireballs.len()
+    sound(9, shooter.pos)
+}
+fn update_actors(w: *mut World) {
+    for i in 0..w.actors.len() {
+        let mut actor = &mut w.actors[i]
+        if not actor.alive then continue
+        if actor.death > 0.0 {
+            let old = actor.death
+            set actor.death += STEP
+            if (actor.kind == 2035) and (old < 0.15) and (actor.death >= 0.15) {
+                sound(10, actor.pos)
+                let dist = distance(actor.pos, w.player.pos)
+                if (dist < 160.0) and visible(w, actor.pos, actor.z + 24.0, w.player.pos, w.player.z + 32.0) {
+                    hurt_player(mut w, max(0, #cast(int, 120.0 - (dist * 0.7))))
+                }
+                for j in 0..w.actors.len() {
+                    let other    = &w.actors[j]
+                    let distance = distance(actor.pos, other.pos)
+                    if (j != i) and
+                        (other.health > 0) and
+                        (distance < 160.0) and
+                        visible(w, actor.pos, actor.z + 24.0, other.pos, other.z + 28.0) {
+                        damage_actor(mut w, j, max(0, #cast(int, 120.0 - (distance * 0.7))))
+                    }
+                }
+            }
+            if (actor.kind == 2035) and (actor.death > 0.65) {
+                set actor.alive = false
+            }
+            // Guards leave a clip/shotgun after their corpse settles. The
+            // dropped item is a separate actor, so the corpse remains visible.
+            if (old < 0.8) and
+                (actor.death >= 0.8) and
+                ((actor.kind == 3004) or (actor.kind == 9)) and
+                (w.actors.len() < 512) {
+                let kind = if actor.kind == 9 then 2001 else 2007
+                mut w.actors.push(mut w.allocator, Actor(
+                    pos       = actor.pos,
+                    z         = actor.z,
+                    kind      = kind,
+                    picture   = find_picture(w.atlas, thing_picture(kind), 0),
+                    radius    = 0.0,
+                    health    = 0,
+                    alive     = true,
+                    solid     = false,
+                    awake     = false,
+                    timer     = 0.0,
+                    pain      = 0.0,
+                    death     = 0.0,
+                    attacking = 0.0,
+                ))
+            }
+            continue
+        }
+        set actor.z = max(w.sectors[sector_at(w, actor.pos)].floor, actor.z - (220.0 * STEP))
+        if not monster(actor.kind) then continue
+        set actor.pain      = max(0.0, actor.pain - STEP)
+        set actor.attacking = max(0.0, actor.attacking - STEP)
+        set actor.timer -= STEP
+        let delta = w.player.pos - actor.pos
+        let dist  = length(delta)
+        let sees  = (w.player.health > 0) and
+            (dist < 1500.0) and
+            visible(w, actor.pos, actor.z + 36.0, w.player.pos, w.player.z + 32.0)
+        if sees {
+            set actor.awake = true
+        }
+        if (not actor.awake) or (w.player.health <= 0) or (actor.pain > 0.0) then continue
+        if sees and (actor.timer <= 0.0) and ((dist < 650.0) or (dist < (actor.radius + 38.0))) {
+            let melee = (actor.kind == 3002) or (actor.kind == 58)
+            if (not melee) or (dist < (actor.radius + 38.0)) {
+                set actor.attacking = 0.28
+                set actor.timer     = 1.0 + (to_float(random_int(mut w, 100)) * 0.012)
+                if (actor.kind == 3001) and (dist > 75.0) {
+                    launch_fireball(mut w, actor)
+                } else if melee or (dist < 75.0) {
+                    hurt_player(mut w, 5 + random_int(mut w, 12))
+                } else {
+                    sound(0, actor.pos)
+                    if random_int(mut w, 100) < max(20, 85 - #cast(int, dist * 0.08)) {
+                        hurt_player(
+                            mut w,
+                            if actor.kind == 9 then 6 + random_int(mut w, 10) else 3 + random_int(mut w, 7),
+                        )
+                    }
+                }
+            }
+        }
+        if (actor.attacking > 0.0) or (dist < 1.0) then continue
+        let speed: f32 = if (actor.kind == 3002) or (actor.kind == 58) then 105.0 else 58.0
+        let movement   = delta * ((speed * STEP) / dist)
+        set actor.pos  = slide(w, actor.pos, actor.z, movement, actor.radius, i, enemy = true)
+        set actor.z    = max(actor.z, w.sectors[sector_at(w, actor.pos)].floor)
+    }
+    for mut fireball in &mut w.fireballs {
+        if fireball.life <= 0.0 then continue
+        set fireball.life -= STEP
+        let next   = fireball.pos + (fireball.velocity * STEP)
+        let next_z = fireball.z + (fireball.vertical_speed * STEP)
+        if not visible(w, fireball.pos, fireball.z, next, next_z) {
+            set fireball.life = 0.0
+            continue
+        }
+        set fireball.pos = next
+        set fireball.z   = next_z
+        if (distance(fireball.pos, w.player.pos) < 22.0) and
+            (fireball.z > w.player.z) and
+            (fireball.z < (w.player.z + PLAYER_HEIGHT)) {
+            hurt_player(mut w, 10 + random_int(mut w, 15))
+            set fireball.life = 0.0
+        }
+    }
+}
+fn tick(w: *mut World, direction: Vec2, running: bool, firing: bool) {
+    set w.game_time += STEP
+    set w.message_time    = max(0.0, w.message_time - STEP)
+    set w.player.cooldown = max(0.0, w.player.cooldown - STEP)
+    set w.player.flash    = max(0.0, w.player.flash - STEP)
+    set w.player.hurt     = max(0.0, w.player.hurt - STEP)
+    set w.player.bonus    = max(0.0, w.player.bonus - STEP)
+    move_sectors(mut w)
+    if w.player.health > 0 {
+        walk(mut w, direction, running)
+        if firing {
+            shoot(mut w)
+        }
+        let mut sector = &mut w.sectors[sector_at(w, w.player.pos)]
+        if (sector.special == 9) and (not sector.secret_found) {
+            set sector.secret_found = true
+            set w.secrets += 1
+            say(mut w, "A SECRET IS REVEALED")
+        }
+        set w.damage_clock += STEP
+        if w.damage_clock >= 1.0 {
+            set w.damage_clock -= 1.0
+            if (sector.special == 7) and (w.player.z <= (sector.floor + 1.0)) {
+                hurt_player(mut w, 5)
+            }
+        }
+        for i in 0..w.actors.len() {
+            let actor = &w.actors[i]
+            if actor.alive and
+                (actor.death == 0.0) and
+                (not actor.solid) and
+                (distance(actor.pos, w.player.pos) < 28.0) and
+                (abs(actor.z - w.player.z) < 32.0) {
+                pickup(mut w, i)
+            }
+        }
+    }
+    update_actors(mut w)
+}
+
+// --- meshes: world units become (x, height, -y) -------------------------------
+
+struct Vertex    { pos: Vec3, texture_coords: Vec2, rectangle: Vec4, light: f32 }
+struct HudVertex { pos: Vec2, texture_coords: Vec2, rectangle: Vec4, color: Vec4 }
+
+fn atlas_rect(atlas: *Atlas, id: int) -> Vec4 {
+    let picture = &atlas.pictures[id]
+    return Vec4(to_float(picture.x), to_float(picture.y), to_float(picture.w), to_float(picture.h))
+}
+fn world_point(point: Vec2, z: f32) -> Vec3 { return Vec3(point.x, z, -point.y) }
+fn lighting(w: *World, sector: int) -> f32 {
+    let sector_data = &w.sectors[sector]
+    if (sector_data.special == 1) and (((#cast(int, w.game_time * 9.0) + (sector * 7)) % 11) < 3) {
+        return sector_data.light * 0.4
+    }
+    if (sector_data.special == 12) and (fmod(w.game_time, 1.0) < 0.15) then return sector_data.light * 0.35
+    return max(0.18, sector_data.light)
+}
+fn animated_flat(allocator: *mut mem::Allocator, w: *World, id: int) -> int {
+    if id < 0 then return w.atlas.sky_picture
+    let name = w.atlas.pictures[id].name
+    return if name == {
+        "NUKAGE1", "NUKAGE2", "NUKAGE3" => {
+            find_picture(w.atlas, fmt(mut allocator, "NUKAGE", 1 + (#cast(int, w.game_time * 4.0) % 3)), 2)
+        }
+        "FWATER1", "FWATER2", "FWATER3", "FWATER4" => {
+            find_picture(w.atlas, fmt(mut allocator, "FWATER", 1 + (#cast(int, w.game_time * 4.0) % 4)), 2)
+        }
+        else => id
+    }
+}
+fn switch_texture(allocator: *mut mem::Allocator, atlas: *Atlas, id: int, activated: bool) -> int {
+    if (id < 0) or (not activated) then return id
+    let name = atlas.pictures[id].name
+    if (name.len() >= 3) and (name.slice(0, 3) == "SW1") {
+        let switched = find_picture(atlas, fmt(mut allocator, "SW2", name.slice(3, name.len())), 1)
+        if switched >= 0 then return switched
+    }
+    return id
+}
+fn add_wall(
+    atlas:   *Atlas,
+    out:     *mut Array[Vertex],
+    start:   Vec2,
+    end:     Vec2,
+    bottom:  f32,
+    top:     f32,
+    texture: int,
+    offset:  Vec2,
+    anchor:  f32,
+    light:   f32,
+) {
+    if (texture < 0) or (top <= bottom) then return
+    let pic         = &atlas.pictures[texture]
+    let u_left      = offset.x / to_float(pic.w)
+    let u_right     = (offset.x + distance(start, end)) / to_float(pic.w)
+    let v_top       = ((anchor - top) + offset.y) / to_float(pic.h)
+    let v_bottom    = ((anchor - bottom) + offset.y) / to_float(pic.h)
+    let rectangle   = atlas_rect(atlas, texture)
+    let bottom_left = Vertex(
+        pos            = world_point(start, bottom),
+        texture_coords = Vec2(u_left, v_bottom),
+        rectangle      = rectangle,
+        light          = light,
+    )
+    let bottom_right = Vertex(
+        pos            = world_point(end, bottom),
+        texture_coords = Vec2(u_right, v_bottom),
+        rectangle      = rectangle,
+        light          = light,
+    )
+    let top_right = Vertex(
+        pos            = world_point(end, top),
+        texture_coords = Vec2(u_right, v_top),
+        rectangle      = rectangle,
+        light          = light,
+    )
+    let top_left = Vertex(
+        pos            = world_point(start, top),
+        texture_coords = Vec2(u_left, v_top),
+        rectangle      = rectangle,
+        light          = light,
+    )
+    if not mut out.try_push(bottom_left) then panic("out full")
+    if not mut out.try_push(bottom_right) then panic("out full")
+    if not mut out.try_push(top_right) then panic("out full")
+    if not mut out.try_push(bottom_left) then panic("out full")
+    if not mut out.try_push(top_right) then panic("out full")
+    if not mut out.try_push(top_left) then panic("out full")
+}
+fn world_mesh(allocator: *mut mem::Allocator, w: *World, out: *mut Array[Vertex]) {
+    for triangle in &w.floor_triangles {
+        let sector = &w.sectors[triangle.sector]
+        for plane in 0..2 {
+            let height     = if plane == 0 then sector.floor     else sector.ceiling
+            let original   = if plane == 0 then sector.floor_pic else sector.ceiling_pic
+            let texture    = animated_flat(mut allocator, w, original)
+            let shade: f32 = if original < 0 then -1.0 else lighting(w, triangle.sector)
+            let rectangle  = atlas_rect(w.atlas, texture)
+            if not mut out.try_push(Vertex(
+                pos            = world_point(triangle.first, height),
+                texture_coords = triangle.first * (1.0 / 64.0),
+                rectangle      = rectangle,
+                light          = shade,
+            )) {
+                panic("out full")
+            }
+            if not mut out.try_push(Vertex(
+                pos            = world_point(triangle.second, height),
+                texture_coords = triangle.second * (1.0 / 64.0),
+                rectangle      = rectangle,
+                light          = shade,
+            )) {
+                panic("out full")
+            }
+            if not mut out.try_push(Vertex(
+                pos            = world_point(triangle.third, height),
+                texture_coords = triangle.third * (1.0 / 64.0),
+                rectangle      = rectangle,
+                light          = shade,
+            )) {
+                panic("out full")
+            }
+        }
+    }
+    for line in &w.lines {
+        for face in 0..2 {
+            let side_id = if face == 0 then line.front else line.back
+            if side_id < 0 then continue
+            let other_id = if face == 0 then line.back else line.front
+            let side     = {
+                let mut side = w.sides[side_id]
+                set side.upper  = switch_texture(mut allocator, w.atlas, side.upper, line.activated)
+                set side.lower  = switch_texture(mut allocator, w.atlas, side.lower, line.activated)
+                set side.middle = switch_texture(mut allocator, w.atlas, side.middle, line.activated)
+                side
+            }
+            let sector = &w.sectors[side.sector]
+            let start  = if face == 0 then line.a else line.b
+            let end    = if face == 0 then line.b else line.a
+            // Only the side facing the viewer contributes. This also avoids
+            // two coplanar middle textures fighting for the depth buffer.
+            if cross(end - start, w.player.pos - start) > 0.0 then continue
+            let tint: f32 = if abs(start.x - end.x) < 0.1 then 0.88 else 1.0
+            let shade     = lighting(w, side.sector) * tint
+            if other_id < 0 {
+                if side.middle < 0 then continue
+                let anchor = if (line.flags & 16) != 0 {
+                    sector.floor + to_float(w.atlas.pictures[side.middle].h)
+                } else {
+                    sector.ceiling
+                }
+                add_wall(
+                    w.atlas,
+                    mut out,
+                    start,
+                    end,
+                    sector.floor,
+                    sector.ceiling,
+                    side.middle,
+                    side.offset,
+                    anchor,
+                    shade,
+                )
+                continue
+            }
+            let other = &w.sectors[w.sides[other_id].sector]
+            if (side.upper >= 0) and (not ((sector.ceiling_pic < 0) and (other.ceiling_pic < 0))) {
+                let anchor = if (line.flags & 8) != 0 {
+                    sector.ceiling
+                } else {
+                    other.ceiling + to_float(w.atlas.pictures[side.upper].h)
+                }
+                add_wall(
+                    w.atlas,
+                    mut out,
+                    start,
+                    end,
+                    max(sector.floor, other.ceiling),
+                    sector.ceiling,
+                    side.upper,
+                    side.offset,
+                    anchor,
+                    shade,
+                )
+            }
+            if side.lower >= 0 {
+                let anchor = if (line.flags & 16) != 0 then sector.ceiling else other.floor
+                add_wall(
+                    w.atlas,
+                    mut out,
+                    start,
+                    end,
+                    sector.floor,
+                    min(sector.ceiling, other.floor),
+                    side.lower,
+                    side.offset,
+                    anchor,
+                    shade,
+                )
+            }
+            if side.middle >= 0 {
+                let bottom = max(sector.floor, other.floor)
+                let top    = min(sector.ceiling, other.ceiling)
+                let height = to_float(w.atlas.pictures[side.middle].h)
+                let anchor = if (line.flags & 16) != 0 then bottom + height else top
+                add_wall(
+                    w.atlas,
+                    mut out,
+                    start,
+                    end,
+                    max(bottom, (anchor + side.offset.y) - height),
+                    min(top, anchor + side.offset.y),
+                    side.middle,
+                    side.offset,
+                    anchor,
+                    shade,
+                )
+            }
+        }
+    }
+}
+fn frame_picture(allocator: *mut mem::Allocator, atlas: *Atlas, prefix: Str, frame: int) -> int {
+    let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(frame, frame + 1)
+    let mut id = find_picture(atlas, fmt(mut allocator, prefix, letter, "0"), 0)
+    if id < 0 {
+        set id = find_picture(atlas, fmt(mut allocator, prefix, letter, "1"), 0)
+    }
+    if id < 0 then panic("mini doom: missing sprite frame ", prefix, letter)
+    return id
+}
+fn actor_picture(allocator: *mut mem::Allocator, w: *World, actor: *Actor) -> int {
+    if actor.kind == 2035 {
+        if actor.death > 0.0 {
+            return frame_picture(mut allocator, w.atlas, "BEXP", min(4, #cast(int, actor.death * 8.0)))
+        }
+        return frame_picture(mut allocator, w.atlas, "BAR1", #cast(int, w.game_time * 4.0) % 2)
+    }
+    if not monster(actor.kind) then return actor.picture
+    let prefix = monster_prefix(actor.kind)
+    if actor.death > 0.0 {
+        let first = if actor.kind == {
+            3001, 3002, 58 => 8
+            else           => 7
+        }
+        let last_frame = if (actor.kind == 3002) or (actor.kind == 58) then 5 else 4
+        return frame_picture(mut allocator, w.atlas, prefix, first + min(last_frame, #cast(int, actor.death * 7.0)))
+    }
+    if actor.pain > 0.0 {
+        return frame_picture(mut allocator, w.atlas, prefix, if (actor.kind == 3004) or (actor.kind == 9) then 6 else 7)
+    }
+    if actor.attacking > 0.0 then return frame_picture(mut allocator, w.atlas, prefix, 5)
+    return frame_picture(mut allocator, w.atlas, prefix, if actor.awake then #cast(int, w.game_time * 8.0) % 4 else 0)
+}
+fn billboard(w: *World, out: *mut Array[Vertex], pos: Vec2, bottom: f32, id: int, shade: f32) {
+    let picture = &w.atlas.pictures[id]
+    let right   = Vec2(sin(w.player.yaw), -cos(w.player.yaw))
+    // Use the WAD's anchor: different animation frames then stay registered.
+    let left_end  = pos - (right * to_float(picture.left))
+    let right_end = left_end + (right * to_float(picture.w))
+    let top       = bottom + to_float(picture.top)
+    add_wall(w.atlas, mut out, left_end, right_end, top - to_float(picture.h), top, id, ZERO2, top, shade)
+}
+fn sprite_mesh(allocator: *mut mem::Allocator, w: *World, out: *mut Array[Vertex]) {
+    for actor in &w.actors {
+        if not actor.alive then continue
+        let shade: f32 = if (actor.kind == 2035) and (actor.death > 0.0) {
+            1.0
+        } else {
+            lighting(w, sector_at(w, actor.pos))
+        }
+        billboard(w, mut out, actor.pos, actor.z, actor_picture(mut allocator, w, actor), shade)
+    }
+    for fireball in &w.fireballs {
+        if fireball.life > 0.0 {
+            billboard(
+                w,
+                mut out,
+                fireball.pos,
+                fireball.z - 8.0,
+                frame_picture(mut allocator, w.atlas, "BAL1", #cast(int, w.game_time * 8.0) % 2),
+                1.0,
+            )
+        }
+    }
+}
+
+// --- a small HUD, using the WAD's own font and weapon patches -----------------
+// These glyphs are game artwork in the sprite atlas. Goose draws no text with
+// ui:: here either: the HUD text is these font patches.
+
+fn hud_quad(atlas: *Atlas, out: *mut Array[HudVertex], x: f32, y: f32, w: f32, h: f32, id: int, color: Vec4) {
+    let rectangle = atlas_rect(atlas, id)
+    let top_left  = HudVertex(pos = Vec2(x, y), texture_coords = Vec2(0.0, 0.0), rectangle = rectangle, color = color)
+    let top_right = HudVertex(
+        pos            = Vec2(x + w, y),
+        texture_coords = Vec2(1.0, 0.0),
+        rectangle      = rectangle,
+        color          = color,
+    )
+    let bottom_right = HudVertex(
+        pos            = Vec2(x + w, y + h),
+        texture_coords = Vec2(1.0, 1.0),
+        rectangle      = rectangle,
+        color          = color,
+    )
+    let bottom_left = HudVertex(
+        pos            = Vec2(x, y + h),
+        texture_coords = Vec2(0.0, 1.0),
+        rectangle      = rectangle,
+        color          = color,
+    )
+    if not mut out.try_push(top_left) then panic("out full")
+    if not mut out.try_push(top_right) then panic("out full")
+    if not mut out.try_push(bottom_right) then panic("out full")
+    if not mut out.try_push(top_left) then panic("out full")
+    if not mut out.try_push(bottom_right) then panic("out full")
+    if not mut out.try_push(bottom_left) then panic("out full")
+}
+fn hud_picture(atlas: *Atlas, out: *mut Array[HudVertex], x: f32, y: f32, scale: f32, id: int) {
+    let picture = &atlas.pictures[id]
+    hud_quad(atlas, mut out, x, y, to_float(picture.w) * scale, to_float(picture.h) * scale, id, WHITE)
+}
+fn text_width(atlas: *Atlas, words: Str) -> f32 {
+    let mut width: f32 = 0.0
+    for character in words.as_bytes() {
+        set width += if (character <= 32) or (character >= 96) {
+            4.0
+        } else {
+            to_float(atlas.pictures[atlas.font[character]].w) + 1.0
+        }
+    }
+    return width
+}
+fn text(atlas: *Atlas, out: *mut Array[HudVertex], x: f32, y: f32, words: Str, color: Vec4) {
+    let mut cursor = x
+    for character in words.as_bytes() {
+        if (character <= 32) or (character >= 96) {
+            set cursor += 4.0
+            continue
+        }
+        let id      = atlas.font[character]
+        let picture = &atlas.pictures[id]
+        hud_quad(
+            atlas,
+            mut out,
+            cursor + 1.0,
+            y + 1.0,
+            to_float(picture.w),
+            to_float(picture.h),
+            id,
+            Vec4(0.0, 0.0, 0.0, color.w),
+        )
+        hud_quad(atlas, mut out, cursor, y, to_float(picture.w), to_float(picture.h), id, color)
+        set cursor += to_float(picture.w) + 1.0
+    }
+}
+fn centered(atlas: *Atlas, out: *mut Array[HudVertex], width: f32, y: f32, words: Str) {
+    text(atlas, mut out, (width - text_width(atlas, words)) * 0.5, y, words, WHITE)
+}
+fn map_line(atlas: *Atlas, out: *mut Array[HudVertex], start: Vec2, end: Vec2, color: Vec4) {
+    let direction   = end - start
+    let normal      = Vec2(-direction.y, direction.x) * (0.45 / max(0.1, length(direction)))
+    let rect        = atlas_rect(atlas, 0)
+    let start_minus = HudVertex(pos = start - normal, texture_coords = ZERO2, rectangle = rect, color = color)
+    let end_minus   = HudVertex(pos = end - normal, texture_coords = ZERO2, rectangle = rect, color = color)
+    let end_plus    = HudVertex(pos = end + normal, texture_coords = ZERO2, rectangle = rect, color = color)
+    let start_plus  = HudVertex(pos = start + normal, texture_coords = ZERO2, rectangle = rect, color = color)
+    if not mut out.try_push(start_minus) then panic("out full")
+    if not mut out.try_push(end_minus) then panic("out full")
+    if not mut out.try_push(end_plus) then panic("out full")
+    if not mut out.try_push(start_minus) then panic("out full")
+    if not mut out.try_push(end_plus) then panic("out full")
+    if not mut out.try_push(start_plus) then panic("out full")
+}
+fn automap(w: *World, out: *mut Array[HudVertex], screen: Vec2) {
+    hud_quad(w.atlas, mut out, 0.0, 0.0, screen.x, screen.y - 34.0, 0, Vec4(0.015, 0.025, 0.025, 0.94))
+    let center = Vec2(screen.x * 0.5, (screen.y - 34.0) * 0.5)
+    let flip   = Vec2(0.09, -0.09)
+    for line in &w.lines {
+        let start = center + mul(line.a - w.player.pos, flip)
+        let end   = center + mul(line.b - w.player.pos, flip)
+        let color = if line.special == 26 {
+            Vec4(0.2, 0.45, 1.0, 1.0)
+        } else if line.special != 0 {
+            Vec4(1.0, 0.8, 0.25, 1.0)
+        } else if line.back < 0 {
+            Vec4(0.8, 0.23, 0.12, 1.0)
+        } else {
+            Vec4(0.3, 0.33, 0.3, 0.6)
+        }
+        map_line(w.atlas, mut out, start, end, color)
+    }
+    let forward = Vec2(cos(w.player.yaw), -sin(w.player.yaw))
+    let right   = Vec2(-forward.y, forward.x)
+    let nose    = center + (forward * 6.0)
+    map_line(w.atlas, mut out, center - (right * 4.0), nose, WHITE)
+    map_line(w.atlas, mut out, center + (right * 4.0), nose, WHITE)
+}
+fn draw_hud(
+    allocator: *mut mem::Allocator,
+    w:         *World,
+    out:       *mut Array[HudVertex],
+    screen:    Vec2,
+    paused:    bool,
+    help:      bool,
+    show_map:  bool,
+) {
+    let bar_y  = screen.y - 34.0
+    let center = screen.x * 0.5
+    if (w.player.health > 0) and (not show_map) {
+        let prefix = if w.player.weapon == {
+            1    => "PUNG"
+            2    => "PISG"
+            3    => "SHTG"
+            else => "CHGG"
+        }
+        let mut frame = 0
+        if (w.player.weapon == 3) and (w.player.cooldown > 0.12) {
+            set frame = min(3, 1 + #cast(int, (0.85 - w.player.cooldown) * 4.0))
+        } else if (w.player.cooldown > 0.12) and (w.player.weapon != 4) {
+            set frame = 1
+        }
+        let id      = frame_picture(mut allocator, w.atlas, prefix, frame)
+        let picture = &w.atlas.pictures[id]
+        let bob     = sin(w.player.bob) * 1.4
+        hud_picture(
+            w.atlas,
+            mut out,
+            ((center - 160.0) - to_float(picture.left)) + bob,
+            ((bar_y - 168.0) - to_float(picture.top)) + abs(bob),
+            1.0,
+            id,
+        )
+        if (w.player.flash > 0.0) and (w.player.weapon != 1) {
+            let flash_id = frame_picture(
+                mut allocator,
+                w.atlas,
+                if w.player.weapon == 3 then "SHTF" else if w.player.weapon == 4 then "CHGF" else "PISF",
+                0,
+            )
+            let flash = &w.atlas.pictures[flash_id]
+            hud_picture(
+                w.atlas,
+                mut out,
+                ((center - 160.0) - to_float(flash.left)) + bob,
+                ((bar_y - 168.0) - to_float(flash.top)) + abs(bob),
+                1.0,
+                flash_id,
+            )
+        }
+        hud_quad(w.atlas, mut out, center - 2.0, bar_y * 0.5, 5.0, 1.0, 0, Vec4(0.9, 0.9, 0.7, 0.7))
+        hud_quad(w.atlas, mut out, center, (bar_y * 0.5) - 2.0, 1.0, 5.0, 0, Vec4(0.9, 0.9, 0.7, 0.7))
+    }
+    if show_map {
+        automap(w, mut out, screen)
+    }
+    if w.player.hurt > 0.0 {
+        hud_quad(w.atlas, mut out, 0.0, 0.0, screen.x, bar_y, 0, Vec4(0.7, 0.0, 0.0, w.player.hurt * 0.7))
+    } else if w.player.bonus > 0.0 {
+        hud_quad(w.atlas, mut out, 0.0, 0.0, screen.x, bar_y, 0, Vec4(1.0, 0.8, 0.2, w.player.bonus * 0.6))
+    }
+    hud_quad(w.atlas, mut out, 0.0, bar_y, screen.x, 34.0, 0, Vec4(0.12, 0.12, 0.13, 1.0))
+    let face = if w.player.health <= 0 {
+        "STFDEAD0"
+    } else {
+        fmt(mut allocator, "STFST", clamp((100 - w.player.health) / 20, 0, 4), "0")
+    }
+    hud_picture(w.atlas, mut out, center - 12.0, bar_y + 3.0, 1.0, find_picture(w.atlas, face, 0))
+    text(w.atlas, mut out, 7.0, bar_y + 4.0, fmt(mut allocator, "HEALTH ", w.player.health, "%"), WHITE)
+    text(w.atlas, mut out, 7.0, bar_y + 18.0, fmt(mut allocator, "ARMOR  ", w.player.armor, "%"), WHITE)
+    let ammo = if w.player.weapon == 1 {
+        "FISTS"
+    } else if w.player.weapon == 3 {
+        fmt(mut allocator, "SHELLS ", w.player.shells)
+    } else {
+        fmt(mut allocator, "AMMO ", w.player.bullets)
+    }
+    text(w.atlas, mut out, center + 28.0, bar_y + 4.0, ammo, WHITE)
+    text(
+        w.atlas,
+        mut out,
+        center + 28.0,
+        bar_y + 18.0,
+        fmt(mut allocator, "KILLS ", w.kills, "/", w.total_monsters),
+        WHITE,
+    )
+    if w.player.blue_key {
+        hud_picture(w.atlas, mut out, screen.x - 14.0, bar_y + 3.0, 0.7, find_picture(w.atlas, "BKEYA0", 0))
+    }
+    if w.message_time > 0.0 {
+        centered(w.atlas, mut out, screen.x, 7.0, w.message)
+    }
+    if help {
+        hud_quad(w.atlas, mut out, 4.0, 22.0, 266.0, 56.0, 0, Vec4(0.0, 0.0, 0.0, 0.7))
+        text(w.atlas, mut out, 8.0, 26.0, "WASD: WALK  SHIFT: RUN  MOUSE: TURN", WHITE)
+        text(w.atlas, mut out, 8.0, 38.0, "E/SPACE: USE  CLICK/CTRL: FIRE",      WHITE)
+        text(w.atlas, mut out, 8.0, 50.0, "1-4: WEAPON  TAB: MAP  H: HELP",      WHITE)
+        text(w.atlas, mut out, 8.0, 62.0, "ESC: PAUSE  F12: SCREENSHOT",         WHITE)
+    }
+    if paused or (w.player.health <= 0) or w.won {
+        hud_quad(w.atlas, mut out, 0.0, (bar_y * 0.5) - 22.0, screen.x, 48.0, 0, Vec4(0.0, 0.0, 0.0, 0.75))
+        centered(
+            w.atlas,
+            mut out,
+            screen.x,
+            (bar_y * 0.5) - 15.0,
+            if w.won then "LEVEL COMPLETE" else if w.player.health <= 0 then "YOU DIED" else "PAUSED",
+        )
+        centered(
+            w.atlas,
+            mut out,
+            screen.x,
+            bar_y * 0.5,
+            if w.won or (w.player.health <= 0) then "R: RESTART" else "ESC OR CLICK TO RESUME",
+        )
+        if w.won {
+            centered(
+                w.atlas,
+                mut out,
+                screen.x,
+                (bar_y * 0.5) + 12.0,
+                fmt(mut allocator, "SECRETS ", w.secrets, "/", w.total_secrets),
+            )
+        }
+    }
+}
+
+// --- GPU programs -----------------------------------------------------------
+// The Goose GLSL 450 shaders as GLSL 330 core: the logic is the same. The
+// camera block and the canvas block are plain uniforms, and the projection
+// matrix is OpenGL's (depth -1..1) instead of SDL_GPU's (depth 0..1).
+
+let WORLD_VERTEX = """
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_rectangle;
+layout(location = 3) in float a_light;
+uniform mat4 view_proj;
+uniform vec4 eye;
+out vec2 uv;
+flat out vec4 rectangle;
+flat out float light;
+out vec3 direction;
+void main() {
+    uv = a_uv;
+    rectangle = a_rectangle;
+    light = a_light;
+    direction = a_pos - eye.xyz;
+    gl_Position = view_proj * vec4(a_pos, 1.0);
+}
+
+"""
+let WORLD_FRAGMENT = """
+#version 330 core
+in vec2 uv;
+flat in vec4 rectangle;
+flat in float light;
+in vec3 direction;
+uniform sampler2D atlas;
+out vec4 result;
+void main() {
+    vec2 local = fract(uv);
+    float shade = light;
+    if (light < 0.0) {
+        float angle = atan(-direction.z, direction.x);
+        local.x = fract(-angle * 2.0 / 3.14159265);
+        local.y = clamp(0.55 - atan(direction.y, length(direction.xz)) * 0.8, 0.0, 0.99);
+        shade = 1.0;
+    } else {
+        shade *= max(0.38, 1.0 - length(direction) / 1800.0);
+        shade = floor(shade * 24.0) / 24.0;
+    }
+    vec2 texel = rectangle.xy + floor(local * rectangle.zw) + 0.5;
+    vec4 sample_color = texture(atlas, texel / vec2(2048.0, 4096.0));
+    if (sample_color.a < 0.5) discard;
+    result = vec4(sample_color.rgb * shade, 1.0);
+}
+
+"""
+let HUD_VERTEX = """
+#version 330 core
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_rectangle;
+layout(location = 3) in vec4 a_color;
+uniform vec4 screen;
+out vec2 uv;
+flat out vec4 rectangle;
+out vec4 color;
+void main() {
+    uv = a_uv;
+    rectangle = a_rectangle;
+    color = a_color;
+    gl_Position = vec4(a_pos.x / screen.x * 2.0 - 1.0, 1.0 - a_pos.y / screen.y * 2.0, 0.0, 1.0);
+}
+
+"""
+let HUD_FRAGMENT = """
+#version 330 core
+in vec2 uv;
+flat in vec4 rectangle;
+in vec4 color;
+uniform sampler2D atlas;
+out vec4 result;
+void main() {
+    vec2 texel = rectangle.xy + clamp(floor(uv * rectangle.zw), vec2(0.0), rectangle.zw - 1.0) + 0.5;
+    result = texture(atlas, texel / vec2(2048.0, 4096.0)) * color;
+}
+
+"""
+
+// The GL objects, made once, and the mesh storage: filled and cleared every
+// frame (a fixed capacity, set to a few times E1M1's need).
+struct Gpu {
+    mesh:          Array[Vertex],
+    hud:           Array[HudVertex],
+    atlas_texture: u32,
+    world_program: u32,
+    hud_program:   u32,
+    world_vao:     u32,
+    hud_vao:       u32,
+    world_buffer:  u32,
+    hud_buffer:    u32,
+    loc_view_proj: i32,
+    loc_eye:       i32,
+    loc_screen:    i32,
+}
+
+// The atlas, both programs and the two vertex layouts (Vertex and HudVertex, packed floats).
+#alloc fn Gpu.load(allocator: *mut mem::Allocator, atlas: *Atlas) -> Gpu {
+    let atlas_texture = #alloc gl::texture_rgba(ATLAS_W, ATLAS_H, atlas.pixels, false)
+    // the sampler: nearest, clamped
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE)
+    let world_program = #alloc gl::program(mut allocator, WORLD_VERTEX, WORLD_FRAGMENT) orelse err {
+        panic("mini doom: ", err.log)
+    }
+    let hud_program = #alloc gl::program(mut allocator, HUD_VERTEX, HUD_FRAGMENT) orelse err {
+        panic("mini doom: ", err.log)
+    }
+    let loc_view_proj = gl::uniform(mut allocator, world_program, "view_proj")
+    let loc_eye       = gl::uniform(mut allocator, world_program, "eye")
+    let loc_screen    = gl::uniform(mut allocator, hud_program, "screen")
+    #unsafe gl::use_program(world_program)
+    #unsafe gl::uniform1i(gl::uniform(mut allocator, world_program, "atlas"), 0)
+    #unsafe gl::use_program(hud_program)
+    #unsafe gl::uniform1i(gl::uniform(mut allocator, hud_program, "atlas"), 0)
+
+    let world_vao    = #alloc gl::gen_vertex_array()
+    let world_buffer = #alloc gl::gen_buffer()
+    #unsafe gl::bind_vertex_array(world_vao)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, world_buffer)
+    #alloc #unsafe gl::buffer_data(gl::ARRAY_BUFFER, 400000 * #sizeof(Vertex), none, gl::STREAM_DRAW)
+    gl::attrib_f32(0, 3, 40,  0)
+    gl::attrib_f32(1, 2, 40, 12)
+    gl::attrib_f32(2, 4, 40, 20)
+    gl::attrib_f32(3, 1, 40, 36)
+    let hud_vao    = #alloc gl::gen_vertex_array()
+    let hud_buffer = #alloc gl::gen_buffer()
+    #unsafe gl::bind_vertex_array(hud_vao)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, hud_buffer)
+    #alloc #unsafe gl::buffer_data(gl::ARRAY_BUFFER, 40000 * #sizeof(HudVertex), none, gl::STREAM_DRAW)
+    gl::attrib_f32(0, 2, 48,  0)
+    gl::attrib_f32(1, 2, 48,  8)
+    gl::attrib_f32(2, 4, 48, 16)
+    gl::attrib_f32(3, 4, 48, 32)
+    return Gpu(
+        mesh          = Array[Vertex].with_cap(mut allocator, 400000),
+        hud           = Array[HudVertex].with_cap(mut allocator, 40000),
+        atlas_texture = atlas_texture,
+        world_program = world_program,
+        hud_program   = hud_program,
+        world_vao     = world_vao,
+        hud_vao       = hud_vao,
+        world_buffer  = world_buffer,
+        hud_buffer    = hud_buffer,
+        loc_view_proj = loc_view_proj,
+        loc_eye       = loc_eye,
+        loc_screen    = loc_screen,
+    )
+}
+
+// The vertex buffer takes the whole of this frame's mesh.
+fn upload(buffer: u32, bytes: *u8, size: int) {
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, buffer)
+    #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, size), bytes)
+}
+
+// Builds the meshes and draws one frame into the bound framebuffer, width x height pixels.
+fn draw_frame(
+    allocator: *mut mem::Allocator,
+    gpu:       *mut Gpu,
+    w:         *World,
+    width:     int,
+    height:    int,
+    paused:    bool,
+    help:      bool,
+    show_map:  bool,
+) {
+    let float_width  = to_float(width)
+    let float_height = to_float(height)
+    // All scratch mesh storage is reset when this frame's scope ends.
+    // Rebuilding this small map keeps moving-sector rendering readable.
+    mut gpu.mesh.clear()
+    world_mesh(mut allocator, w, &mut gpu.mesh)
+    sprite_mesh(mut allocator, w, &mut gpu.mesh)
+    upload(gpu.world_buffer, #cast(*u8, gpu.mesh.ptr()), gpu.mesh.len() * #sizeof(Vertex))
+    let hud_scale = min(float_width / 320.0, float_height / 200.0)
+    let screen    = Vec2(float_width / hud_scale, float_height / hud_scale)
+    mut gpu.hud.clear()
+    draw_hud(mut allocator, w, &mut gpu.hud, screen, paused, help, show_map)
+    upload(gpu.hud_buffer, #cast(*u8, gpu.hud.ptr()), gpu.hud.len() * #sizeof(HudVertex))
+    let eye_height: f32 = if w.player.health <= 0 then 12.0 else 41.0 + (sin(w.player.bob * 2.0) * 0.6)
+    let eye             = world_point(w.player.pos, w.player.z + eye_height)
+    let ahead           = Vec3(cos(w.player.yaw), 0.0, -sin(w.player.yaw))
+    let view            = Mat4.look_at(eye, eye + ahead, AXIS_Y)
+    let view_height     = (float_height * (screen.y - 34.0)) / screen.y
+    let view_proj       = Mat4.perspective(1.1, float_width / view_height, 1.0, 12000.0) * view
+
+    // begin_screen: clear, then the world over the top part of the screen
+    #unsafe gl::depth_mask(1)
+    #unsafe gl::clear_color(0.16, 0.19, 0.22, 1.0)
+    #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
+    let view_rows = #cast(int, round(view_height))
+    #unsafe gl::viewport(0, #cast(i32, height - view_rows), #cast(i32, width), #cast(i32, view_rows))
+    #unsafe gl::enable(gl::DEPTH_TEST)
+    #unsafe gl::depth_func(gl::LESS)
+    #unsafe gl::disable(gl::BLEND)
+    #unsafe gl::use_program(gpu.world_program)
+    #unsafe gl::active_texture(gl::TEXTURE0)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, gpu.atlas_texture)
+    #unsafe gl::bind_vertex_array(gpu.world_vao)
+    gl::uniform_mat4(gpu.loc_view_proj, view_proj.elements)
+    #unsafe gl::uniform4f(gpu.loc_eye, eye.x, eye.y, eye.z, 0.0)
+    gl::draw(gl::TRIANGLES, 0, gpu.mesh.len())
+    // then the HUD over the whole screen, blended
+    #unsafe gl::viewport(0, 0, #cast(i32, width), #cast(i32, height))
+    #unsafe gl::disable(gl::DEPTH_TEST)
+    #unsafe gl::enable(gl::BLEND)
+    #unsafe gl::blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA)
+    #unsafe gl::use_program(gpu.hud_program)
+    #unsafe gl::bind_vertex_array(gpu.hud_vao)
+    #unsafe gl::uniform4f(gpu.loc_screen, screen.x, screen.y, 0.0, 0.0)
+    gl::draw(gl::TRIANGLES, 0, gpu.hud.len())
+}
+
+// The frame as it is shown, as a PNG.
+fn screenshot(allocator: *mut mem::Allocator, path: Str, w: int, h: int) -> bool {
+    let rgb = gl::read_rgb(mut allocator, w, h)
+    return png::save(mut allocator, path, w, h, rgb)
+}
+
+// --- entry point: load once, then update and draw ----------------------------
+
+let WINDOW_W = 960
+let WINDOW_H = 600
+
+#alloc fn main() {
+    let mut world_memory_arena = #alloc mem::Arena.create(128 * mem::MB, name = "world_memory")
+    let mut world_memory       = mut world_memory_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "frame_memory")
+
+    let mut path = "data/freedoom1-e1m1.wad"
+    let frames = {
+        let mut frames = -1
+        let argv = os::args()
+        let mut argument = 0
+        while argument < argv.len() {
+            let option = argv[argument]
+            if option == {
+                "--silent" => {
+
+                    // accepted, as in the Goose sample: there is no sound to silence
+                }
+                "--frames" => {
+                    set argument += 1
+                    require(argument < argv.len(), "--frames needs a positive count")
+                    let value = argv[argument].parse_int() orelse 0
+                    require(value > 0, "--frames needs a positive count")
+                    set frames = value
+                }
+                "--wad" => {
+                    set argument += 1
+                    require(argument < argv.len(), "--wad needs one path")
+                    set path = argv[argument]
+                }
+                else => panic("mini doom: unknown option: ", option)
+            }
+            set argument += 1
+        }
+        frames
+    }
+    let t_load = os::now()
+    let mut w = World.new(&mut world_memory, Wad.load(&mut world_memory, path))
+    load_pictures(&mut world_memory, &mut w.atlas, w.wad)
+    load_map(&mut world_memory, &mut w)
+    reset_game(&mut w)
+
+    let own win = #alloc sdl3::GlWindow.open(
+        &mut world_memory,
+        "Pomar: Mini Doom / Freedoom E1M1",
+        WINDOW_W,
+        WINDOW_H,
+        hidden = frames > 0,
+    ) orelse err {
+        panic("mini doom: cannot open a window: ", err.reason)
+    }
+    let mut gpu = #alloc Gpu.load(&mut world_memory, w.atlas)
+    // frames: draw into an offscreen target of the window's size
+    let own screen_target = #alloc gl::Target(WINDOW_W, WINDOW_H)
+    eprintln(
+        "loaded ",
+        w.sectors.len(),
+        " sectors, ",
+        w.segs.len(),
+        " segs, ",
+        w.atlas.pictures.len(),
+        " pictures, ",
+        w.floor_triangles.len(),
+        " floor triangles in ",
+        Fixed.from((os::now() - t_load) * 1000.0, 1),
+        " ms",
+    )
+
+    run_frames(&mut frame_memory_arena, &mut win, &mut w, &mut gpu, &screen_target, frames)
+    gl::close(own screen_target)
+    sdl3::close(own win)
+}
+
+fn run_frames(
+    frame_memory_arena: *mut mem::Arena,
+    win:                *mut sdl3::GlWindow,
+    w:                  *mut World,
+    gpu:                *mut Gpu,
+    screen_target:      *gl::Target,
+    frames:             int,
+) {
+    let mut frame_memory = mut frame_memory_arena.allocator()
+    // A hidden window has no focus; a shown one starts focused (a focus-lost event pauses).
+    let mut paused           = frames > 0
+    let mut help             = false
+    let mut show_map         = false
+    let mut mouse_relative   = false
+    let mut wait_for_fire    = false
+    let mut fire_pending     = false
+    let mut accumulator: f32 = 0.0
+    let mut last_time        = os::now()
+    let t_frames = os::now()
+    if (not paused) and (frames < 0) {
+        sdl3::set_relative_mouse(mut win, true)
+        set mouse_relative = true
+    }
+    let drawn = {
+        let mut counted = 0
+        while sdl3::poll(mut win) {
+            mut frame_memory_arena.free_all()
+            let size = if frames > 0 then struct(w = WINDOW_W, h = WINDOW_H) else sdl3::drawable_size(win)
+            if (size.w <= 0) or (size.h <= 0) then continue
+            let now         = os::now()
+            let delta_time  = now - last_time
+            set last_time   = now
+            let was_playing = (not paused) and (w.player.health > 0) and (not w.won)
+            let lost_focus  = (frames > 0) or win.focus_lost
+            if lost_focus {
+                set paused = true
+            } else {
+                if sdl3::pressed(win, sdl3::SCANCODE_ESCAPE) {
+                    set paused = not paused
+                } else if paused and ((win.clicked & 1) != 0) {
+                    set paused = false
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_H) {
+                    set help = not help
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_TAB) {
+                    set show_map = not show_map
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_R) and ((w.player.health <= 0) or w.won) {
+                    reset_game(mut w)
+                    set paused = false
+                }
+            }
+            let playing = (not paused) and (w.player.health > 0) and (not w.won)
+            if playing != was_playing {
+                set mouse_relative = playing and (frames < 0)
+                sdl3::set_relative_mouse(mut win, mouse_relative)
+                set wait_for_fire = true
+            }
+            let fire_down = ((win.buttons & 1) != 0) or
+                sdl3::down(win, sdl3::SCANCODE_LCTRL) or
+                sdl3::down(win, sdl3::SCANCODE_RCTRL)
+            if not fire_down {
+                set wait_for_fire = false
+            }
+            let frame_time: f32 = if frames > 0 then STEP else min(#cast(f32, delta_time), 0.1)
+            if playing and was_playing {
+                // Keep a short press until a simulation tick consumes it; a
+                // press and release can both arrive between rendered frames.
+                if (not wait_for_fire) and
+                    (((win.clicked & 1) != 0) or
+                        sdl3::pressed(win, sdl3::SCANCODE_LCTRL) or
+                        sdl3::pressed(win, sdl3::SCANCODE_RCTRL)) {
+                    set fire_pending = true
+                }
+                if mouse_relative {
+                    set w.player.yaw -= win.mouse_dx * 0.003
+                }
+                if sdl3::down(win, sdl3::SCANCODE_LEFT) {
+                    set w.player.yaw += frame_time * 2.2
+                }
+                if sdl3::down(win, sdl3::SCANCODE_RIGHT) {
+                    set w.player.yaw -= frame_time * 2.2
+                }
+                set w.player.yaw = fmod(w.player.yaw + TAU, TAU)
+                if sdl3::pressed(win, sdl3::SCANCODE_1) {
+                    set w.player.weapon = 1
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_2) {
+                    set w.player.weapon = 2
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_3) and w.player.shotgun {
+                    set w.player.weapon = 3
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_4) and w.player.chaingun {
+                    set w.player.weapon = 4
+                }
+                if sdl3::pressed(win, sdl3::SCANCODE_E) or sdl3::pressed(win, sdl3::SCANCODE_SPACE) {
+                    use_ahead(mut w)
+                }
+                let direction = {
+                    let mut direction = ZERO2
+                    if sdl3::down(win, sdl3::SCANCODE_W) or sdl3::down(win, sdl3::SCANCODE_UP) {
+                        set direction = Vec2(direction.x, direction.y + 1.0)
+                    }
+                    if sdl3::down(win, sdl3::SCANCODE_S) or sdl3::down(win, sdl3::SCANCODE_DOWN) {
+                        set direction = Vec2(direction.x, direction.y - 1.0)
+                    }
+                    if sdl3::down(win, sdl3::SCANCODE_D) {
+                        set direction = Vec2(direction.x + 1.0, direction.y)
+                    }
+                    if sdl3::down(win, sdl3::SCANCODE_A) {
+                        set direction = Vec2(direction.x - 1.0, direction.y)
+                    }
+                    direction
+                }
+                set accumulator += frame_time
+                while (accumulator >= STEP) and (not w.won) and (w.player.health > 0) {
+                    tick(
+                        mut w,
+                        direction,
+                        sdl3::down(win, sdl3::SCANCODE_LSHIFT) or sdl3::down(win, sdl3::SCANCODE_RSHIFT),
+                        (fire_down or fire_pending) and (not wait_for_fire),
+                    )
+                    set fire_pending = false
+                    set accumulator -= STEP
+                }
+            } else {
+                set accumulator  = 0.0
+                set fire_pending = false
+            }
+            // Death/completion can happen inside tick, after input was sampled.
+            if ((w.player.health <= 0) or w.won) and mouse_relative {
+                set mouse_relative = false
+                sdl3::set_relative_mouse(mut win, false)
+            }
+
+            if frames > 0 {
+                gl::bind_target(screen_target)
+            } else {
+                gl::bind_screen(size.w, size.h)
+            }
+            {
+                draw_frame(&mut frame_memory, mut gpu, w, size.w, size.h, paused, help, show_map)
+                if sdl3::pressed(win, sdl3::SCANCODE_F12) {
+                    say(mut w, if screenshot(&mut frame_memory, "mini_doom.png", size.w, size.h) {
+                        "SAVED MINI_DOOM.PNG"
+                    } else {
+                        "SCREENSHOT FAILED"
+                    })
+                }
+            }
+            if frames > 0 {
+                #unsafe gl::finish()
+            } else {
+                sdl3::swap(win)
+            }
+            set counted += 1
+            if counted == frames then break
+        }
+        counted
+    }
+    if mouse_relative {
+        sdl3::set_relative_mouse(mut win, false)
+    }
+    if frames > 0 {
+        report_frames(&mut frame_memory, t_frames, drawn)
+    }
+}
+
+// The timing of a headless run, and its last frame as a PNG.
+fn report_frames(frame_memory: *mut mem::Allocator, t_frames: f64, drawn: int) {
+    let t_end = os::now()
+    eprintln(Fixed.from(((t_end - t_frames) * 1000.0) / to_float(drawn), 2), " ms per frame over ", drawn, " frames")
+    let saved = screenshot(mut frame_memory, "mini_doom.png", WINDOW_W, WINDOW_H)
+    println("drew ", drawn, " frames; saved mini_doom.png: ", saved)
+}

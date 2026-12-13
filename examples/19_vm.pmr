@@ -1,0 +1,164 @@
+// A stack-machine bytecode interpreter. The program is an array of
+// instructions, each an enum value (a tag plus room for one operand), and
+// the dispatch loop is a match over it: no function pointers, and a jump
+// target is just an index into the same array. Two programs are assembled by
+// hand: a countdown loop and an iterative factorial.
+
+enum Op {
+    Push:  int,        // push a constant
+    Load:  int,        // push local variable `slot`
+    Store: int,        // pop into local `slot`
+    Add,
+    Sub,
+    Mul,               // pop two, push the result
+    Dup,               // duplicate the top
+    Jump:       int,   // jump to instruction `to`
+    JumpIfZero: int,   // pop; jump if it was zero
+    Print,             // pop and print
+    Halt,
+}
+
+fn op_name(instruction: Op) -> Str {
+    if instruction as Op.{
+        Push       => return "push"
+        Load       => return "load"
+        Store      => return "store"
+        Add        => return "add"
+        Sub        => return "sub"
+        Mul        => return "mul"
+        Dup        => return "dup"
+        Jump       => return "jump"
+        JumpIfZero => return "jz"
+        Print      => return "print"
+        Halt       => return "halt"
+    }
+}
+
+// A listing: index, mnemonic, and the operand if there is one.
+fn disassemble(allocator: *mut mem::Allocator, code: []Op) {
+    for i, instruction in code {
+        let mut line = String.with_cap(mut allocator, 64)
+        if i < 100 {
+            mut line.push(mut allocator, c' ')
+        }
+        if i < 10 {
+            mut line.push(mut allocator, c' ')
+        }
+        mut line.push_str(mut allocator, fmt(mut allocator, i, "  ", op_name(instruction)))
+        if instruction as Op.{
+            Push       => mut line.push_str(mut allocator, fmt(mut allocator, " ", instruction.value))
+            Load       => mut line.push_str(mut allocator, fmt(mut allocator, " ", instruction.value))
+            Store      => mut line.push_str(mut allocator, fmt(mut allocator, " ", instruction.value))
+            Jump       => mut line.push_str(mut allocator, fmt(mut allocator, " ", instruction.value))
+            JumpIfZero => mut line.push_str(mut allocator, fmt(mut allocator, " ", instruction.value))
+            else       => {}
+        }
+        println(line)
+    }
+}
+
+// Runs code from instruction 0 until Halt; returns the number of
+// instructions executed. The operand stack is a fixed-capacity array, the
+// locals a small zeroed one, and a jump is an index store.
+fn run(allocator: *mut mem::Allocator, code: []Op) -> int {
+    let mut stack           = Array[int].with_cap(mut allocator, 64)
+    let mut locals          = Array[int].with_len(mut allocator, 8)
+    let mut program_counter = 0
+    let mut steps           = 0
+    loop {
+        let instruction = code[program_counter]
+        set program_counter += 1
+        set steps           += 1
+        if instruction as Op.{
+            Push  => mut stack.push(mut allocator, instruction.value)
+            Load  => mut stack.push(mut allocator, locals[instruction.value])
+            Store => set locals[instruction.value] = mut stack.pop() orelse 0
+            Add   => {
+                let right = mut stack.pop() orelse 0
+                let left  = mut stack.pop() orelse 0
+                mut stack.push(mut allocator, left + right)
+            }
+            Sub => {
+                let right = mut stack.pop() orelse 0
+                let left  = mut stack.pop() orelse 0
+                mut stack.push(mut allocator, left - right)
+            }
+            Mul => {
+                let right = mut stack.pop() orelse 0
+                let left  = mut stack.pop() orelse 0
+                mut stack.push(mut allocator, left * right)
+            }
+            Dup => {
+                let top = mut stack.pop() orelse 0
+                mut stack.push(mut allocator, top)
+                mut stack.push(mut allocator, top)
+            }
+            Jump       => set program_counter = instruction.value
+            JumpIfZero => {
+                let top = mut stack.pop() orelse 0
+                if top == 0 {
+                    set program_counter = instruction.value
+                }
+            }
+            Print => {
+                let top = mut stack.pop() orelse 0
+                println("  out: ", top)
+            }
+            Halt => break
+        }
+    }
+    return steps
+}
+
+#alloc fn main() {
+    let mut program_memory_arena = #alloc mem::Arena.create(16 * mem::KB, name = "program_memory")
+    let mut program_memory       = mut program_memory_arena.allocator()
+
+    // countdown: n = 3; while n != 0 { print n; n = n - 1 }
+    let mut countdown = Array[Op].with_cap(&mut program_memory, 32)
+    mut countdown.push(&mut program_memory, Op.Push(3))
+    mut countdown.push(&mut program_memory, Op.Store(0))
+    mut countdown.push(&mut program_memory, Op.Load(0))   // 2: loop head
+    mut countdown.push(&mut program_memory, Op.JumpIfZero(10))
+    mut countdown.push(&mut program_memory, Op.Load(0))
+    mut countdown.push(&mut program_memory, Op.Print)
+    mut countdown.push(&mut program_memory, Op.Load(0))
+    mut countdown.push(&mut program_memory, Op.Push(1))
+    mut countdown.push(&mut program_memory, Op.Sub)
+    mut countdown.push(&mut program_memory, Op.Store(0))
+    mut countdown.push(&mut program_memory, Op.Jump(2))   // 10 is past this: Halt below
+    mut countdown.push(&mut program_memory, Op.Halt)
+    // A wrong target above: index 10 is the Jump, not the Halt. Patch it,
+    // as an assembler's second pass would.
+    set countdown[3] = Op.JumpIfZero(11)
+    println("countdown:")
+    disassemble(&mut program_memory, countdown)
+    let steps = run(&mut program_memory, countdown)
+    println("ran ", steps, " instructions")
+
+    // factorial: acc = 1; n = 10; while n != 0 { acc = acc * n; n = n - 1 }; print acc
+    let mut fact = Array[Op].with_cap(&mut program_memory, 32)
+    mut fact.push(&mut program_memory, Op.Push(1))
+    mut fact.push(&mut program_memory, Op.Store(1))   // acc
+    mut fact.push(&mut program_memory, Op.Push(10))
+    mut fact.push(&mut program_memory, Op.Store(0))   // n
+    mut fact.push(&mut program_memory, Op.Load(0))    // 4: loop head
+    mut fact.push(&mut program_memory, Op.JumpIfZero(15))
+    mut fact.push(&mut program_memory, Op.Load(1))
+    mut fact.push(&mut program_memory, Op.Load(0))
+    mut fact.push(&mut program_memory, Op.Mul)
+    mut fact.push(&mut program_memory, Op.Store(1))
+    mut fact.push(&mut program_memory, Op.Load(0))
+    mut fact.push(&mut program_memory, Op.Push(1))
+    mut fact.push(&mut program_memory, Op.Sub)
+    mut fact.push(&mut program_memory, Op.Store(0))
+    mut fact.push(&mut program_memory, Op.Jump(4))
+    mut fact.push(&mut program_memory, Op.Load(1))    // 15
+    mut fact.push(&mut program_memory, Op.Print)
+    mut fact.push(&mut program_memory, Op.Halt)
+    println("factorial:")
+    disassemble(&mut program_memory, fact)
+    let steps2 = run(&mut program_memory, fact)
+    println("ran ", steps2, " instructions")
+    println("an instruction is ", 1 + 8, " bytes: a tag and the largest operand")
+}

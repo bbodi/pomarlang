@@ -1,0 +1,26 @@
+// An import nothing names, import "std/mem" and a parameter named like an import are warnings; test/run.sh compares with imports.expected
+import "std/os"
+import "std/math"
+import "std/path"
+import "std/time"
+import "std/utf8"
+import "std/rand"
+import "std/mem"
+import "std/mem" as memory
+import "imports_lib"
+use time
+
+// the body names the parameter and the module
+fn exists(path: Str) -> bool { return os::exists(path::base(path)) }
+// named for its type's module: fine
+fn file(path: path::Split) -> Str { return path::base(path.file) }
+// the body never names the module: fine
+fn next(rand: int) -> int { return rand + 1 }
+// only a generic nobody instantiates names utf8: named all the same
+fn replacement[T](item: T) -> u32 { return utf8::REPLACEMENT }
+fn main() {
+    let nothing = memory::null[u8]()
+    println(nothing == mem::null[u8]())
+    println(exists("a"), " ", next(1), " ", unix_nanos() > 0, " ", imports_lib::one())
+}
+import "std/op"

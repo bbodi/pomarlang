@@ -1,0 +1,16 @@
+import "std/os"
+
+#alloc fn test_std_folder_exports_follow_file_edits() {
+    let mut arena      = #alloc mem::Arena.create(4 * mem::MB, name = "exports")
+    let mut memory     = mut arena.allocator()
+    let mut kept_arena = #alloc mem::Arena.create(4 * mem::MB, name = "server")
+    let mut kept       = mut kept_arena.allocator()
+    let mut server     = Server(&mut kept, "std")
+    assert(std_entry(&mut memory, "std", "tui") == some("std/tui/tui.pmr"))
+    let file = fmt(&mut memory, "${os::temp_dir(&mut memory)}/exports-${os::pid()}.pmr")
+    os::write_file(file, "pub fn first() {}") orelse panic("cannot write fixture")
+    assert(exports_name(&mut memory, &mut kept, &mut server, file, "first"))
+    os::write_file(file, "fn first() {}    ") orelse panic("cannot change fixture")
+    assert(not exports_name(&mut memory, &mut kept, &mut server, file, "first"))
+    os::remove_file(file) orelse panic("cannot remove fixture")
+}

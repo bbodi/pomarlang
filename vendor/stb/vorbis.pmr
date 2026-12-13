@@ -1,0 +1,177 @@
+// Bindings to stb_vorbis, which decodes Ogg Vorbis audio into 16-bit samples.
+// Audio.decode and Audio.load decode a whole file at once. Stream.open streams the audio from bytes in memory,
+// a part at a time, with read. The other functions are the raw stb_vorbis C calls.
+import "std/os"
+#c_source("c/impl_vorbis.c", include = "c")
+
+#link("stb_vorbis_decode_memory") pub #alloc extern fn decode_memory(
+    mem:         *u8,
+    len:         i32,
+    channels:    *mut i32,
+    sample_rate: *mut i32,
+    output:      *mut ?*mut i16,
+) -> i32
+#link("stb_vorbis_open_memory") pub #alloc extern fn open_memory(
+    data:         *u8,
+    len:          i32,
+    err_code:     *mut i32,
+    alloc_buffer: ?*u8,
+) -> ?*u8
+#link("stb_vorbis_close")                         pub extern fn close_c(f: *u8)
+#link("stb_vorbis_get_info")                      pub extern fn get_info                (f: *u8) -> Info
+#link("stb_vorbis_get_error")                     pub extern fn get_error               (f: *u8) -> i32
+#link("stb_vorbis_stream_length_in_samples")      pub extern fn stream_length_in_samples(f: *u8) -> u32
+#link("stb_vorbis_stream_length_in_seconds")      pub extern fn stream_length_in_seconds(f: *u8) -> f32
+#link("stb_vorbis_seek_start")                    pub extern fn seek_start              (f: *u8) -> i32
+#link("stb_vorbis_seek")                          pub extern fn seek                    (f: *u8, sample_number: u32) -> i32
+#link("stb_vorbis_get_sample_offset")             pub extern fn get_sample_offset       (f: *u8) -> i32
+#link("stb_vorbis_get_samples_short_interleaved") pub extern fn get_samples_short_interleaved(
+    f:          *u8,
+    channels:   i32,
+    buffer:     *mut i16,
+    num_shorts: i32,
+) -> i32
+#link("stb_vorbis_get_samples_float_interleaved") pub extern fn get_samples_float_interleaved(
+    f:          *u8,
+    channels:   i32,
+    buffer:     *mut f32,
+    num_floats: i32,
+) -> i32
+#link("free") extern fn c_free(p: *u8)
+
+// The facts about a stream that stb_vorbis reports. It has the same layout as C's stb_vorbis_info.
+// The memory fields say how much memory stb_vorbis needs to decode the stream.
+pub struct Info {
+    pub sample_rate:                u32,
+    pub channels:                   i32,
+    pub setup_memory_required:      u32,
+    pub setup_temp_memory_required: u32,
+    pub temp_memory_required:       u32,
+    pub max_frame_size:             i32,
+}
+
+// The error codes that get_error returns and open_memory stores in its err_code argument.
+pub let ERR_NEED_MORE_DATA: i32                   = 1
+pub let ERR_INVALID_API_MIXING: i32               = 2
+pub let ERR_OUTOFMEM: i32                         = 3
+pub let ERR_FEATURE_NOT_SUPPORTED: i32            = 4
+pub let ERR_TOO_MANY_CHANNELS: i32                = 5
+pub let ERR_FILE_OPEN_FAILURE: i32                = 6
+pub let ERR_SEEK_WITHOUT_LENGTH: i32              = 7
+pub let ERR_UNEXPECTED_EOF: i32                   = 10
+pub let ERR_SEEK_INVALID: i32                     = 11
+pub let ERR_INVALID_SETUP: i32                    = 20
+pub let ERR_INVALID_STREAM: i32                   = 21
+pub let ERR_MISSING_CAPTURE_PATTERN: i32          = 30
+pub let ERR_INVALID_STREAM_STRUCTURE_VERSION: i32 = 31
+pub let ERR_CONTINUED_PACKET_FLAG_INVALID: i32    = 32
+pub let ERR_INCORRECT_STREAM_SERIAL_NUMBER: i32   = 33
+pub let ERR_INVALID_FIRST_PAGE: i32               = 34
+pub let ERR_BAD_PACKET_TYPE: i32                  = 35
+pub let ERR_CANT_FIND_LAST_PAGE: i32              = 36
+pub let ERR_SEEK_FAILED: i32                      = 37
+pub let ERR_OGG_SKELETON_NOT_SUPPORTED: i32       = 38
+
+// The audio could not be read or decoded. path is the file, or "(memory)" if the audio came from bytes,
+// or "(empty)" if there were no bytes at all.
+pub error DecodeFailed { path: Str }
+
+// All of a file's audio, decoded. A frame is one sample for each channel, so `frames` is the length in time.
+// `samples` holds frames * channels values, with the channels interleaved.
+pub struct Audio {
+    pub channels:    int,
+    pub sample_rate: int,
+    pub frames:      int,
+    pub samples:     Array[i16],
+}
+
+// Decodes the bytes of a whole .ogg file. The samples are copied into allocator.
+// cost: one Array in allocator for the samples, plus a temporary buffer from C's malloc, freed before return
+pub #alloc fn Audio.decode(allocator: *mut mem::Allocator, bytes: []u8) -> Audio | DecodeFailed {
+    if bytes.len() == 0 then return DecodeFailed(path = "(empty)")
+    let decoded = {
+        let mut channels: i32  = 0
+        let mut rate: i32      = 0
+        let mut out: ?*mut i16 = none
+        let frames = #alloc #unsafe decode_memory(
+            bytes.ptr(),
+            #cast(i32, bytes.len()),
+            &mut channels,
+            &mut rate,
+            &mut out,
+        )
+        struct(frames = frames, channels = channels, rate = rate, out = out)
+    }
+    if decoded.frames < 0 then return DecodeFailed(path = "(memory)")
+    let decoded_out = decoded.out orelse return DecodeFailed(path = "(memory)")
+    let total       = int(decoded.frames) * int(decoded.channels)
+    let samples     = {
+        let mut samples = Array[i16].with_len(mut allocator, total)
+        if total > 0 {
+            #unsafe mem::copy(&mut samples[0], decoded_out, total)
+        }
+        samples
+    }
+    #unsafe c_free(#cast(*u8, decoded_out))
+    return Audio(
+        channels    = int(decoded.channels),
+        sample_rate = int(decoded.rate),
+        frames      = int(decoded.frames),
+        samples     = samples,
+    )
+}
+
+// Reads an .ogg file and decodes all of it. Any failure, including one reading the file, gives a DecodeFailed
+// with path.
+// cost: two Arrays in allocator: the file's bytes and all the decoded samples
+pub #alloc fn Audio.load(allocator: *mut mem::Allocator, path: Str) -> Audio | DecodeFailed {
+    let bytes = os::read_file(mut allocator, path)        orelse return DecodeFailed(path = path)
+    let audio = #alloc Audio.decode(mut allocator, bytes) orelse return DecodeFailed(path = path)
+    return audio
+}
+
+// A decoder that reads an .ogg file's bytes from memory a part at a time. The bytes must stay alive as long as
+// the Stream does. Stream is own: close it on every path.
+pub own struct Stream {
+    h:               *u8,
+    pub channels:    int,
+    pub sample_rate: int,
+    pub frames:      int,
+}
+
+// Opens a Stream over the bytes of an .ogg file. Close it on every path.
+pub #alloc fn Stream.open(bytes: []u8) -> own Stream | DecodeFailed {
+    let mut error_code: i32 = 0
+    if bytes.len() == 0 then return DecodeFailed(path = "(empty)")
+    let h = (#alloc #unsafe open_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut error_code, none)) orelse {
+        return DecodeFailed(path = "(memory)")
+    }
+    let info = #unsafe get_info(h)
+    return Stream(
+        h           = h,
+        channels    = int(info.channels),
+        sample_rate = int(info.sample_rate),
+        frames      = int(#unsafe stream_length_in_samples(h)),
+    )
+}
+
+// Fills buf with the next samples, interleaved by channel, up to buf.len() values.
+// Returns the number of frames written, not of values, and 0 at the end of the stream.
+pub fn read(stream: *Stream, mut buf: []mut i16) -> int {
+    if buf.len() == 0 then return 0
+    return int(#unsafe get_samples_short_interleaved(
+        stream.h,
+        #cast(i32, stream.channels),
+        &mut buf[0],
+        #cast(i32, buf.len()),
+    ))
+}
+
+// Moves the stream back to the first sample, so the next read starts the audio again.
+pub fn rewind(stream: *Stream) { #unsafe seek_start(stream.h) }
+
+// Frees the decoder and consumes the Stream. The bytes it read from are not freed.
+pub fn close(stream: own Stream) {
+    #unsafe close_c(stream.h)
+    #unsafe forget(own stream)
+}

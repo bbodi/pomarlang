@@ -1,0 +1,33 @@
+// The page's own JS. page.mjs supplies these externs under --target web and --target wasm.
+#js_source("page.mjs")
+
+extern fn page_say(text: *u8, length: int)
+extern fn page_language(dst: *mut u8, cap: int) -> int
+extern fn page_clicks  () -> int
+extern fn page_set_label(text: *u8, length: int)
+
+// Adds a line of text to the page.
+pub fn say(text: Str) {
+    #unsafe page_say(text.ptr(), text.len())
+}
+
+// The browser's language, such as en-US.
+pub fn language(allocator: *mut mem::Allocator) -> Str {
+    let mut buffer = Array[u8].with_len(mut allocator, 64)
+    loop {
+        // JS writes the text when it fits and gives its length either way
+        let length = #unsafe page_language(&mut buffer[0], buffer.len())
+        if length <= buffer.len() then return Str.from_bytes(buffer.slice(0, length))
+        set buffer = Array[u8].with_len(mut allocator, length)
+    }
+}
+
+// How often the page's button was clicked.
+pub fn clicks() -> int {
+    return #unsafe page_clicks()
+}
+
+// The button's text.
+pub fn set_label(text: Str) {
+    #unsafe page_set_label(text.ptr(), text.len())
+}

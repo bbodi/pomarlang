@@ -1,0 +1,51 @@
+// Errors from the blocks, ownership and containers chapters that no other test covers.
+own struct File { fd: int }
+error Bad { why: Str }
+own error Locked { f: own File }
+
+struct Plain { f: own File }   // error: own field in plain struct
+enum Mixed {
+    Empty,
+    Held: own File,   // error: own payload in plain enum
+}
+
+fn close(f: own File) { #unsafe forget(own f) }
+
+fn stray(n: int, body: #block(i: int)) {
+    let saved = body   // error: body is a #block and cannot be
+}
+
+fn first(body: #block(i: int)) -> int {
+    body(1)
+    return 0
+}
+
+fn stray_break() {
+    first({ i => break })   // error: cannot break out of first: it returns a value
+}
+
+fn give_up(body: #block()) -> Never {
+    body()
+    panic("gave up")
+}
+
+fn never_break() {
+    give_up({ break })   // error: cannot break out of give_up: it returns Never
+}
+
+fn comparator_break(xs: *mut Array[int]) {
+    sort_by(xs, { a, b => break })   // error: cannot break out of sort_by: it is a builtin
+}
+
+fn own_elements(files: *mut Array[own File]) {
+    for f in files {}   // error: elements are own and files is a pointer: for x in &*files
+}
+
+fn unbound() -> int {
+    let r = fails() orelse 0   // error: e not consumed, bind it
+    return r
+}
+
+fn fails() -> int | own Locked { return 1 }
+
+fn main() {}

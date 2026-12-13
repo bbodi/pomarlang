@@ -1,0 +1,65 @@
+// An integer literal takes the type its context asks for: a let, an argument, a return, a field, a push, a comparison, an operand.
+struct Pix { r: u8, g: u8, depth: i16 }
+
+fn take_u8 (x: u8)  -> u8  { return x }
+fn take_i8 (x: i8)  -> i8  { return x }
+fn max_u16 ()       -> u16 { return 65535 }
+fn min_i16 ()       -> i16 { return -32768 }
+fn echo_u64(x: u64) -> u64 { return x }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let x: u8 = 255
+    println(x, " ", wrapping_add(x, 1), " ", wrapping_add(x, 2))
+    println(x == 255, " ", x != 254)
+    println(take_u8(255), " ", take_i8(-128))
+    println(max_u16(), " ", min_i16())
+    println(echo_u64(18446744073709551615))
+    let pixel = Pix(r = 255, g = 0, depth = -32768)
+    println(pixel.r, " ", pixel.g, " ", pixel.depth)
+    let mut bytes = Array[u8].with_cap(&mut memory, 4)
+    push(&mut bytes, &mut memory, 255)
+    push(&mut bytes, &mut memory, 128)
+    println(bytes[0], " ", bytes[1])
+
+    let lo: i8    = -128
+    let lo16: i16 = -32768
+    let lo32: i32 = -2147483648
+    let lo64: i64 = -9223372036854775808
+    println(lo, " ", lo16, " ", lo32, " ", lo64)
+    println(lo == -128, " ", lo64 == -9223372036854775808)
+
+    // hex and binary spell the same values
+    let h8: u8         = 0xff
+    let signed_hex: i8 = 0x7f
+    let h16: u16       = 0x8000
+    let h32: u32       = 0xFFFF_FFFF
+    let h64: u64       = 0x8000_0000_0000_0000
+    let binary_max: u8 = 0b1111_1111
+    let m64: u64       = 0xFFFF_FFFF_FFFF_FFFF
+    println(h8, " ", signed_hex, " ", h16, " ", h32, " ", h64, " ", binary_max, " ", m64)
+
+    // the operand's type decides: u8 + 1 is a u8, so it ends at 255
+    let y: u8 = 254
+    println(y + 1, " ", 1 + y)
+    let z: i8 = -127
+    println(z - 1, " ", 0 - z)
+    let w: u16 = 65534
+    println(w + 1)
+
+    // with no context an integer literal is an int, wide enough for what it holds
+    let wide       = 4294967296
+    let almost_min = -9223372036854775807
+    println(wide, " ", #bitcast(i64, wide), " ", almost_min - 1)
+    let float_value = 2.5
+    println(#bitcast(u64, float_value))
+    // a float literal in a float context
+    let g: f32        = 16777216.0
+    let neg_zero: f32 = -0.0
+    println(g, " ", neg_zero)
+    let r: f64     = 1
+    let seven: f32 = 7
+    println(r, " ", seven)
+}

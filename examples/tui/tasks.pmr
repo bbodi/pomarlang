@@ -1,0 +1,127 @@
+// A task list in the terminal, on std/tui: tab moves between the widgets, q or ctrl+c quits.
+//
+//     build/pomar run examples/tui/tasks.pmr
+import "std/rand"
+import "std/tui"
+
+use tui
+
+struct Task { title: Str, done: bool }
+
+struct App {
+    storage: *mut mem::Allocator,
+    tasks:   Array[Task],
+    list:    ListState,
+    entry:   String,
+    page:    int,
+    load:    Array[f64],
+    rng:     rand::Rng,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("tui: ", err.why)
+        return
+    }
+    let mut app = App(
+        storage = &mut session_memory,
+        tasks   = Array[Task].with_cap(&mut session_memory, 64),
+        list    = ListState.with_fields(sel = 0, top = 0),
+        entry   = String.with_cap(&mut session_memory, 60),
+        page    = 0,
+        load    = Array[f64].with_cap(&mut session_memory, 200),
+        rng     = rand::Rng(7),
+    )
+    mut app.tasks.extend_as(
+        &mut session_memory,
+        ["write the parser", "fuzz the decoder", "port the demo", "ship it"],
+        { title => Task(title = title, done = false) },
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        // a tick every 0.2 s keeps the chart moving
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = some(0.2))
+        if not has_event(&frame) {
+            tick(&mut app)
+        }
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn has_event(frame: *Frame) -> bool {
+    return frame.event != none
+}
+
+fn tick(app: *mut App) {
+    if len(app.load) == cap(app.load) {
+        mut app.load.remove_at(0)
+    }
+    let last = if len(app.load) > 0 then app.load[len(app.load) - 1] else 0.5
+    mut app.load.push(mut app.storage, clamp(last + ((rand::float(&mut app.rng) - 0.5) * 0.3), 0.05, 1.0))
+}
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    let areas = rows(mut allocator, frame.area, [Size.Len(1), Size.Fill(1), Size.Len(3), Size.Len(1)])
+    tabs(mut frame, areas[0], ["Tasks", "Load"], &mut app.page)
+    if app.page == 0 {
+        draw_tasks(mut allocator, mut frame, areas[1], mut app)
+    } else {
+        let inner = block(mut frame, areas[1], title = "load", border = Border.Rounded)
+        sparkline(mut frame, inner, app.load, max_value = 1.0, style = Style().fg(CYAN))
+    }
+    let done  = count_done(app.tasks)
+    let ratio = if len(app.tasks) == 0 then 0.0 else f64(done) / f64(len(app.tasks))
+    let bar   = block(mut frame, areas[2], title = "done")
+    gauge(mut frame, bar, ratio, label = fmt(mut allocator, done, " of ", len(app.tasks)))
+    let help = "tab focus · ↑↓ move · enter done or add · q quit"
+    text(mut frame, areas[3], help, style = Style().dim())
+    return pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Q)
+}
+
+fn draw_tasks(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let columns           = cols(mut allocator, area, [Size.Percent(60), Size.Fill(1)])
+    let left = rows(mut allocator, block(mut frame, columns[0], title = "tasks"), [Size.Fill(1), Size.Len(1)])
+    let names: Array[Str] = app.tasks.iter().map_into_array(mut allocator, { task =>
+        fmt(mut allocator, if task.done then "✔" else "·", " ", task.title)
+    })
+    if list(mut frame, mut allocator, left[0], names, &mut app.list) {
+        toggle(mut app)
+    }
+    if input(mut frame, mut allocator, left[1], &mut app.entry, hint = "a new task, then enter") {
+        if (len(app.entry) > 0) and (app.tasks.len() < app.tasks.cap()) {
+            mut app.tasks.push(mut app.storage, Task(title = clone(mut app.storage, app.entry.as_str()), done = false))
+            mut app.entry.clear()
+        }
+    }
+    let info = block(mut frame, columns[1], title = "about")
+    let mut lines = "No task."
+    if len(app.tasks) > 0 {
+        let task  = app.tasks[app.list.sel]
+        set lines = fmt(mut allocator, task.title, "\n\n", if task.done then "done" else "to do")
+    }
+    text(mut frame, info, lines, wrap = true)
+}
+
+fn toggle(app: *mut App) {
+    if len(app.tasks) == 0 then return
+    set app.tasks[app.list.sel].done = not app.tasks[app.list.sel].done
+}
+
+fn count_done(tasks: []Task) -> int {
+    let mut count = 0
+    for task in tasks {
+        if task.done {
+            set count += 1
+        }
+    }
+    return count
+}

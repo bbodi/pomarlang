@@ -1,0 +1,71 @@
+import "std/heap"
+
+// Exercise runtime assignment to a global that also uses [] as its static initializer.
+#unsafe let mut items: Array[int] = []
+
+// [] is the null Array wherever it starts one: it is not a constant list, so a let mut over it is fine.
+let NOTHING: Array[int] = []
+
+struct Basket { items: Array[int] }
+
+fn fresh() -> Array[int] {
+    return []
+}
+
+fn check_empty_local(allocator: *mut mem::Allocator) {
+    let mut local: Array[int] = []
+    assert(local.len() == 0 and local.cap() == 0)
+    mut local.push(mut allocator, 1)
+    mut local.push(mut allocator, 2)
+    assert(local.len() == 2 and local[1] == 2)
+    local.free(mut allocator)
+    set local = []
+    mut local.push(mut allocator, 3)
+    assert(local.len() == 1 and local[0] == 3)
+    local.free(mut allocator)
+
+    let mut returned = fresh()
+    mut returned.push(mut allocator, 4)
+    assert(returned[0] == 4)
+    returned.free(mut allocator)
+
+    // a copy of an empty read-only Array, global or local, is a fresh empty Array too
+    let mut from_global = NOTHING
+    mut from_global.push(mut allocator, 5)
+    assert(from_global[0] == 5 and NOTHING.len() == 0)
+    from_global.free(mut allocator)
+
+    let start: Array[int] = []
+    let mut from_local = start
+    mut from_local.push(mut allocator, 6)
+    assert(from_local[0] == 6 and start.len() == 0)
+    from_local.free(mut allocator)
+}
+
+fn check_empty_literal(allocator: *mut mem::Allocator) {
+    #unsafe set items = []
+    assert(items.len() == 0 and items.cap() == 0)
+    #unsafe mut items.push(mut allocator, 17)
+    assert(items.len() == 1 and items[0] == 17)
+    items.free(mut allocator)
+    #unsafe set items = []
+    items.free(mut allocator)
+
+    let mut basket = Basket(items = [])
+    mut basket.items.grow(mut allocator, 4)
+    assert(basket.items.len() == 0 and basket.items.cap() >= 4)
+    mut basket.items.push(mut allocator, 23)
+    assert(basket.items[0] == 23)
+    basket.items.free(mut allocator)
+}
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(64 * mem::KB, name = "arena")
+    let mut heap            = #alloc heap::Heap.create(64 * mem::KB, name = "heap")
+    let mut arena_allocator = mut arena.allocator()
+    let mut heap_allocator  = mut heap.allocator()
+    check_empty_literal(&mut arena_allocator)
+    check_empty_literal(&mut heap_allocator)
+    check_empty_local(&mut arena_allocator)
+    check_empty_local(&mut heap_allocator)
+}

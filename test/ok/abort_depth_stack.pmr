@@ -1,0 +1,15 @@
+// A field on a surviving stack frame traps on a read after its memory resets.
+struct Out { name: Str }
+fn keep(out: *mut Out, text: Str) { set out.name = text }
+fn deeper(out: *mut Out, arena: *mut mem::Arena) {
+    let mut allocator = mut arena.allocator()
+    keep(mut out, fmt(&mut allocator, "inner"))
+    mut arena.free_all()
+}
+#alloc fn main() {
+    println("start")
+    let mut temporary_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "temporary_memory")
+    let mut out = Out(name = "")
+    deeper(&mut out, &mut temporary_memory_arena)
+    println(out.name)
+}

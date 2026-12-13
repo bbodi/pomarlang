@@ -1,0 +1,20 @@
+// as_bytes, as_bytes_mut and size: an Array's buffer as bytes for C, and its size in bytes.
+#link("memcpy") extern fn c_memcpy(d: *mut u8, s: *u8, n: int) -> *u8
+struct V { x: f32, y: f32, c: u8 }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = Array[f32].with_len(&mut memory, 4)
+    set a[1] = 1.0
+    let mut b = Array[u8].with_len(&mut memory, a.byte_size())
+    #unsafe c_memcpy(mut b.as_bytes_mut(), a.as_bytes(), a.byte_size())
+    println(a.byte_size(), " ", b[6], " ", b[7], " ", len(b))
+    let mut shorts = Array[u16].with_len(&mut memory, 3)
+    #unsafe c_memcpy(mut shorts.as_bytes_mut(), b.as_bytes(), 6)
+    println(shorts.byte_size(), " ", shorts[2])
+    let values = Array[V].with_len(&mut memory, 5)
+    println(values.byte_size())
+    let doubles = Array[f64].with_cap(&mut memory, 4)
+    println(doubles.byte_size())
+}

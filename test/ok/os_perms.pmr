@@ -1,0 +1,120 @@
+// std/os: file_mode, chmod, symlink, is_symlink, read_link, create_new, sync, handle, Mode
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let dir = fmt(&mut memory, os::temp_dir(&mut memory), "/pomar_test_perms")
+    os::remove_all(&mut memory, dir) orelse panic("cleanup failed")
+    os::make_dir_all(dir)            orelse panic("mkdir failed")
+    let path = fmt(&mut memory, dir, "/a.txt")
+
+    // create_new makes the file once; the second time something is there
+    let own file = os::File.create_new(path) orelse err { panic("create_new failed") }
+    println("handle ok ", os::handle(&file) > 2)
+    os::write(&mut file, "data") orelse panic("write failed")
+    os::sync(&mut file)          orelse panic("sync failed")
+    os::close(own file)
+    if let again = os::File.create_new(path) {
+        println("made twice")
+        os::close(own again)
+    } else failure {
+        if failure as os::CreateError.{
+            Exists      => println("exists: ", failure.path == path)
+            NotFound    => println("not found")
+            WriteFailed => println("write failed")
+            OpFailed    => println("op failed")
+            DirFailed   => println("dir failed")
+        }
+    }
+
+    // modes
+    os::chmod(path, 0o600) orelse panic("chmod failed")
+    println("mode ", format_int(os::file_mode(path) orelse -1, &mut memory, 8))
+    os::chmod(path, 0o755) orelse panic("chmod failed")
+    println("mode ", format_int(os::file_mode(path) orelse -1, &mut memory, 8))
+    let missing = os::file_mode(fmt(&mut memory, dir, "/none")) orelse -1
+    println("missing ", missing)
+
+    // a mode at creation; every mode below survives a umask of 022 or 002
+    let made = fmt(&mut memory, dir, "/made")
+    os::make_dir(made, mode = os::Mode.Private) orelse panic("make_dir failed")
+    show_mode(&mut memory, "make_dir private", made)
+    let deep = fmt(&mut memory, made, "/x/y")
+    os::make_dir_all(deep, mode = os::Mode.Private) orelse panic("make_dir_all failed")
+    show_mode(&mut memory, "make_dir_all private", deep)
+    show_mode(&mut memory, "  its parent", fmt(&mut memory, made, "/x"))
+    os::chmod(made, 0o750) orelse panic("chmod failed")
+    os::make_dir_all(fmt(&mut memory, made, "/z"), mode = os::Mode.Private) orelse panic("make_dir_all failed")
+    show_mode(&mut memory, "  a folder already there", made)
+    // a read-only folder can't hold the next one, so only make_dir
+    let sealed = fmt(&mut memory, dir, "/sealed")
+    os::make_dir(sealed, mode = os::Mode.ReadOnly) orelse panic("make_dir failed")
+    show_mode(&mut memory, "make_dir read-only", sealed)
+    let fresh = fmt(&mut memory, dir, "/fresh")
+    os::make_dir(fresh) orelse panic("make_dir failed")
+    show_mode(&mut memory, "make_dir default", fresh)
+
+    let plain = fmt(&mut memory, dir, "/plain")
+    os::write_file(plain, "x") orelse panic("write failed")
+    show_mode(&mut memory, "write_file default", plain)
+    let secret = fmt(&mut memory, dir, "/secret")
+    os::write_file(secret, "x", mode = os::Mode.Private) orelse panic("write failed")
+    show_mode(&mut memory, "write_file private", secret)
+    // a file already there keeps its mode
+    os::write_file(secret, "y", mode = os::Mode.Executable) orelse panic("write failed")
+    show_mode(&mut memory, "write_file again", secret)
+    os::append_file(secret, "z", mode = os::Mode.Executable) orelse panic("append failed")
+    show_mode(&mut memory, "append_file there", secret)
+    let log = fmt(&mut memory, dir, "/log")
+    os::append_file(log, "z", mode = os::Mode.Private) orelse panic("append failed")
+    show_mode(&mut memory, "append_file new", log)
+
+    let script = fmt(&mut memory, dir, "/script")
+    let own exe = os::File.create(script, mode = os::Mode.Executable) orelse panic("create failed")
+    os::close(own exe)
+    show_mode(&mut memory, "create executable", script)
+    let frozen = fmt(&mut memory, dir, "/frozen")
+    let own frozen_file = os::File.create_new(frozen, mode = os::Mode.ReadOnly) orelse panic("create_new failed")
+    os::write(&mut frozen_file, "still writable through this handle")           orelse panic("write failed")
+    os::close(own frozen_file)
+    show_mode(&mut memory, "create_new read-only", frozen)
+    let copied   = fmt(&mut memory, dir, "/copied")
+    let previous = os::file_mode(secret) orelse panic("file_mode failed")
+    let own bits = os::File.create_new(copied, mode = os::Mode.Bits(previous)) orelse panic("create_new failed")
+    os::close(own bits)
+    show_mode(&mut memory, "create_new bits", copied)
+    let own app = os::File.open_append(fmt(&mut memory, dir, "/app"), mode = os::Mode.Bits(0o640)) orelse panic("open_append failed")
+    os::close(own app)
+    show_mode(&mut memory, "open_append bits", fmt(&mut memory, dir, "/app"))
+
+    // links: a relative target counts from the link's folder
+    let link = fmt(&mut memory, dir, "/l")
+    os::symlink("a.txt", link) orelse panic("symlink failed")
+    println("is_symlink ", os::is_symlink(link), " ", os::is_symlink(path))
+    let target   = os::stat(path) orelse panic("stat target")
+    let followed = os::stat(link) orelse panic("stat link")
+    assert(followed.size == target.size and followed.mtime == target.mtime and not followed.is_dir)
+    println("read_link ", os::read_link(&mut memory, link) orelse "?")
+    println(
+        "through the link ",
+        Str.from_bytes(os::read_file(&mut memory, link) orelse Array[u8].with_len(&mut memory, 0)),
+    )
+    println("read_link of a file: ", os::read_link(&mut memory, path) orelse "fails")
+    // a dangling link counts as something there
+    os::remove_file(path) orelse panic("remove failed")
+    if let _ = os::stat(link) {
+        panic("stat dangling link")
+    }
+    if let h = os::File.create_new(link) {
+        println("made through a dangling link")
+        os::close(own h)
+    } else failure {
+        println("dangling link: refused")
+    }
+    os::remove_all(&mut memory, dir) orelse panic("cleanup failed")
+}
+
+fn show_mode(memory: *mut mem::Allocator, label: Str, path: Str) {
+    println(label, " ", format_int(os::file_mode(path) orelse -1, mut memory, 8))
+}

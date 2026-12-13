@@ -1,0 +1,23 @@
+// A module global is constant data: no code runs before main to set it.
+#unsafe let mut calls = 0
+
+fn counted() -> int {
+    #unsafe set calls += 1
+    return calls
+}
+
+fn summed(limit: int) -> int {
+    let mut sum = 0
+    for i in 0..limit { set sum += i }
+    return sum
+}
+
+let ARENA   = #alloc mem::Arena.create(4096)   // error: a global initializer cannot call #alloc Arena.create: module globals must be compile-time constants
+let COUNTED = counted()                        // error: global COUNTED initializer must be a compile-time constant
+let SUMMED  = summed(4)                        // error: global SUMMED initializer must be a compile-time constant
+let COPY    = calls + 1                        // error: global COPY initializer must be a compile-time constant
+let _ = 1                                      // error: let _ is only allowed inside a function
+
+fn main() {
+    println(COUNTED, SUMMED, COPY)
+}

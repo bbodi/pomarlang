@@ -1,0 +1,35 @@
+// Statics: initialised from earlier statics and constants, mutable statics shared across functions.
+let BASE                        = 10
+let SCALED                      = BASE * 4
+let LABEL                       = "limit"
+let NAMES                       = ["ann", "bob", "cid"]
+let RATIO                       = 0.25
+let FLAG                        = true
+#unsafe let mut log: Array[int] = []
+#unsafe let mut counter: u8     = 250
+#unsafe let mut last_name       = ""
+
+fn record(allocator: *mut mem::Allocator, x: int) {
+    #unsafe mut log.push(mut allocator, x)
+    #unsafe set counter = wrapping_add(counter, 1)
+}
+
+fn pick(index: int) {
+    #unsafe set last_name = NAMES[index]
+}
+
+#alloc fn main() {
+    let mut startup_memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "startup_memory")
+    let mut startup_memory       = mut startup_memory_arena.allocator()
+    let greeting = fmt(&mut startup_memory, LABEL, "=", SCALED)
+    println(BASE, " ", SCALED, " ", LABEL, " ", greeting)
+    println(NAMES.len(), " ", RATIO, " ", FLAG)
+    record(&mut startup_memory, 1)
+    record(&mut startup_memory, 2)
+    record(&mut startup_memory, 3)
+    println(log.len(), " ", log[2], " ", counter)
+    pick(1)
+    println(last_name)
+    for i in 0..5 { record(&mut startup_memory, i) }
+    println(log.len(), " ", log[7], " ", counter)
+}

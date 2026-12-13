@@ -1,0 +1,16 @@
+import "std/os"
+
+#alloc fn test_capture_reader_rejects_a_write_only_pipe() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "pipe read")
+    let mut memory = mut arena.allocator()
+    let own pipe   = os::Pipe() orelse panic("cannot create pipe")
+    let mut data   = Collect(bytes = Array[u8].with_len(&mut memory, 32), filled = 0, open = true)
+    let result = collect(&mut memory, &mut data, &mut pipe.write)
+    os::close(own pipe.read)
+    os::close(own pipe.write)
+    if let _ = result {
+        panic("read failure reported as EOF")
+    } else err {
+        assert(err.op == "read")
+    }
+}

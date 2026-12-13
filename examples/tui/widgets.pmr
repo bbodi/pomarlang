@@ -1,0 +1,223 @@
+// The composable widgets of std/tui: a command palette, a stack of toasts, a slider and a stepper, breadcrumbs, a
+// status bar, an accordion, and a canvas in its three modes.
+// ctrl+p or : opens the palette. Tab moves the focus. q, esc and ctrl+c quit.
+//
+//     build/pomar run examples/tui/widgets.pmr --release
+import "./theme"
+import "std/os"
+import "std/tui"
+
+use tui
+
+// what the palette can do, in the order of COMMANDS
+enum Command { Toast, Warn, Braille, HalfBlock, Quadrant, Reset, Quit }
+
+let COMMANDS: Array[Str] = [
+    "Show a toast",
+    "Show a warning",
+    "Canvas: braille",
+    "Canvas: half blocks",
+    "Canvas: quadrants",
+    "Reset the controls",
+    "Quit",
+]
+
+let NOTES: Array[Str] = [
+    "Pushes an info toast onto the stack in the bottom right corner. Several stack up, the newest nearest the corner.",
+    "Pushes a warning toast, which lasts five seconds.",
+    "2 by 4 dots a cell, in braille characters: the finest lines, one color a cell.",
+    "1 by 2 dots a cell, as ▀ and ▄: every dot has its own color.",
+    "2 by 2 dots a cell, in the quadrant blocks.",
+    "Puts the slider and the stepper back where they started.",
+    "Leaves the demo.",
+]
+
+let SECTIONS: Array[Str] = ["Wave", "Canvas mode", "About"]
+
+struct App {
+    palette: Palette,
+    toasts:  ToastStack,
+    mode:    CanvasMode,
+    // the wave's frequency, and how many waves
+    speed: f64,
+    waves: int,
+    // the accordion's open sections and lit header
+    open:    [3]bool,
+    section: int,
+    quit:    bool,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own term = Terminal.open(&mut session_memory) orelse err {
+        eprintln("widgets: ", err.why)
+        return
+    }
+    let mut app = App(
+        palette = Palette(&mut session_memory),
+        toasts  = ToastStack(&mut session_memory),
+        mode    = CanvasMode.HalfBlock,
+        speed   = 2.0,
+        waves   = 3,
+        open    = [true, true, false],
+        section = 0,
+        quit    = false,
+    )
+    let start = os::now()
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut term, wait = some(1.0 / 20.0))
+        let now = os::now()
+        draw(&mut frame_memory, &mut frame, &mut app, now - start)
+        show(&mut frame)
+        if app.quit then break
+    }
+    close(own term)
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App, elapsed: f64) {
+    let parts         = rows(mut allocator, frame.area, [Size.Len(1), Size.Fill(1), Size.Len(1)])
+    let crumbs: []Str = ["pomarlang", "examples", "tui", "widgets.pmr", mode_name(app.mode)]
+    if let part = breadcrumbs(mut frame, pad(parts[0], left = 1), crumbs, style = theme::hint()) {
+        mut app.toasts.push(crumbs[part], elapsed)
+    }
+    let body = cols(mut allocator, parts[1], [Size.Len(34), Size.Fill(1)])
+    let left = block(
+        mut frame,
+        body[0],
+        title  = " Controls ",
+        style  = theme::colored(theme::faint()),
+        border = Border.Rounded,
+    )
+    controls(mut allocator, mut frame, left, mut app)
+    let right = block(
+        mut frame,
+        body[1],
+        title  = " Canvas ",
+        style  = theme::colored(theme::faint()),
+        border = Border.Rounded,
+    )
+    wave(mut allocator, mut frame, right, app, elapsed)
+    status_bar(
+        mut frame,
+        parts[2],
+        [span(" WIDGETS ", style = Style().fg(theme::cream()).bg(theme::purple()).bold()), span(" ctrl+p commands")],
+        center = [span(mode_name(app.mode))],
+        right  = [span(fmt(mut allocator, "speed ${Fixed.from(app.speed, 1)} · ${app.waves} waves "))],
+        style  = Style().fg(theme::text()).bg(theme::bar()),
+    )
+    toast_stack(mut frame, pad(parts[1], right = 1, bottom = 1), &mut app.toasts, elapsed)
+    let notes: []Str = NOTES
+    if let picked = palette(
+        mut frame,
+        mut allocator,
+        COMMANDS,
+        &mut app.palette,
+        title   = " Commands ",
+        preview = notes,
+    ) {
+        run(mut app, Command(picked), elapsed)
+    }
+    // the program's own keys, after the widgets
+    if pressed(mut frame, Key.P, ctrl = true) or pressed(mut frame, Key.Colon) {
+        set app.palette.open = true
+        again(mut frame)
+    } else if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        set app.quit = true
+    }
+}
+
+fn mode_name(mode: CanvasMode) -> Str {
+    return if mode as CanvasMode.{
+        Braille   => "braille"
+        HalfBlock => "half blocks"
+        Quadrant  => "quadrants"
+    }
+}
+
+fn run(app: *mut App, command: Command, elapsed: f64) {
+    if command as Command.{
+        Toast     => mut app.toasts.push("Hello from the palette", elapsed)
+        Warn      => mut app.toasts.push("Careful now", elapsed, kind = ToastKind.Warning, life = 5.0)
+        Braille   => set app.mode = CanvasMode.Braille
+        HalfBlock => set app.mode = CanvasMode.HalfBlock
+        Quadrant  => set app.mode = CanvasMode.Quadrant
+        Reset     => {
+            set app.speed = 2.0
+            set app.waves = 3
+            mut app.toasts.push("Controls reset", elapsed, kind = ToastKind.Success)
+        }
+        Quit => set app.quit = true
+    }
+}
+
+// the accordion and what its open sections hold
+fn controls(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let inner  = pad(area, left = 1, right = 1)
+    let bodies = accordion(
+        mut frame,
+        mut allocator,
+        inner,
+        SECTIONS,
+        &mut app.open,
+        [4, 3, 3],
+        &mut app.section,
+        style = theme::colored(theme::pink()).bold(),
+    )
+    let wave_r = pad(bodies[0], left = 2)
+    if wave_r.h >= 4 {
+        tui::put(mut frame, wave_r.x, wave_r.y, "speed", style = theme::colored(theme::dim()))
+        slider(
+            mut frame,
+            Rect(x = wave_r.x, y = wave_r.y + 1, w = wave_r.w, h = 1),
+            &mut app.speed,
+            0.0,
+            6.0,
+            0.5,
+            style = theme::colored(theme::purple()),
+        )
+        tui::put(mut frame, wave_r.x, wave_r.y + 2, "waves", style = theme::colored(theme::dim()))
+        stepper(mut frame, mut allocator, Rect(x = wave_r.x, y = wave_r.y + 3, w = 11, h = 1), &mut app.waves, 1, 9)
+    }
+    let mode_r = pad(bodies[1], left = 2)
+    if mode_r.h >= 3 {
+        let mut choice = int(app.mode)
+        if radio(mut frame, mode_r, ["braille", "half blocks", "quadrants"], &mut choice) {
+            set app.mode = CanvasMode(choice)
+        }
+    }
+    let about_r = pad(bodies[2], left = 2)
+    if about_r.h > 0 {
+        text(
+            mut frame,
+            about_r,
+            "Immediate mode: every widget is a call.",
+            style = theme::colored(theme::dim()),
+            wrap  = true,
+        )
+    }
+}
+
+// a sine wave in a rainbow, and a box around it, in the canvas's mode
+fn wave(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *App, elapsed: f64) {
+    if (area.w <= 0) or (area.h <= 0) then return
+    let mut canvas = Canvas(mut allocator, area.w, area.h, mode = app.mode)
+    let mid = f64(canvas.dots_h - 1) / 2.0
+    let mut last_y = -1
+    for x in 0..canvas.dots_w {
+        let along = f64(x) / f64(max(canvas.dots_w - 1, 1))
+        let angle = (along * f64(app.waves) * 6.283) + (elapsed * app.speed)
+        let y     = int(round(mid + (sin(angle) * mid * 0.8)))
+        let color = Style().fg(tui::hsv(along + (elapsed * 0.05), 0.6, 1.0))
+        if last_y >= 0 {
+            mut canvas.line(x - 1, last_y, x, y, style = color)
+        }
+        set last_y = y
+    }
+    mut canvas.rect(0, 0, canvas.dots_w, canvas.dots_h, style = theme::colored(theme::faint()))
+    draw_canvas(mut frame, area, &canvas)
+}

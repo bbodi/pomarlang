@@ -1,0 +1,27 @@
+struct Looped  { f: *#unsafe fn(Looped) -> i32 }   // crosses: the walk stops where it began
+struct Pointed { g: *(*#unsafe fn(Pointed)) }
+extern fn run(looped: Looped, pointed: Pointed)
+struct Hooks { on_byte: *#unsafe fn(i32) -> i32, safe: *fn(i32) -> i32 }
+fn negate(x: i32) -> i32 { return -x }
+extern fn bad(cb: *fn(i32))                        // error: *fn(i32) can't cross to C, use *#unsafe fn(...)
+extern fn bad2(cb: *#unsafe fn(Str))               // error: Str can't cross to C
+extern fn bad4() -> *#unsafe fn() -> [4]i32        // error: [4]i32 can't cross to C by value
+fn main() {
+    let p: *u8 = &[1]u8[0][0]
+    let raw    = #cast(*#unsafe fn(i32) -> i32, p)
+    raw(1)                                                                    // error: calling a *#unsafe fn requires #unsafe, write #unsafe raw(1)
+    let hooks = Hooks(on_byte = raw, safe = negate)
+    hooks.on_byte(2)                                                          // error: calling a *#unsafe fn requires #unsafe
+    let safe                       = hooks.safe
+    let a                          = #unsafe safe(3)                          // error: #unsafe marks a call to an extern
+    let b                          = #unsafe hooks.safe(3)                    // error: #unsafe marks a call to an extern
+    let c                          = #cast(*fn(i32) -> i32, p)                // error: #cast cannot produce a safe *fn(i32) -> i32; write #cast(*#unsafe fn(i32) -> i32, ...)
+    let d                          = #bitcast(*fn(i32) -> i32, p)             // error: #bitcast cannot produce a safe *fn
+    let e                          = #cast(*fn(i32) -> i32, raw)              // error: #cast cannot produce a safe
+    let f                          = #cast(*#unsafe fn(Str) -> int, p)        // error: Str can't cross to C
+    let g: *fn(i32) -> i32         = raw                                      // error: expected *fn(i32) -> i32, found *#unsafe fn(i32) -> i32
+    let h: ?*fn(i32) -> i32        = hooks.on_byte                            // error: expected ?*fn(i32) -> i32, found *#unsafe fn(i32) -> i32
+    let i: *#unsafe fn(i32) -> i32 = #unsafe raw                              // error: #unsafe marks a call to an extern
+    let looped_cast                = #cast(*#unsafe fn(Looped) -> i32, p)
+    let j                          = #cast(*#unsafe fn(i32) -> i32, "text")   // error: #cast cannot turn Str into *#unsafe fn(i32) -> i32
+}

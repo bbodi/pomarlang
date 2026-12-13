@@ -1,0 +1,153 @@
+// The compiler as a library (tools/pomarc), on memory: load test/lib/memory.pmr, check it, and list where its
+// arenas and heaps are made and which one each call of its functions is given.
+import "../../tools/pomarc/pomarc"
+
+let FIXTURE = "test/lib/memory.pmr"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    pomarc::set_std_dir("std")
+    println("load: ", pomarc::load(FIXTURE), " errors, check: ", pomarc::check(), " errors")
+    let file  = pomarc::File.find(FIXTURE) orelse panic("no ", FIXTURE)
+    let sites = pomarc::memory_sites(&mut memory)
+    for site in sites {
+        if site.call.file != file then continue
+        println(
+            "site ",
+            site_name(sites, site.node),
+            ": ",
+            if site.kind as pomarc::MemoryKind.{
+                Arena => "arena"
+                Heap  => "heap"
+            },
+            " of ",
+            text_of(file, site.cap),
+            " at ",
+            place(&mut memory, file, site.call),
+            " in ",
+            site.enclosing.name(),
+            ", ",
+            binding_text(&mut memory, site.binding),
+            depths(&mut memory, site.loop_depth, site.block_depth, 0),
+        )
+    }
+    for declaration in file.module().decls(&mut memory) {
+        if declaration.kind() != pomarc::DeclKind.Fn and declaration.kind() != pomarc::DeclKind.Static then continue
+        println(declaration.name(), ":")
+        for pass in declaration.memory_passes(&mut memory) {
+            println("  ", pass_text(&mut memory, file, sites, pass))
+        }
+    }
+}
+
+// where the call is, what it calls, what it is given, and what is around it
+fn pass_text(
+    allocator: *mut mem::Allocator,
+    file:      pomarc::File,
+    sites:     []pomarc::MemorySite,
+    pass:      pomarc::MemoryPass,
+) -> String {
+    let mut out = place(mut allocator, file, pass.call)
+    mut out.push_str(mut allocator, fmt(mut allocator, " ${pass.callee.name()} #${pass.param} <- "))
+    mut out.push_str(mut allocator, source_text(mut allocator, file, sites, pass.source))
+    mut out.push_str(mut allocator, depths(mut allocator, pass.loop_depth, pass.block_depth, pass.temp_depth))
+    if let scope = pass.scope {
+        let end = pomarc::Span(file = scope.file, off = scope.off + scope.len - 1, len = 1)
+        mut out.push_str(
+            mut allocator,
+            fmt(mut allocator, ", scope ${place(mut allocator, file, scope)} to ${place(mut allocator, file, end)}"),
+        )
+    }
+    let reset = pass.reset orelse return out
+    mut out.push_str(mut allocator, if reset as pomarc::MemoryReset.{
+        FreeAll        => ", empties it"
+        FreeEverything => ", empties it all"
+        TempBegin      => ", opens a temp scope"
+    })
+    return out
+}
+
+// a site by its name, "unnamed" for none
+fn site_name(sites: []pomarc::MemorySite, node: pomarc::Node) -> Str {
+    let index = sites.index_of_where({ site => site.node == node }) orelse return "unknown"
+    return sites[index].name orelse "unnamed"
+}
+
+fn binding_text(allocator: *mut mem::Allocator, binding: pomarc::MemoryBinding) -> String {
+    return if binding as pomarc::MemoryBinding.{
+        Unbound => fmt(mut allocator, "unbound")
+        Local   => fmt(mut allocator, "in the local ${binding.value.name()}")
+        Field   => fmt(mut allocator, "in the field ${binding.type.text()}.${binding.type.field_name(binding.index)}")
+        Global  => fmt(mut allocator, "in the global ${binding.value.name()}")
+    }
+}
+
+fn source_text(
+    allocator: *mut mem::Allocator,
+    file:      pomarc::File,
+    sites:     []pomarc::MemorySite,
+    source:    pomarc::MemorySource,
+) -> String {
+    let root = source.root
+    let mut out = if root as pomarc::MemoryRoot.{
+        Unresolved => fmt(mut allocator, "unresolved at ${maybe_place(mut allocator, file, root.value)}")
+        Param      => fmt(mut allocator, "parameter ${root.value.name()}")
+        Site       => fmt(mut allocator, "site ${site_name(sites, root.value)}")
+        Field      => fmt(mut allocator, "field ${root.type.text()}.${root.type.field_name(root.index)}")
+        Global     => fmt(mut allocator, "global ${root.value.name()}")
+    }
+    if source.form as pomarc::MemoryForm.{
+        Itself    => {}
+        Allocator => mut out.push_str(mut allocator, ", its allocator")
+        Temp      => mut out.push_str(mut allocator, ", its temp scope")
+    }
+    if let via = source.via {
+        mut out.push_str(mut allocator, ", via ")
+        mut out.push_str(mut allocator, via.name())
+    }
+    return out
+}
+
+// the loops, blocks and temp scopes around, where there are any
+fn depths(allocator: *mut mem::Allocator, loops: int, blocks: int, temps: int) -> String {
+    let mut out = String.with_cap(mut allocator, 64)
+    if loops > 0 {
+        mut out.push_str(mut allocator, fmt(mut allocator, ", in ${loops} loop"))
+    }
+    if blocks > 0 {
+        mut out.push_str(mut allocator, fmt(mut allocator, ", in ${blocks} block"))
+    }
+    if temps > 0 {
+        mut out.push_str(mut allocator, fmt(mut allocator, ", in ${temps} temp scope"))
+    }
+    return out
+}
+
+fn text_of(file: pomarc::File, maybe_span: ?pomarc::Span) -> Str {
+    let span = maybe_span orelse return "nothing"
+    return file.text().slice(span.off, span.off + span.len)
+}
+
+// line:col of a span in the file, or nowhere
+fn maybe_place(allocator: *mut mem::Allocator, file: pomarc::File, maybe_span: ?pomarc::Span) -> String {
+    let span = maybe_span orelse return fmt(mut allocator, "nowhere")
+    return place(mut allocator, file, span)
+}
+
+// line:col of a span in the file
+fn place(allocator: *mut mem::Allocator, file: pomarc::File, span: pomarc::Span) -> String {
+    let text = file.text()
+    let mut line = 1
+    let mut col  = 1
+    for i in 0..span.off {
+        if text.as_bytes()[i] == c'\n' {
+            set line += 1
+            set col = 1
+        } else {
+            set col += 1
+        }
+    }
+    return fmt(mut allocator, line, ":", col)
+}

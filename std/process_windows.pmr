@@ -1,0 +1,528 @@
+// std/process on windows: starts programs with CreateProcessW and makes pipes with kernel32. This program's
+// end of each pipe becomes a C runtime descriptor, which is what os::File is on windows.
+
+import "std/path"
+
+#link("CreatePipe")           extern fn win_create_pipe    (r: *mut int, w: *mut int, sa: *SecAttr, size: u32) -> i32
+#link("SetHandleInformation") extern fn win_set_handle_info(h: int, mask: u32, flags: u32) -> i32
+#link("GetStdHandle")         extern fn win_get_std_handle (n: u32) -> int
+#link("GetCurrentProcess")    extern fn win_current_process()       -> int
+#link("DuplicateHandle")      extern fn win_duplicate(
+    from:    int,
+    h:       int,
+    to:      int,
+    out:     *mut int,
+    access:  u32,
+    inherit: i32,
+    opts:    u32,
+) -> i32
+#link("CreateFileW") extern fn win_create_file(
+    name:   *u8,
+    access: u32,
+    share:  u32,
+    sa:     *SecAttr,
+    disp:   u32,
+    flags:  u32,
+    tmpl:   int,
+) -> int
+// CreateProcessW and GetEnvironmentStringsW use the process heap for a moment and free it before they
+// return, so a spawn leaves no lasting growth; the attribute list lives in a buffer this code passes.
+#link("CreateProcessW") extern fn win_create_process(
+    app:     *u8,
+    line:    *mut u8,
+    pa:      int,
+    ta:      int,
+    inherit: i32,
+    flags:   u32,
+    env:     ?*u8,
+    dir:     ?*u8,
+    si:      *StartupInfo,
+    pi:      *mut ProcInfo,
+) -> i32
+#link("WaitForSingleObject")      extern fn win_wait         (h: int, ms: u32)        -> u32
+#link("GetExitCodeProcess")       extern fn win_exit_code    (h: int, code: *mut u32) -> i32
+#link("TerminateProcess")         extern fn win_terminate    (h: int, code: u32)      -> i32
+#link("CreateJobObjectW")         extern fn win_create_job   (sa: int, name: int)     -> int
+#link("AssignProcessToJobObject") extern fn win_assign_job   (job: int, process: int) -> i32
+#link("TerminateJobObject")       extern fn win_terminate_job(job: int, code: u32)    -> i32
+#link("ResumeThread")             extern fn win_resume       (thread: int)            -> u32
+#link("CloseHandle")              extern fn win_close        (h: int)                 -> i32
+#link("GetLastError")             extern fn win_last_error   ()                       -> u32
+#link("GetEnvironmentStringsW")   extern fn win_env_strings  ()                       -> *u16
+#link("FreeEnvironmentStringsW")  extern fn win_free_env     (p: *u16)                -> i32
+#link("MultiByteToWideChar") extern fn win_to_utf16          (cp: u32, flags: u32, s: *u8, n: i32, w: *mut u8, wn: i32) -> i32
+#link("WideCharToMultiByte")      extern fn win_to_utf8(
+    cp:    u32,
+    flags: u32,
+    w:     *u16,
+    wn:    i32,
+    s:     ?*mut u8,
+    n:     i32,
+    def:   int,
+    used:  int,
+) -> i32
+#link("_open_osfhandle") extern fn c_open_osfhandle(h: int, flags: i32) -> i32
+#link("InitializeProcThreadAttributeList") extern fn win_init_attributes(
+    list:  ?*mut u8,
+    count: u32,
+    flags: u32,
+    size:  *mut uint,
+) -> i32
+#link("UpdateProcThreadAttribute") extern fn win_set_attribute(
+    list:      *mut u8,
+    flags:     u32,
+    attribute: uint,
+    value:     *int,
+    size:      uint,
+    previous:  int,
+    returned:  int,
+) -> i32
+#link("Sleep") extern fn win_sleep(ms: u32)
+#link("DeleteProcThreadAttributeList") extern fn win_delete_attributes(list: *mut u8)
+
+struct SecAttr { len: u32, desc: int, inherit: i32 }
+
+struct StartupInfo {
+    struct_size: u32,
+    reserved:    int,
+    desktop:     int,
+    title:       int,
+    x:           u32,
+    y:           u32,
+    xsize:       u32,
+    ysize:       u32,
+    xchars:      u32,
+    ychars:      u32,
+    fill:        u32,
+    flags:       u32,
+    show:        u16,
+    reserved2n:  u16,
+    reserved2:   int,
+    std_in:      int,
+    std_out:     int,
+    std_err:     int,
+}
+
+struct ProcInfo      { process: int, thread: int, pid: u32, tid: u32 }
+struct StartupInfoEx { info: StartupInfo, attributes: ?*mut u8 }   // STARTUPINFOEXW: the attribute list follows the info
+
+let CP_UTF8: u32                            = 65001
+let STD_HANDLES                             = [3]u32[0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4]   // STD_INPUT_HANDLE, OUTPUT, ERROR: -10, -11, -12
+let HANDLE_FLAG_INHERIT: u32                = 1
+let DUPLICATE_SAME_ACCESS: u32              = 2
+let GENERIC_READ_WRITE: u32                 = 0xC0000000
+let FILE_SHARE_READ_WRITE: u32              = 3
+let OPEN_EXISTING: u32                      = 3
+let INVALID_HANDLE                          = -1
+let STARTF_USESTDHANDLES: u32               = 0x100
+let CREATE_UNICODE_ENVIRONMENT: u32         = 0x400
+let CREATE_SUSPENDED: u32                   = 0x4
+let EXTENDED_STARTUPINFO_PRESENT: u32       = 0x80000
+let PROC_THREAD_ATTRIBUTE_HANDLE_LIST: uint = 0x20002
+let WAIT_OBJECT_0: u32                      = 0
+let INFINITE: u32                           = 0xFFFFFFFF
+let ERROR_FILE_NOT_FOUND: u32               = 2
+let ERROR_PATH_NOT_FOUND: u32               = 3
+let O_RDONLY: i32                           = 0
+
+let PATH_SEP: u8 = c';'   // ';'
+
+// text as UTF-16 with extra zero bytes after it; s may hold nuls of its own
+fn wide_z(allocator: *mut mem::Allocator, text: Str, extra: int) -> Array[u8] {
+    let mut b = Array[u8].with_len(mut allocator, (2 * text.len()) + extra)
+    if text.len() > 0 {
+        #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
+    }
+    return b
+}
+
+// the UTF-16 at wide, count units, as UTF-8
+fn narrow(allocator: *mut mem::Allocator, wide: *u16, count: int) -> Str {
+    if count == 0 then return ""
+    let need = #unsafe win_to_utf8(CP_UTF8, 0, wide, i32(count), none, 0, 0, 0)
+    let mut b = Array[u8].with_len(mut allocator, int(need))
+    #unsafe win_to_utf8(CP_UTF8, 0, wide, i32(count), &mut b[0], need, 0, 0)
+    return Str.from_bytes(b)
+}
+
+// the name of a NAME=value entry; a leading '=' is part of it (=C:=C:\dir)
+fn env_name(entry: Str) -> Str {
+    for i in 1..entry.len() {
+        if entry.as_bytes()[i] == c'=' then return entry.slice(0, i)
+    }
+    return entry
+}
+
+// a as one word of a command line, the way the C runtime's argv parser reads it back
+fn quote_arg(allocator: *mut mem::Allocator, out: *mut String, a: Str) {
+    let mut plain = a.len() > 0
+    for i in 0..a.len() {
+        let b = a.as_bytes()[i]
+        if (b == c' ') or (b == c'\t') or (b == c'\n') or (b == c'\x0b') or (b == c'"') {
+            set plain = false
+        }
+    }
+    if plain {
+        mut out.push_str(mut allocator, a)
+        return
+    }
+    mut out.push(mut allocator, c'"')
+    let mut slashes = 0
+    for i in 0..a.len() {
+        let b = a.as_bytes()[i]
+        if b == c'\\' {
+            set slashes += 1
+            continue
+        }
+        // backslashes before a quote are doubled, and the quote escaped; elsewhere they stay as they are
+        let repeat = if b == c'"' then (2 * slashes) + 1 else slashes
+        for k in 0..repeat { mut out.push(mut allocator, c'\\') }
+        mut out.push(mut allocator, b)
+        set slashes = 0
+    }
+    for k in 0..(2 * slashes) { mut out.push(mut allocator, c'\\') }   // before the closing quote: doubled
+    mut out.push(mut allocator, c'"')
+}
+
+// the line the C runtime splits back into the program's argv: the program's path as windows writes it, then
+// each argument quoted. cmd.exe takes the switches of its own first word, so "C:/Windows" must not stay
+fn command_line(allocator: *mut mem::Allocator, cmd: *Cmd) -> Str {
+    let mut size = (2 * cmd.program.len()) + 3
+    for arg in cmd.args { set size += (2 * arg.len()) + 3 }
+    let mut line = String.with_cap(mut allocator, size)
+    quote_arg(mut allocator, &mut line, path::clean(mut allocator, cmd.program))
+    for arg in cmd.args {
+        mut line.push(mut allocator, c' ')
+        quote_arg(mut allocator, &mut line, arg)
+    }
+    return line.as_str()
+}
+
+fn is_relative(path: Str) -> bool {
+    if path.len() == 0 then return true
+    if (path.as_bytes()[0] == c'/') or (path.as_bytes()[0] == c'\\') then return false
+    return not ((path.len() > 1) and (path.as_bytes()[1] == c':'))   // C:
+}
+
+// the environment block CreateProcessW takes: NAME=value entries with a nul after each, and one more
+fn env_block(allocator: *mut mem::Allocator, cmd: *Cmd) -> Array[u8] {
+    let entries = {
+        let mut entries = Array[Str].with_cap(mut allocator, 0)
+        if not cmd.clear_env {
+            let base = #unsafe win_env_strings()
+            // count first, so the Array has room
+            let mut count  = 0
+            let mut cursor = 0
+            loop {
+                if *(#unsafe mem::at(base, cursor)) == 0 then break
+                while *(#unsafe mem::at(base, cursor)) != 0 { set cursor += 1 }
+                set cursor += 1
+                set count  += 1
+            }
+            set entries = Array[Str].with_cap(mut allocator, count + cmd.env.len())
+            set cursor  = 0
+            loop {
+                if *(#unsafe mem::at(base, cursor)) == 0 then break
+                let from = cursor
+                while *(#unsafe mem::at(base, cursor)) != 0 { set cursor += 1 }
+                let entry = narrow(mut allocator, #unsafe mem::at(base, from), cursor - from)
+                set cursor += 1
+                let mut kept = true
+                for setting in cmd.env {
+                    if env_name(setting).equal_fold_ascii(env_name(entry)) {
+                        set kept = false   // names ignore case here
+                    }
+                }
+                if kept {
+                    mut entries.push(mut allocator, entry)
+                }
+            }
+            #unsafe win_free_env(base)
+        } else {
+            set entries = Array[Str].with_cap(mut allocator, cmd.env.len())
+        }
+        for setting in cmd.env { mut entries.push(mut allocator, setting) }
+        entries
+    }
+    let mut size = 1
+    for entry in entries { set size += entry.len() + 1 }
+    let mut all = String.with_cap(mut allocator, size)
+    for entry in entries {
+        mut all.push_str(mut allocator, entry)
+        mut all.push(mut allocator, 0)
+    }
+    // the last nul ends the block; an empty block is two
+    return wide_z(mut allocator, all.as_str(), if entries.len() == 0 then 4 else 2)
+}
+
+fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnError {
+    // the program is found here, not by CreateProcessW, which would look in the working folder first
+    let mut exe = cmd.program
+    if let folder = cmd.dir {
+        if is_relative(cmd.program) and (cmd.program.contains_byte(c'/') or cmd.program.contains_byte(c'\\')) {
+            set exe = fmt(mut allocator, folder, "/", cmd.program)
+        }
+    }
+    let found = which(mut allocator, exe) orelse return NoProgram(program = cmd.program)
+
+    let line = cmd.command_line orelse command_line(mut allocator, cmd)
+
+    let security    = SecAttr(len = 24, desc = 0, inherit = 1)
+    let own_process = #unsafe win_current_process()
+    let nul         = wide_z(mut allocator, "NUL", 2)
+    let pipes       = {
+        let mut mine   = [3]int(fill = -1)   // this program's end of each pipe
+        let mut theirs = [3]int(fill = 0)    // the handles the child gets, closed here once it has started
+        let modes = [3]Stdio[cmd.stdin, cmd.stdout, cmd.stderr]
+        let mut failed: u32 = 0
+        let mut shared_err  = false          // stderr is stdout's handle, closed once
+        for i in 0..3 {
+            if modes[i] as Stdio.{
+                Stdout => {
+                    if i == 2 {
+                        set shared_err = true
+                    }
+                }
+                Inherit => {
+                    // the child gets a copy that it may inherit; this program's own may not be inheritable
+                    let h = #unsafe win_get_std_handle(STD_HANDLES[i])
+                    if (h != 0) and (h != INVALID_HANDLE) {
+                        let mut duplicate = 0
+                        if (#unsafe win_duplicate(
+                            own_process,
+                            h,
+                            own_process,
+                            &mut duplicate,
+                            0,
+                            1,
+                            DUPLICATE_SAME_ACCESS,
+                        )) != 0 {
+                            set theirs[i] = duplicate
+                        }
+                    }
+                }
+                Null => {
+                    let h = #unsafe win_create_file(
+                        nul.ptr(),
+                        GENERIC_READ_WRITE,
+                        FILE_SHARE_READ_WRITE,
+                        security,
+                        OPEN_EXISTING,
+                        0,
+                        0,
+                    )
+                    if h == INVALID_HANDLE {
+                        set failed = #unsafe win_last_error()
+                        break
+                    }
+                    set theirs[i] = h
+                }
+                Pipe => {
+                    let mut r = 0
+                    let mut w = 0
+                    if (#unsafe win_create_pipe(&mut r, &mut w, security, 0)) == 0 {
+                        set failed = #unsafe win_last_error()
+                        break
+                    }
+                    // stdin: the child reads r; stdout and stderr: the child writes w
+                    let child_end = if i == 0 then r else w
+                    let my_end    = if i == 0 then w else r
+                    #unsafe win_set_handle_info(my_end, HANDLE_FLAG_INHERIT, 0)
+                    set theirs[i] = child_end
+                    set mine[i]   = my_end
+                }
+            }
+        }
+        struct(mine = mine, theirs = theirs, failed = failed, shared_err = shared_err)
+    }
+
+    let spawned = {
+        let mut process_info = ProcInfo(process = 0, thread = 0, pid = 0, tid = 0)
+        let mut failed       = pipes.failed
+        if failed == 0 {
+            // the child inherits these handles and no other: another thread's pipe, inheritable while its
+            // spawn is under way, would keep that pipe open for as long as this child runs
+            let handle_list = {
+                let mut handles      = [3]int(fill = 0)
+                let mut listed_count = 0
+                for i in 0..3 {
+                    if (i == 2) and pipes.shared_err then continue
+                    if pipes.theirs[i] != 0 {
+                        set handles[listed_count] = pipes.theirs[i]
+                        set listed_count += 1
+                    }
+                }
+                struct(handles = handles, count = listed_count)
+            }
+            let mut size: uint = 0
+            #unsafe win_init_attributes(none, 1, 0, &mut size)
+            let mut attributes = Array[u8].with_len(mut allocator, int(size) + 1)
+            let listed = {
+                let mut listed = handle_list.count > 0
+                if listed and ((#unsafe win_init_attributes(&mut attributes[0], 1, 0, &mut size)) == 0) {
+                    set listed = false
+                }
+                if listed and
+                    ((#unsafe win_set_attribute(
+                        &mut attributes[0],
+                        0,
+                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                        handle_list.handles.ptr(),
+                        uint(8 * handle_list.count),
+                        0,
+                        0,
+                    )) == 0) {
+                    #unsafe win_delete_attributes(&mut attributes[0])
+                    set listed = false
+                }
+                listed
+            }
+            let startup = StartupInfo(
+                struct_size = if listed then 112 else 104,
+                reserved    = 0,
+                desktop     = 0,
+                title       = 0,
+                x           = 0,
+                y           = 0,
+                xsize       = 0,
+                ysize       = 0,
+                xchars      = 0,
+                ychars      = 0,
+                fill        = 0,
+                flags       = STARTF_USESTDHANDLES,
+                show        = 0,
+                reserved2n  = 0,
+                reserved2   = 0,
+                std_in      = pipes.theirs[0],
+                std_out     = pipes.theirs[1],
+                std_err     = if pipes.shared_err then pipes.theirs[1] else pipes.theirs[2],
+            )
+            let app = wide_z(mut allocator, found, 2)
+            let mut cmdline = wide_z(mut allocator, line, 2)   // CreateProcessW may write to it
+            let custom     = cmd.clear_env or (cmd.env.len() > 0)
+            let env        = if custom then env_block(mut allocator, cmd) else Array[u8].with_len(mut allocator, 0)
+            let dir        = wide_z(mut allocator, cmd.dir orelse "", 2)
+            let dirp: ?*u8 = if let folder = cmd.dir then dir.ptr() else none
+            let startup_ex = StartupInfoEx(info = startup, attributes = if listed then &mut attributes[0] else none)
+            let ok         = #unsafe win_create_process(
+                app.ptr(),
+                &mut cmdline[0],
+                0,
+                0,
+                1,
+                CREATE_UNICODE_ENVIRONMENT |
+                    (if listed then EXTENDED_STARTUPINFO_PRESENT else 0) |
+                    (if cmd.group then CREATE_SUSPENDED else 0),
+                if custom then env.ptr() else none,
+                dirp,
+                startup_ex.info,
+                &mut process_info,
+            )
+            if ok == 0 {
+                set failed = #unsafe win_last_error()
+            }
+            if listed {
+                #unsafe win_delete_attributes(&mut attributes[0])
+            }
+        }
+        struct(info = process_info, failed = failed)
+    }
+    for i in 0..3 {
+        if pipes.theirs[i] != 0 {
+            #unsafe win_close(pipes.theirs[i])
+        }
+    }
+    if spawned.failed != 0 {
+        for i in 0..3 {
+            if pipes.mine[i] != -1 {
+                #unsafe win_close(pipes.mine[i])
+            }
+        }
+        if (spawned.failed == ERROR_FILE_NOT_FOUND) or (spawned.failed == ERROR_PATH_NOT_FOUND) {
+            return NoProgram(program = cmd.program)
+        }
+        return SpawnFailed(program = cmd.program, reason = fmt(mut allocator, "windows error ", spawned.failed))
+    }
+    // the group: a job object the child joins before it runs, so what it starts is in the job too
+    let group = {
+        let mut joined = 0
+        if cmd.group {
+            let job = #unsafe win_create_job(0, 0)
+            if job != 0 {
+                if (#unsafe win_assign_job(job, spawned.info.process)) != 0 {
+                    set joined = job
+                } else {
+                    #unsafe win_close(job)
+                }
+            }
+            #unsafe win_resume(spawned.info.thread)
+        }
+        joined
+    }
+    #unsafe win_close(spawned.info.thread)
+    let mut fds = [3]int(fill = -1)
+    for i in 0..3 {
+        if pipes.mine[i] != -1 {
+            set fds[i] = int(#unsafe c_open_osfhandle(pipes.mine[i], if i == 0 then 0 else O_RDONLY))
+        }
+    }
+    return Started(pid = int(spawned.info.pid), handle = spawned.info.process, group = group, fds = fds)
+}
+
+// the Status once the process has ended; block: wait for it, else none while it runs
+fn Status.reap(pid: int, handle: int, block: bool) -> ?Status {
+    if (#unsafe win_wait(handle, if block then INFINITE else 0)) != WAIT_OBJECT_0 then return none
+    let mut code: u32 = 0
+    #unsafe win_exit_code(handle, &mut code)
+    return some(Status(code = int(#bitcast(i32, code)), signal = 0))
+}
+
+// windows has no gentle request: hard or not, the process, or its job, ends now
+fn stop(pid: int, handle: int, group: int, hard: bool) {
+    if group != 0 {
+        #unsafe win_terminate_job(group, 1)
+    } else {
+        #unsafe win_terminate(handle, 1)
+    }
+}
+
+fn release(handle: int, group: int) {
+    #unsafe win_close(handle)
+    if group != 0 {
+        #unsafe win_close(group)
+    }
+}
+
+// dir/name when it is a file; without an extension, name.exe and name.com are tried instead
+fn find_exe(allocator: *mut mem::Allocator, dir: Str, name: Str) -> ?Str {
+    let candidate = if dir.len() == 0 then name else fmt(mut allocator, dir, "/", name)
+    let mut has_ext = false
+    for i in 0..name.len() {
+        let b = name.as_bytes()[i]
+        if (b == c'/') or (b == c'\\') {
+            set has_ext = false
+        }
+        if b == c'.' {
+            set has_ext = true
+        }
+    }
+    if has_ext {
+        if os::is_file(candidate) then return some(candidate)
+        return none
+    }
+    let exe = fmt(mut allocator, candidate, ".exe")
+    if os::is_file(exe) then return some(exe)
+    let com = fmt(mut allocator, candidate, ".com")
+    if os::is_file(com) then return some(com)
+    return none
+}
+
+// Anonymous pipes cannot be waited on together. Peek at both before sleeping.
+fn ready_pipes(out: *os::File, errs: *os::File, stdout_open: bool, stderr_open: bool) -> int {
+    loop {
+        let stdout_ready = stdout_open and os::readable(out)
+        let stderr_ready = stderr_open and os::readable(errs)
+        if stdout_ready or stderr_ready then return (if stdout_ready then 1 else 0) | (if stderr_ready then 2 else 0)
+        #unsafe win_sleep(1)
+    }
+}

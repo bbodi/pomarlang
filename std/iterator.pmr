@@ -1,0 +1,263 @@
+// Iterators: Iter[S, T] wraps a cursor S that yields values of type T, and gives every cursor the same
+// adapters (skip, take, filter_fn, map_fn) and terminals (count, find, fold, into_array and more).
+//
+// A cursor is a view: a struct that remembers where to look. Its module declares
+// pub #impl(op::each) fn visit(c: *S, body: #block(x: T)), which may run any number of times. The container's
+// module makes the cursor and wraps it with Iter.from: xs.iter() in std/array, m.keys() and m.values() in
+// std/map. A type of your own does the same in three lines. This module knows nothing about Array or Map.
+// An adapter stores the cursor together with a count or a plain function pointer.
+// A terminal that takes a #block runs it immediately, so the block can use its caller's locals.
+//
+//     for v in m.values() { }                         // every Iter is a for-loop source
+//     let n = xs.iter().skip(1).take(3).count()
+//     if let x = xs.iter().find({ x => x > 25 }) { }
+//     let vs = m.values().into_array(mut allocator)
+//     let sizes: Array[int] = xs.iter().map_into_array(mut allocator, { x => x.len() })
+//     let by_name: Map[Str, Row] = rows.iter().into_map_by(mut allocator, { row => row.name })
+//     mut out.extend(mut allocator, m.values())       // extend takes an Iter, or anything with an iterator::iter: &xs
+//
+// iterator::iter(x) -> Iter[S, T] marks x as iterable. Arrays (through []T) and every Iter have one, and a type
+// of your own may declare one too. A function that accepts anything iterable declares an Iter parameter,
+// src: iterator::Iter[S, T]. When the argument is not an Iter, the compiler calls its iterator::iter for it.
+// The first argument of a dot-call is the exception, because it is what finds the function:
+// xs.iter().find(...) keeps its .iter(). A Map has no iterator::iter, because the caller must choose
+// between m.keys() and m.values().
+//
+//     struct Cells { g: *Grid }                                        // a cursor of your own
+//     pub #impl(op::each) fn visit(c: *Cells, body: #block(cell: Cell)) { ... body(cell) ... }
+//     fn cells(g: *Grid) -> iterator::Iter[Cells, Cell] { return iterator::Iter.from(Cells(g = g)) }
+//     pub #impl(iterator::iter) fn as_iter(g: *Grid) -> iterator::Iter[Cells, Cell] { return g.cells() }   // optional: makes extend(&mut out, &g) work
+
+// Declares the hook that turns a collection into an Iter, so it can be passed for an Iter parameter.
+pub #decl fn iter[T, S, Elem](x: T) -> Iter[S, Elem]
+
+// An iterator: a cursor S that yields values of type T. Iter.from makes one, and a for loop and the functions below use it.
+pub struct Iter[S, T] { src: S }
+
+// Wraps a cursor in an Iter. T is not inferred from the cursor: it comes from the result type the caller declares,
+// as in fn iter[T](a: []T) -> Iter[Elems[T], T].
+pub fn Iter.from[S, T](src: S) -> Iter[S, T] { return Iter(src = src) }
+
+// Lets a for loop run over an Iter: for x in iter { } visits every element, through the cursor's op::each.
+pub #impl(op::each) fn visit[S, T](iter: *Iter[S, T], body: #block(x: T)) { for x in iter.src { body(x) } }
+
+// Makes an Iter iterable as it is, so a generic function that calls iterator::iter(src) on an Iter gets the Iter back.
+pub #impl(iterator::iter) fn as_iter[S, T](iter: Iter[S, T]) -> Iter[S, T] { return iter }
+
+// Visits every element together with its position among the elements iter yields, counting from 0:
+// for i, x in iter.each_indexed() { }.
+// An array has the short form for i, x in xs. An iterator needs this call, and the position counts what iter
+// yields, so xs.iter().skip(1).each_indexed() starts at 0.
+pub fn each_indexed[S, T](iter: Iter[S, T], body: #block(index: int, x: T)) {
+    let mut index = 0
+    for x in iter {
+        body(index, x)
+        set index += 1
+    }
+}
+
+// The cursor behind skip: the elements after the first count.
+pub struct Skip[S, T] { inner: Iter[S, T], count: int }
+
+// An iterator without the first count elements: xs.iter().skip(1).
+pub fn skip[S, T](iter: Iter[S, T], count: int) -> Iter[Skip[S, T], T] {
+    return Iter.from(Skip(inner = iter, count = count))
+}
+
+// Runs the inner cursor and passes on every element after the first count.
+pub #impl(op::each) fn visit[S, T](cursor: *Skip[S, T], body: #block(x: T)) {
+    let mut seen = 0
+    for x in cursor.inner {
+        if seen >= cursor.count {
+            body(x)
+        }
+        set seen += 1
+    }
+}
+
+// The cursor behind take: only the first count elements.
+pub struct Take[S, T] { inner: Iter[S, T], count: int }
+
+// An iterator that stops after count elements: xs.iter().take(3).
+pub fn take[S, T](iter: Iter[S, T], count: int) -> Iter[Take[S, T], T] {
+    return Iter.from(Take(inner = iter, count = count))
+}
+
+// Runs the inner cursor and stops it after count elements.
+pub #impl(op::each) fn visit[S, T](cursor: *Take[S, T], body: #block(x: T)) {
+    if cursor.count <= 0 then return
+    let mut seen = 0
+    for x in cursor.inner {
+        body(x)
+        set seen += 1
+        if seen >= cursor.count then break
+    }
+}
+
+// The cursor behind filter_fn: a lazy view that keeps only the elements pred selects.
+pub struct Filter[S, T] { inner: Iter[S, T], pred: *fn(T) -> bool }
+
+// An iterator that keeps the elements pred is true for, deciding as the cursor runs.
+// The predicate is a plain function pointer, not a block.
+pub fn filter_fn[S, T](iter: Iter[S, T], pred: *fn(T) -> bool) -> Iter[Filter[S, T], T] {
+    return Iter.from(Filter(inner = iter, pred = pred))
+}
+
+// Calls body with each matching element, in order.
+pub #impl(op::each) fn visit[S, T](cursor: *Filter[S, T], body: #block(value: T)) {
+    for value in cursor.inner {
+        if cursor.pred(value) {
+            body(value)
+        }
+    }
+}
+
+// The cursor behind map_fn: a lazy view that transforms each element.
+pub struct Mapped[S, T, U] { inner: Iter[S, T], transform: *fn(T) -> U }
+
+// An iterator that applies transform to each element as the cursor runs, without allocating.
+pub fn map_fn[S, T, U](iter: Iter[S, T], transform: *fn(T) -> U) -> Iter[Mapped[S, T, U], U] {
+    return Iter.from(Mapped(inner = iter, transform = transform))
+}
+
+// Calls body with each transformed element, in order.
+pub #impl(op::each) fn visit[S, T, U](cursor: *Mapped[S, T, U], body: #block(value: U)) {
+    for value in cursor.inner { body(cursor.transform(value)) }
+}
+
+// Collects the elements pred is true for into a new Array in allocator, in one pass.
+// The block may use its caller's locals.
+pub fn filter_into_array[S, T](
+    iter:      Iter[S, T],
+    allocator: *mut mem::Allocator,
+    pred:      #block(value: T) -> bool,
+) -> Array[T] {
+    let mut out = Array[T].with_cap(mut allocator, 0)
+    for value in iter {
+        if pred(value) {
+            mut out.push(mut allocator, value)
+        }
+    }
+    return out
+}
+
+// Collects the results of transform that are not none into a new Array in allocator, in one pass.
+pub fn filter_map_into_array[S, T, U](
+    iter:      Iter[S, T],
+    allocator: *mut mem::Allocator,
+    transform: #block(value: T) -> ?U,
+) -> Array[U] {
+    let mut out = Array[U].with_cap(mut allocator, 0)
+    for value in iter {
+        let item = transform(value) orelse continue
+        mut out.push(mut allocator, item)
+    }
+    return out
+}
+
+// Combines initial with each element in order: combine takes the running total and the next element.
+// An empty iterator gives initial.
+pub fn fold[S, T, U](iter: Iter[S, T], initial: U, combine: #block(total: U, value: T) -> U) -> U {
+    let mut total = initial
+    for value in iter { set total = combine(total, value) }
+    return total
+}
+
+// Calls the block once with each element.
+pub fn for_each[S, T](iter: Iter[S, T], visit: #block(value: T)) { for value in iter { visit(value) } }
+
+// The number of elements the iterator yields.
+// cost: one pass
+pub fn count[S, T](iter: Iter[S, T]) -> int {
+    let mut total = 0
+    for _ in iter { set total += 1 }
+    return total
+}
+
+// The first element the block is true for, or none if there is none.
+pub fn find[S, T](iter: Iter[S, T], pred: #block(x: T) -> bool) -> ?T {
+    for x in iter { if pred(x) then return x }
+    return none
+}
+
+// The position of the first element the block is true for, counting from 0, or none if there is none.
+pub fn position[S, T](iter: Iter[S, T], pred: #block(x: T) -> bool) -> ?int {
+    let mut index = 0
+    for x in iter {
+        if pred(x) then return index
+        set index += 1
+    }
+    return none
+}
+
+// The element at position index, counting from 0, or none if there are fewer elements.
+pub fn nth[S, T](iter: Iter[S, T], index: int) -> ?T {
+    let mut seen = 0
+    for x in iter {
+        if seen == index then return x
+        set seen += 1
+    }
+    return none
+}
+
+// Whether the block is true for at least one element. It is false when there are no elements.
+pub fn any[S, T](iter: Iter[S, T], pred: #block(x: T) -> bool) -> bool {
+    for x in iter { if pred(x) then return true }
+    return false
+}
+
+// Whether the block is true for every element. It is true when there are no elements.
+pub fn all[S, T](iter: Iter[S, T], pred: #block(x: T) -> bool) -> bool {
+    for x in iter { if not pred(x) then return false }
+    return true
+}
+
+// Whether some element equals x. Elements may be numbers, bools, Str or types with an op::eq.
+pub fn contains[S, T](iter: Iter[S, T], x: T) -> bool {
+    for y in iter { if y == x then return true }
+    return false
+}
+
+// The elements as a new Array in allocator, in the cursor's order.
+// cost: two passes, one to count and one to copy; one Array of count elements in allocator
+pub fn into_array[S, T](iter: Iter[S, T], allocator: *mut mem::Allocator) -> Array[T] {
+    let mut out = Array[T].with_cap(mut allocator, iter.count())
+    for x in iter { mut out.push(mut allocator, x) }
+    return out
+}
+
+// A new Array in allocator holding what the block makes of each element, in the cursor's order.
+// U is not inferred from the block: it comes from the result type the caller declares, as in
+// let sizes: Array[int] = xs.iter().map_into_array(mut allocator, { x => x.len() }).
+// cost: two passes, one to count and one to convert; one Array of count elements in allocator
+pub fn map_into_array[S, T, U](iter: Iter[S, T], allocator: *mut mem::Allocator, make: #block(x: T) -> U) -> Array[U] {
+    let mut out = Array[U].with_cap(mut allocator, iter.count())
+    for x in iter { mut out.push(mut allocator, make(x)) }
+    return out
+}
+
+// Like map_into_array, but the block also gets the element's position in the cursor's order, counting from 0:
+// { index, x => ... }.
+// cost: two passes, one to count and one to convert; one Array of count elements in allocator
+pub fn map_indexed_into_array[S, T, U](
+    iter:      Iter[S, T],
+    allocator: *mut mem::Allocator,
+    make:      #block(index: int, x: T) -> U,
+) -> Array[U] {
+    let mut out   = Array[U].with_cap(mut allocator, iter.count())
+    let mut index = 0
+    for x in iter {
+        mut out.push(mut allocator, make(index, x))
+        set index += 1
+    }
+    return out
+}
+
+// The elements as a new Map in allocator, each stored under the key the block gives it.
+// If two elements get the same key, the later one stays.
+// cost: two passes, one to count and one to put; one Map with room for count entries in allocator
+pub fn into_map_by[S, T, K](iter: Iter[S, T], allocator: *mut mem::Allocator, key_of: #block(x: T) -> K) -> Map[K, T] {
+    let mut out = Map[K, T].with_cap(mut allocator, iter.count())
+    for x in iter { mut out.put(mut allocator, key_of(x), x) }
+    return out
+}

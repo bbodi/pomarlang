@@ -1,0 +1,43 @@
+struct Row { id: int }
+
+fn matches(row: *Row) -> bool { return row.id == 7 }
+
+fn through_pointer(rows: *Array[*mut Row]) -> bool {
+    return rows.contains_where({ row => matches(row) })
+}
+
+fn count_rows(rows: []*Row) -> int {
+    return rows.count_where({ row => matches(row) })
+}
+
+fn read_slice(rows: *[]*mut Row) -> int { return count_rows(rows) }
+
+fn check_rows(memory: *mut mem::Allocator, first: *mut Row, last: *mut Row) {
+    let mut rows = Array[*mut Row].with_cap(mut memory, 2)
+    mut rows.push(mut memory, first)
+    mut rows.push(mut memory, last)
+
+    assert(rows.contains_where({ row => matches(row) }))
+    assert(through_pointer(rows))
+    assert(rows.index_of_where({ row => matches(row) }) == some(1))
+    assert(rows.count_where({ row => matches(row) }) == 1)
+
+    let fixed        = [2]*mut Row[first, last]
+    let view: []*Row = fixed
+    assert(count_rows(view) == 1)
+    let mut writable = mut rows.slice(0, 2)
+    set writable[0] = last
+    assert(count_rows(writable) == 2)
+    assert(writable.contains_where({ row => matches(row) }))
+    assert(rows.slice(0, 1).count_where({ row => matches(row) }) == 1)
+    let typed: []*mut Row = rows
+    assert(read_slice(typed) == 2)
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB)
+    let mut memory = mut arena.allocator()
+    let mut first  = Row(id = 3)
+    let mut last   = Row(id = 7)
+    check_rows(&mut memory, &mut first, &mut last)
+}

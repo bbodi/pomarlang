@@ -1,0 +1,76 @@
+import "std/os"
+
+error ErrA { code: int }
+error ErrB { text: Str }
+error Pair = ErrA | ErrB
+error NotFound { key: int }
+
+fn pick(which: int) -> int | ErrA | ErrB {
+    if which == 1 then return ErrA(code = 12)
+    if which == 2 then return ErrB(text = "bad")
+    return 40
+}
+
+fn forward(which: int) -> int | ErrA | ErrB | os::NotFound {
+    if which == 3 then return os::NotFound(path = "/lost")
+    let value = pick(which) orelse return
+    return value + 1
+}
+
+fn named      (which: int) -> int | Pair                { return pick(which) }
+fn widen_named(which: int) -> int | Pair | os::NotFound { return named(which) }
+
+fn describe(failure: ErrA | ErrB | os::NotFound) -> int {
+    if failure as ErrA { return -failure.code }
+    if failure as ErrB { return -len(failure.text) }
+    if failure as os::NotFound { return -len(failure.path) }
+    panic("unexpected error")
+}
+
+fn observe(result: int | ErrA | ErrB | os::NotFound) -> int {
+    let value = result orelse failure { return describe(failure) }
+    return value
+}
+
+fn optional_value(which: int) -> ?int | ErrA {
+    if which == 0 then return none
+    if which == 1 then return ErrA(code = 12)
+    return 40
+}
+
+fn optional_error(which: int) -> Nothing | ErrA | ErrB {
+    pick(which) orelse return
+}
+
+// A pointer cannot widen its pointee. Reordering the same members gives the same type.
+fn reordered(failure: *(ErrB | ErrA)) -> *(ErrA | ErrB) { return failure }
+
+fn missing(key: int) -> NotFound | os::NotFound {
+    if key > 0 then return NotFound(key = key)
+    return os::NotFound(path = "/lost")
+}
+
+fn missing_key(failure: NotFound | os::NotFound) -> int {
+    if failure as os::NotFound { return -len(failure.path) }
+    if failure as NotFound { return failure.key }
+    panic("unexpected error")
+}
+
+fn main() {
+    println(missing_key(missing(25)), " ", missing_key(missing(0)))
+    for which in 0..4 {
+        println(observe(forward(which)), " ", observe(widen_named(which)))
+    }
+    for which in 0..3 {
+        if let _ = optional_error(which) {
+            println("success")
+        } else failure {
+            println("failure ", describe(*reordered(&failure)))
+        }
+        let value = optional_value(which) orelse failure {
+            println("failed ", failure.code)
+            continue
+        }
+        println("value ", value orelse -1)
+    }
+}

@@ -1,0 +1,27 @@
+// Allocation within a memory works from a plain function; only setup needs #alloc.
+
+fn fill(allocator: *mut mem::Allocator) -> Array[int] {
+    let mut values = Array[int].with_cap(mut allocator, 2)
+    push(&mut values, mut allocator, 10)
+    push(&mut values, mut allocator, 20)
+    mut values.grow(mut allocator, 4)
+    push(&mut values, mut allocator, 30)
+    return values
+}
+
+#alloc fn main() {
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let values = fill(&mut frame_memory)
+    println(values.len(), " ", values.cap(), " ", values[2])
+    let own before = mut frame_memory_arena.temp_begin()
+    println(fmt(&mut frame_memory, "value ${values[0]}"))
+    mem::temp_end(own before)
+    let own keep = mut frame_memory_arena.temp_begin()
+    let saved = clone(&mut frame_memory, "saved")
+    mem::temp_keep(own keep)
+    println(saved)
+    mut frame_memory_arena.free_all()
+    let zeros = Array[int].with_len(&mut frame_memory, 3)
+    println(zeros[0], " ", zeros[1], " ", zeros[2])
+}

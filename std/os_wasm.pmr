@@ -1,0 +1,202 @@
+// The wasm side of std/os. It does no work itself: the host (rt/wasm/core.mjs) does it.
+
+#link("host_argc")         extern fn host_argc   ()       -> int
+#link("host_arg_len")      extern fn host_arg_len(i: int) -> int
+#link("host_arg_copy")     extern fn host_arg_copy(i: int, dst: *mut u8)
+#link("host_file_size")    extern fn host_file_size   (path: *u8, plen: int)                                    -> int
+#link("host_file_read")    extern fn host_file_read   (path: *u8, plen: int, dst: *mut u8)                      -> int
+#link("host_file_mtime")   extern fn host_file_mtime  (path: *u8, plen: int, out: *mut f64)                     -> int
+#link("host_file_read_at") extern fn host_file_read_at(path: *u8, plen: int, offset: int, n: int, dst: *mut u8) -> int
+#link("host_make_dir")     extern fn host_make_dir    (path: *u8, plen: int)                                    -> int
+#link("host_file_write")   extern fn host_file_write  (path: *u8, plen: int, data: *u8, n: int)                 -> int
+#link("host_file_remove")  extern fn host_file_remove (path: *u8, plen: int)                                    -> int
+#link("host_path_kind")    extern fn host_path_kind   (path: *u8, plen: int, follow: int)                       -> int
+#link("host_dir_list")     extern fn host_dir_list    (path: *u8, plen: int, dst: *mut u8, cap: int)            -> int
+#link("host_rename")       extern fn host_rename      (a: *u8, alen: int, b: *u8, blen: int)                    -> int
+#link("host_remove_dir")   extern fn host_remove_dir  (path: *u8, plen: int)                                    -> int
+#link("host_chdir")        extern fn host_chdir       (path: *u8, plen: int)                                    -> int
+#link("host_getcwd")       extern fn host_getcwd      (dst: *mut u8, cap: int)                                  -> int
+#link("host_getenv")       extern fn host_getenv      (name: *u8, nlen: int, dst: *mut u8, cap: int)            -> int
+#link("host_setenv")       #alloc extern fn host_setenv(name: *u8, nlen: int, value: *u8, vlen: int) -> int
+#link("host_temp_dir")     extern fn host_temp_dir  (dst: *mut u8, cap: int)           -> int
+#link("host_fh_open")      extern fn host_fh_open   (path: *u8, plen: int, mode: int)  -> int
+#link("host_fh_read")      extern fn host_fh_read   (h: int, dst: *mut u8, n: int)     -> int
+#link("host_fh_write")     extern fn host_fh_write  (h: int, src: *u8, n: int)         -> int
+#link("host_fh_seek")      extern fn host_fh_seek   (h: int, offset: int, whence: int) -> int
+#link("host_fh_close")     extern fn host_fh_close  (h: int)                           -> int
+#link("host_stdin_size")   extern fn host_stdin_size()                                 -> int
+#link("host_stdin_read")   extern fn host_stdin_read(dst: *mut u8)
+
+// The name of the OS the program was built for: "linux", "macos", "windows" or "wasm".
+pub let NAME: Str = "wasm"
+
+fn arg_count() -> int { return #unsafe host_argc() }
+
+fn arg(allocator: *mut mem::Allocator, index: int) -> Str {
+    let mut b     = Array[u8].with_len(mut allocator, #unsafe host_arg_len(index))
+    let mut bytes = mut b.as_bytes_mut()
+    #unsafe host_arg_copy(index, mut bytes)
+    return Str.from_bytes(b)
+}
+
+fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let size = #unsafe host_file_size(path.ptr(), path.len())
+    if size < 0 then return none
+    let mut buf   = Array[u8].try_with_len(mut allocator, size) orelse return
+    let mut bytes = mut buf.as_bytes_mut()
+    if (#unsafe host_file_read(path.ptr(), path.len(), mut bytes)) != size then return none
+    return some(buf)
+}
+
+fn file_len(path: Str) -> int { return #unsafe host_file_size(path.ptr(), path.len()) }
+
+fn file_time(path: Str) -> ?f64 {
+    let mut modified = 0.0
+    if (#unsafe host_file_mtime(path.ptr(), path.len(), &mut modified)) == 0 then return none
+    return some(modified)
+}
+
+fn file_info(path: Str) -> ?FileInfo {
+    let kind = path_kind(path, follow = true)
+    if kind == 0 then return none
+    let size     = file_len(path)
+    let modified = file_time(path)
+    if kind == 2 {
+        return some(FileInfo(size = max(size, 0), mtime = modified orelse 0.0, is_dir = true))
+    }
+    if size < 0 then return none
+    let mtime = modified orelse return none
+    return some(FileInfo(size = size, mtime = mtime, is_dir = false))
+}
+
+fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int) -> ?Array[u8] {
+    let mut buf   = Array[u8].try_with_len(mut allocator, length) orelse return
+    let mut bytes = mut buf.as_bytes_mut()
+    let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, length, mut bytes)
+    if got < 0 then return none
+    mut buf.resize(mut allocator, got)
+    return some(buf)
+}
+
+fn new_dir(path: Str, perm: int) -> bool { return (#unsafe host_make_dir(path.ptr(), path.len())) != 0 }
+
+fn put_file(path: Str, data: []u8, perm: int) -> bool {
+    return (#unsafe host_file_write(path.ptr(), path.len(), data.ptr(), data.len())) != 0
+}
+
+fn delete_file(path: Str) -> bool { return (#unsafe host_file_remove(path.ptr(), path.len())) != 0 }
+
+fn stdin_bytes(allocator: *mut mem::Allocator) -> Str {
+    let size = #unsafe host_stdin_size()
+    let mut buf   = Array[u8].with_len(mut allocator, size)
+    let mut bytes = mut buf.as_bytes_mut()
+    #unsafe host_stdin_read(mut bytes)
+    return Str.from_bytes(buf)
+}
+
+fn pause(seconds: f64) {}
+
+// 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
+fn path_kind(path: Str, follow: bool) -> int {
+    return #unsafe host_path_kind(path.ptr(), path.len(), if follow then 1 else 0)
+}
+
+// the entries as repeated 'd' or 'f', the name, a nul; none when path is no folder
+fn dir_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let mut buf = Array[u8].try_with_len(mut allocator, 4096) orelse return
+    loop {
+        let length = #unsafe host_dir_list(path.ptr(), path.len(), &mut buf[0], buf.len())
+        if length < 0 then return none
+        if length <= buf.len() {
+            mut buf.resize(mut allocator, length)
+            return some(buf)
+        }
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return   // it did not fit: ask again with room
+    }
+}
+
+fn move_path(from: Str, destination: Str) -> bool {
+    return (#unsafe host_rename(from.ptr(), from.len(), destination.ptr(), destination.len())) != 0
+}
+
+fn delete_dir(path: Str) -> bool { return (#unsafe host_remove_dir(path.ptr(), path.len())) != 0 }
+
+fn set_cwd(path: Str) -> bool { return (#unsafe host_chdir(path.ptr(), path.len())) != 0 }
+
+fn exe_path(allocator: *mut mem::Allocator) -> ?Str { return none }
+
+fn get_cwd(allocator: *mut mem::Allocator) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 1024) orelse return
+    loop {
+        let length = #unsafe host_getcwd(&mut buf[0], buf.len())
+        if length <= buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return
+    }
+}
+
+fn fd_is_tty(fd: int) -> bool { return false }
+
+fn env_get(allocator: *mut mem::Allocator, name: Str) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 256) orelse return
+    loop {
+        let length = #unsafe host_getenv(name.ptr(), name.len(), &mut buf[0], buf.len())
+        if length < 0 then return none
+        if length <= buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return
+    }
+}
+
+#alloc fn env_set(name: Str, value: Str) -> bool {
+    return (#unsafe #alloc host_setenv(name.ptr(), name.len(), value.ptr(), value.len())) != 0
+}
+
+fn tmp_dir(allocator: *mut mem::Allocator) -> Str {
+    let mut buf = Array[u8].with_len(mut allocator, 1024)
+    loop {
+        let length = #unsafe host_temp_dir(&mut buf[0], buf.len())
+        if length <= buf.len() then return Str.from_bytes(buf.slice(0, length))
+        set buf = Array[u8].with_len(mut allocator, length)
+    }
+}
+
+// the file calls under File: the host holds the file; what a File wrote reaches the file when it is closed.
+// mode 0 read, 1 create, 2 append; the host has no permissions, so perm is not used
+fn fh_open(path: Str, mode: int, perm: int) -> int { return #unsafe host_fh_open(path.ptr(), path.len(), mode) }
+
+fn fh_read(h: int, buf: *mut u8, count: int) -> int { return #unsafe host_fh_read(h, mut buf, count) }
+
+fn fh_write(h: int, data: *u8, count: int) -> int { return #unsafe host_fh_write(h, data, count) }
+
+// from: 0 start, 1 current, 2 end
+fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe host_fh_seek(h, offset, from) }
+
+fn fh_close(h: int) -> bool { return (#unsafe host_fh_close(h)) != 0 }
+
+// the host has no permissions or links: modes read as 0o644, and changing them or making a link fails
+fn fs_mode(path: Str) -> int { return if path_kind(path, follow = true) == 0 then -1 else 0o644 }
+
+fn fs_chmod(path: Str, mode: int) -> bool { return false }
+
+fn fs_is_link(path: Str) -> bool { return false }
+
+fn fs_read_link(allocator: *mut mem::Allocator, path: Str) -> ?Str { return none }
+
+fn fs_symlink(target: Str, link: Str) -> bool { return false }
+
+// one program owns the host's files, so checking first is enough
+fn fh_create_new(path: Str, perm: int) -> int {
+    if path_kind(path, follow = false) != 0 then return -2
+    return fh_open(path, 1, perm)
+}
+
+// a File's bytes reach the host when it is closed: nothing to do earlier
+fn fh_sync(h: int) -> bool { return true }
+
+// no pipes or processes under wasm
+fn fh_pipe() -> ?[2]int { return none }
+
+fn fh_readable(h: int) -> bool { return true }
+
+fn fh_writable(h: int) -> bool { return true }
+
+fn process_id() -> int { return 0 }

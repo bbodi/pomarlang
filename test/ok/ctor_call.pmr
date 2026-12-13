@@ -1,0 +1,76 @@
+// Type.fn(args): a function next to the type that returns it, ?T or T | E.
+import "lib/geom"
+import "lib/ctor_lib" as cl
+
+struct Local { value: int }
+fn Local.new(value: int) -> Local { return Local(value = value) }
+pub fn Local.fresh() -> Local { return Local(value = 5) }
+
+struct Ship   { health: int }
+struct Box[T] { value: T }
+fn Box.from[T](value: T) -> Box[T] { return Box(value = value) }
+
+fn show(r: cl::Counter | cl::BadInput) {
+    if let counter = r {
+        println("ok ", counter.count)
+    } else failure {
+        println("bad ", failure.code)
+    }
+}
+
+fn two[T](allocator: *mut mem::Allocator, a: T, b: T) -> cl::Stack[T] {
+    let mut stack = cl::Stack[T].from(mut allocator, a)
+    push(&mut stack.items, mut allocator, b)
+    return stack
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let two_i = two(&mut memory, 1, 2)
+    println(cl::size(&two_i))
+    let z = geom::Vec2.zero()
+    println(z.x, " ", z.y)
+    if let a = geom::Vec2.axis(true) {
+        println("axis ", a.x)
+    }
+    println(geom::length(geom::Vec2.zero()))
+    let counter = cl::Counter.start(3)
+    println(counter.count)
+    if let maybe_counter = cl::Counter.maybe(4) {
+        println("maybe ", maybe_counter.count)
+    }
+    if let none_counter = cl::Counter.maybe(-4) {
+        println("no")
+    } else {
+        println("none")
+    }
+    show(cl::Counter.parse(7))
+    show(cl::Counter.parse(-1))
+    let local = Local.fresh()
+    println(local.value)
+
+    // generic type: the written arguments bind the function's parameters
+    let mut stack = cl::Stack[int](&mut memory)
+    println(cl::size(&stack))
+    push(&mut stack.items, &mut memory, 9)
+    println(cl::size(&stack))
+    let text_stack = cl::Stack[Str].from(&mut memory, "hi")
+    println(text_stack.items[0])
+    // bare: normal inference
+    let float_stack = cl::Stack.from(&mut memory, 2.5)
+    println(float_stack.items[0])
+    let w: cl::Stack[u8] = cl::Stack(&mut memory)
+    println(cl::size(&w))
+    if let tried = cl::Stack[int].try_of(&mut memory, 4) {
+        println("try ", tried.items[0])
+    }
+    let r = #unsafe cl::Stack[int].raw(&mut memory)
+    println(cl::size(&r))
+
+    let b = Box[Ship].from(Ship(health = 10))
+    println(b.value.health)
+    let boxed_ship: Box[Ship] = Box.from(Ship(health = 3))
+    println(boxed_ship.value.health)
+}

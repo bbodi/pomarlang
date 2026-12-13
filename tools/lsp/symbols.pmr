@@ -1,0 +1,207 @@
+// Document symbols, and workspace symbols over every .pmr file under the workspace's folders.
+import "../pomarc/pomarc"
+import "std/json"
+import "std/os"
+import "std/slashpath"
+
+let MAX_SYMBOLS = 500
+
+struct Found { file: int, off: int, len: int, kind: pomarc::DeclKind, score: int }
+
+// The protocol's SymbolKinds the server gives; json::to_json writes each one's number.
+enum SymbolKind { Module, Function, Variable, Constant, Struct }
+
+#impl(json::to_json) fn write_json(kind: SymbolKind, w: *mut json::Writer) {
+    json::write(mut w, if kind as SymbolKind.{
+        Module   => 2
+        Function => 12
+        Variable => 13
+        Constant => 14
+        Struct   => 23
+    })
+}
+
+fn symbols(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    json::array(mut w, {
+        for decl in h.file.module().decls(mut allocator) {
+            let span = decl.span() orelse continue
+            if (span.file != h.file) or (decl.kind() == pomarc::DeclKind.Import) then continue
+            json::object(mut w, {
+                json::field(mut w, "name",   decl.name())
+                json::field(mut w, "detail", decl.signature())
+                json::field(mut w, "kind",   symbol_kind(decl))
+                json::key(mut w, "range")
+                put_range(mut w, &h.lines, span.off, span.len)
+                json::key(mut w, "selectionRange")
+                put_range(mut w, &h.lines, span.off, span.len)
+            })
+        }
+    })
+}
+
+fn symbol_kind(decl: pomarc::Decl) -> SymbolKind {
+    return if decl.kind() as pomarc::DeclKind.{
+        Fn, Extern               => SymbolKind.Function
+        Type                     => SymbolKind.Struct
+        Static                   => SymbolKind.Constant
+        Import                   => SymbolKind.Module
+        Local, Param, BlockParam => SymbolKind.Variable
+    }
+}
+
+// Keys and source offsets have the same lifetime. Deleted and renamed files release both on the next query.
+struct WorkspaceFile { path: Str, text: Str, items: Array[pomarc::Outline] }
+
+fn release(file: WorkspaceFile, documents: *mut mem::Allocator) {
+    file.path.free(mut documents)
+    file.text.free(mut documents)
+    file.items.free(mut documents)
+}
+
+// The top-level declarations whose names match query, best matches first, in every .pmr file under the
+// workspace's folders, read from the open buffers or the disk and parsed on the side. Hidden folders
+// are skipped, and those named testdata, build or _x.
+fn workspace_symbols(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    w:         *mut json::Writer,
+    server:    *mut Server,
+    query:     Str,
+) {
+    let files = {
+        let mut files = Array[Str].with_cap(mut allocator, 256)
+        let mut dirs  = Array[Str].with_cap(mut allocator, 64)
+        mut dirs.extend(mut allocator, server.folders)
+        loop {
+            let directory = mut dirs.pop() orelse break
+            let entries   = os::read_dir(mut allocator, directory) orelse continue
+            for entry in entries {
+                if entry.name.starts_with(".") then continue
+                let full = slashpath::join(mut allocator, directory, entry.name)
+                if entry.is_dir {
+                    // what pomar check and pomar api pass over: test data, _x, build output
+                    if (entry.name == "testdata") or (entry.name == "build") or entry.name.starts_with("_") {
+                        continue
+                    }
+                    mut dirs.push(mut allocator, full)
+                } else if entry.name.ends_with(".pmr") {
+                    mut files.push(mut allocator, full)
+                }
+            }
+        }
+        mut files.sort()
+        files
+    }
+    let mut found    = Array[Found].with_cap(mut allocator, 256)
+    let mut previous = server.outlines orelse Map[Str, WorkspaceFile].with_cap(mut documents, 0)
+    let mut current  = Map[Str, WorkspaceFile].with_cap(mut documents, files.len())
+    let texts = {
+        let mut texts = Array[Str].with_cap(mut allocator, files.len())
+        for file_index, source_path in files {
+            // Overlapping workspace folders can name one file twice.
+            if (file_index > 0) and (files[file_index - 1] == source_path) {
+                mut texts.push(mut allocator, "")
+                continue
+            }
+            let source = if let overlay = pomarc::overlay_text(source_path) {
+                overlay
+            } else {
+                let bytes = os::read_file(mut allocator, source_path) orelse {
+                    mut texts.push(mut allocator, "")
+                    continue
+                }
+                Str.from_bytes(bytes)
+            }
+            let file = if let old = mut previous.remove(source_path) {
+                if old.text == source {
+                    old
+                } else {
+                    old.items.free(mut documents)
+                    old.text.free(mut documents)
+                    WorkspaceFile(
+                        path  = old.path,
+                        text  = clone(mut documents, source),
+                        items = pomarc::outline(mut documents, source),
+                    )
+                }
+            } else {
+                WorkspaceFile(
+                    path  = clone(mut documents, source_path),
+                    text  = clone(mut documents, source),
+                    items = pomarc::outline(mut documents, source),
+                )
+            }
+            set current[file.path] = file
+            mut texts.push(mut allocator, file.text)
+            for x in file.items {
+                let match_score = score(file.text.slice(x.off, x.off + x.len), query)
+                if match_score == 0 then continue
+                mut found.push(mut allocator, Found(
+                    file  = file_index,
+                    off   = x.off,
+                    len   = x.len,
+                    kind  = x.kind,
+                    score = match_score,
+                ))
+            }
+        }
+        texts
+    }
+    for old in previous.values() { old.release(mut documents) }
+    previous.free(mut documents)
+    set server.outlines = some(current)
+    // the best, then the shortest names, are kept; they go out in file order, as found, which the editor
+    // sorts anyway
+    if (query.len() > 0) and (found.len() > MAX_SYMBOLS) {
+        mut found.sort_by({ left, right =>
+            (left.score > right.score) or ((left.score == right.score) and (left.len < right.len))
+        })
+        mut found.resize(mut allocator, MAX_SYMBOLS)
+        mut found.sort_by({ left, right =>
+            (left.file < right.file) or ((left.file == right.file) and (left.off < right.off))
+        })
+    }
+    if found.len() > MAX_SYMBOLS {
+        mut found.resize(mut allocator, MAX_SYMBOLS)
+    }
+    let mut lines            = Lines.from_text(mut allocator, "", server.utf8)
+    let mut lines_file: ?int = none
+    json::array(mut w, {
+        for x in found {
+            let text = texts[x.file]
+            if lines_file != some(x.file) {
+                set lines      = Lines.from_text(mut allocator, text, server.utf8)
+                set lines_file = some(x.file)
+            }
+            json::object(mut w, {
+                json::field(mut w, "name", text.slice(x.off, x.off + x.len))
+                json::field(mut w, "kind", if x.kind as pomarc::DeclKind.{
+                    Type   => SymbolKind.Struct
+                    Static => SymbolKind.Constant
+                    Fn, Extern, Import, Local, Param, BlockParam => SymbolKind.Function
+                })
+                json::field(mut w, "containerName", slashpath::stem(files[x.file]))
+                json::key(mut w, "location")
+                json::object(mut w, {
+                    json::field(mut w, "uri", file_uri(mut allocator, files[x.file]))
+                    json::key(mut w, "range")
+                    put_range(mut w, &lines, x.off, x.len)
+                })
+            })
+        }
+    })
+}
+
+// How well name matches query, either case: 3 when it starts with query, 2 when it holds it, 1 when its bytes
+// come in it in order, 0 when they do not.
+fn score(name: Str, query: Str) -> int {
+    if let offset = name.index_of_fold_ascii(query) { return if offset == 0 then 3 else 2 }
+    let mut matched = 0
+    for i in 0..name.len() {
+        if name.slice(i, i + 1).equal_fold_ascii(query.slice(matched, matched + 1)) {
+            set matched += 1
+            if matched == query.len() then return 1
+        }
+    }
+    return 0
+}

@@ -1,0 +1,99 @@
+// The front end as a library starts over between checks. Every test file, example and project is
+// checked, reset, and checked again in this one process; the second run must leave the tables and
+// the diagnostics exactly as the first did. A list of files as arguments checks just those.
+// test/same_process_recheck_twice.sh builds and runs it. Prints failures, then "N passed, M failed".
+import "std/os"
+import "std/build"
+import "../tools/pomarc/pomarc"
+
+fn listed(allocator: *mut mem::Allocator, dir: Str, suffix: Str) -> Array[Str] {
+    let entries = os::read_dir(mut allocator, dir) orelse return Array[Str].with_cap(mut allocator, 0)
+    let mut names = Array[Str].with_cap(mut allocator, entries.len())
+    for entry in entries {
+        if (not entry.is_dir) and entry.name.ends_with(suffix) {
+            mut names.push(mut allocator, fmt(mut allocator, "${dir}/${entry.name}"))
+        }
+    }
+    mut names.sort()
+    return names
+}
+
+// test/project and test/project_*: a directory is checked as a whole
+fn projects(allocator: *mut mem::Allocator) -> Array[Str] {
+    let entries = os::read_dir(mut allocator, "test") orelse return Array[Str].with_cap(mut allocator, 0)
+    let mut names = Array[Str].with_cap(mut allocator, entries.len())
+    for entry in entries {
+        if entry.is_dir and ((entry.name == "project") or entry.name.starts_with("project_")) {
+            mut names.push(mut allocator, fmt(mut allocator, "test/${entry.name}"))
+        }
+    }
+    mut names.sort()
+    return names
+}
+
+// A project directory checks as the one file in it that declares fn main, as pomar check does;
+// test files and other OSes' files are never the program.
+fn program_of(allocator: *mut mem::Allocator, dir: Str) -> Str {
+    let entries = os::read_dir(mut allocator, dir) orelse panic("cannot list ", dir)
+    let mut names = Array[Str].with_cap(mut allocator, entries.len())
+    for entry in entries {
+        if (not entry.is_dir) and entry.name.ends_with(".pmr") {
+            mut names.push(mut allocator, entry.name)
+        }
+    }
+    mut names.sort()
+    for entry_name in names {
+        if entry_name.ends_with("_test.pmr") then continue
+        let stem = entry_name.slice(0, entry_name.len() - 4)
+        let mut other_os = false
+        for other in ["linux", "macos", "windows", "wasm", "unix"] {
+            if (other != build::OS) and stem.ends_with(fmt(mut allocator, "_${other}")) {
+                set other_os = true
+            }
+        }
+        if other_os then continue
+        let text = os::read_text(mut allocator, fmt(mut allocator, "${dir}/${entry_name}")) orelse continue
+        if text.contains("fn main(") then return fmt(mut allocator, "${dir}/${entry_name}")
+    }
+    panic("no file in ", dir, " declares fn main")
+}
+
+#alloc fn main() {
+    let mut runner_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "runner_memory")
+    let mut runner_memory       = mut runner_memory_arena.allocator()
+
+    let mut compiler_memory_arena = #alloc mem::Arena.create(256 * mem::MB, name = "compiler_memory")
+    let mut compiler_memory       = mut compiler_memory_arena.allocator()
+    let mut compiler_bytes        = Array[u8].with_len(&mut compiler_memory, 256 * mem::MB)
+    pomarc::set_memory(&mut compiler_bytes) orelse err { panic("cannot set the compiler's memory: ", err) }
+    let mut syntax_arena  = #alloc mem::Arena.create(16 * mem::MB, name = "recheck syntax")
+    let mut syntax_memory = mut syntax_arena.allocator()
+    let mut syntax_bytes  = Array[u8].with_len(&mut syntax_memory, 16 * mem::MB)
+    pomarc::set_syntax_memory(&mut syntax_bytes)
+    pomarc::set_std_dir("std")
+    pomarc::set_vendor_dir("vendor")
+    pomarc::set_os(build::OS)
+    pomarc::set_import_dir("")
+    let mut files = Array[Str].with_cap(&mut runner_memory, 4096)
+    mut files.extend(&mut runner_memory, os::args())
+    if files.len() == 0 {
+        mut files.extend(&mut runner_memory, listed(&mut runner_memory, "test/ok", ".pmr"))
+        mut files.extend(&mut runner_memory, listed(&mut runner_memory, "test/err", ".pmr"))
+        mut files.extend(&mut runner_memory, listed(&mut runner_memory, "examples", ".pmr"))
+        mut files.extend_as(&mut runner_memory, projects(&mut runner_memory), { dir =>
+            program_of(&mut runner_memory, dir)
+        })
+    }
+    let mut pass = 0
+    let mut fail = 0
+    for file in files {
+        if let what = pomarc::same_process_recheck_twice(file) {
+            println("FAIL ", file, ": the second check differs in ", what)
+            set fail += 1
+        } else {
+            set pass += 1
+        }
+    }
+    println(pass, " passed, ", fail, " failed")
+    if fail > 0 then os::exit(1)
+}

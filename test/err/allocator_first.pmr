@@ -1,0 +1,25 @@
+// A value where the allocator goes is a missing allocator, not a missing &mut, and it is one error.
+import "std/thread"
+struct Foo { x: int }
+fn bump(f: *mut Foo) { set f.x += 1 }
+fn say(m: #text) {}
+fn main() {
+    let a  = Array[int].with_cap(16)        // error: with_cap needs an allocator first: write with_cap(mut allocator, 16)
+    let b  = Array[int].with_len()          // error: with_len needs an allocator first: write with_len(mut allocator, ...)
+    let c  = fmt("b", 2)                    // error: fmt needs an allocator first: write fmt(mut allocator, "...")
+    let d  = fmt("n is ${2}")               // error: fmt needs an allocator first: write fmt(mut allocator, "...")
+    let xs = [1, 2]
+    let e  = clone(xs)                      // error: clone needs an allocator first: write clone(mut allocator, xs)
+    let g  = thread::Channel[int].make(4)   // error: Channel.make needs an allocator first: write Channel.make(mut allocator, 4)
+    let n  = 3
+    bump(n)                                 // error: bump takes *mut Foo, not int
+    bump(16)                                // error: bump takes *mut Foo, not int
+    push(16, 1)                             // error: push changes its first argument, and 16 is not a place
+    let mut foo = Foo(x = 1)
+    bump(foo)                               // error: bump takes *mut Foo, write bump(&mut foo)
+    say({ 1 })                              // error: say takes text, not a block: write say("...")
+}
+// no error: &mut 16
+// no error: missing argument
+// no error: takes 1 argument
+// no error: no push for

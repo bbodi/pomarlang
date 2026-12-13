@@ -1,0 +1,326 @@
+// ---- bar charts ----
+
+// One bar of a chart: label is drawn under the bar and value above it. style is laid over the chart's style.
+pub struct Bar { pub label: Str, pub value: f64, pub style: Style }
+
+// Bars that stand together under one label, for group_chart.
+pub struct BarGroup { pub label: Str, pub bars: Array[Bar] }
+
+// Draws bars side by side in r, each bar_w cells wide with gap empty cells between them.
+// The bars grow up from the bottom of r. Each has its label under it and its value on top. The tallest value fills
+// the height, or max_value does when it is set. The bar tops use eighth blocks, so they are finer than a row.
+// Bars that do not fit in r are left out.
+// cost: a copy of bars in allocator; scratch remains until the allocator is reset or freed
+pub fn bar_chart(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    bars:      []Bar,
+    bar_w:     int   = 3,
+    gap:       int   = 1,
+    max_value: f64   = 0.0,
+    style:     Style = Style(),
+) {
+    let mut one = Array[Bar].with_cap(mut allocator, max(len(bars), 1))
+    for bar in bars { mut one.push(mut allocator, bar) }
+    draw_bars(
+        mut allocator,
+        mut frame,
+        r,
+        [BarGroup(label = "", bars = one)],
+        bar_w,
+        gap,
+        0,
+        max_value,
+        style,
+        labelled = false,
+    )
+}
+
+// Draws groups of bars side by side in r, each group with its label under its bars and group_gap empty cells
+// between groups. Everything else is as in bar_chart.
+pub fn group_chart(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    groups:    []BarGroup,
+    bar_w:     int   = 3,
+    gap:       int   = 1,
+    group_gap: int   = 3,
+    max_value: f64   = 0.0,
+    style:     Style = Style(),
+) {
+    draw_bars(mut allocator, mut frame, r, groups, bar_w, gap, group_gap, max_value, style, labelled = true)
+}
+
+// the lower blocks, 1 to 8 eighths
+fn eighth(eighths: int) -> Str {
+    if eighths <= 0 then return " "
+    if eighths == {
+        1    => return "▁"
+        2    => return "▂"
+        3    => return "▃"
+        4    => return "▄"
+        5    => return "▅"
+        6    => return "▆"
+        7    => return "▇"
+        else => return "█"
+    }
+}
+
+fn draw_bars(
+    allocator: *mut mem::Allocator,
+    frame:     *mut Frame,
+    r:         Rect,
+    groups:    []BarGroup,
+    bar_w:     int,
+    gap:       int,
+    group_gap: int,
+    max_value: f64,
+    style:     Style,
+    labelled:  bool,
+) {
+    // from the top: the value row, the bars, the bars' labels, and the groups' labels
+    let bars_height = r.h - (if labelled then 2 else 1)
+    if (bars_height < 2) or (r.w <= 0) or (bar_w <= 0) then return
+    let top = {
+        let mut top = max_value
+        if top <= 0.0 {
+            for group in groups { for bar in group.bars { set top = max(top, bar.value) } }
+        }
+        if top <= 0.0 {
+            set top = 1.0
+        }
+        top
+    }
+    let eighths = (bars_height - 1) * 8
+    let base    = (r.y + bars_height) - 1
+    let mut x = r.x
+    for group_index, group in groups {
+        let start = x
+        for bar_index, bar in group.bars {
+            if (x + bar_w) > (r.x + r.w) then return
+            let h   = int(round((clamp(bar.value, 0.0, top) / top) * f64(eighths)))
+            let bst = mixed(style, bar.style)
+            for row in 0..(h / 8) {
+                for i in 0..bar_w { put(mut frame, x + i, base - row, "█", style = bst) }
+            }
+            if (h % 8) > 0 {
+                for i in 0..bar_w { put(mut frame, x + i, base - (h / 8), eighth(h % 8), style = bst) }
+            }
+            // the value sits on the row above the bar and may reach into the gap
+            let value_y     = base - ((h + 7) / 8)
+            let value_width = bar_w + (if bar_index < (len(group.bars) - 1) then gap else 0)
+            text(
+                mut frame,
+                Rect(x = x, y = value_y, w = value_width, h = 1),
+                number_text(mut allocator, bar.value),
+                style = bst,
+                align = Align.Center,
+            )
+            text(
+                mut frame,
+                Rect(x = x, y = base + 1, w = bar_w + gap, h = 1),
+                bar.label,
+                style = style.dim(),
+                align = Align.Center,
+            )
+            set x += bar_w + gap
+        }
+        if labelled {
+            let span = Rect(x = start, y = base + 2, w = max((x - gap) - start, 0), h = 1)
+            text(mut frame, span, group.label, style = style.bold(), align = Align.Center)
+        }
+        if group_index < (len(groups) - 1) {
+            set x += group_gap - gap
+        }
+    }
+}
+
+// A number as short text: 12, 0.5, 3.25.
+fn number_text(allocator: *mut mem::Allocator, value: f64) -> Str {
+    if abs(value - round(value)) < 0.000001 then return fmt(mut allocator, int(round(value)))
+    if abs((value * 10.0) - round(value * 10.0)) < 0.0001 then return fmt(mut allocator, Fixed.from(value, 1))
+    return fmt(mut allocator, Fixed.from(value, 2))
+}
+
+// ---- line and scatter charts ----
+
+// A point of a dataset, at x, y in the units of the chart's axes.
+pub struct Point { pub x: f64, pub y: f64 }
+
+// How a dataset is drawn: with its points joined by lines (Line), or each point alone (Scatter).
+pub enum ChartKind { Line, Scatter }
+
+// Points drawn in one style and kind. name is shown in the legend.
+pub struct Dataset { pub name: Str, pub points: Array[Point], pub style: Style, pub kind: ChartKind }
+
+// An axis: the range it shows, a title, and labels spread evenly from min to max.
+// With no labels, it shows only min and max.
+pub struct Axis { pub title: Str, pub min: f64, pub max: f64, pub labels: Array[Str] }
+
+// An axis from min to max, with no title and the default labels (min and max).
+pub fn Axis(allocator: *mut mem::Allocator, min: f64, max: f64) -> Axis {
+    return Axis.with_fields(title = "", min = min, max = max, labels = Array[Str].with_cap(mut allocator, 2))
+}
+
+// Draws datasets in r, on the axes x and y.
+// The labels of the y axis are on the left and the labels of the x axis are under the plot. The plot itself is
+// drawn with braille dots, and later datasets are drawn over earlier ones.
+// The first row holds the y title and the legend. The legend is shown when legend is true and at least one dataset
+// has a name. The x title takes the last row.
+// cost: a canvas of the plot's size in allocator; scratch remains until the allocator is reset or freed
+pub fn line_chart(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    data:      []Dataset,
+    x:         *Axis,
+    y:         *Axis,
+    legend: bool  = true,
+    style:  Style = Style(),
+) {
+    let ylabels       = axis_labels(mut allocator, y)
+    let xlabels       = axis_labels(mut allocator, x)
+    let y_label_width = {
+        let mut y_label_width = 0
+        for label in ylabels { set y_label_width = max(y_label_width, str_width(label)) }
+        y_label_width
+    }
+    let named  = legend and any_named(data)
+    let head   = if (len(y.title) > 0) or named then 1 else 0
+    let foot   = if len(x.title) > 0            then 3 else 2
+    let plot_r = Rect(x = r.x + y_label_width + 1, y = r.y + head, w = r.w - y_label_width - 1, h = r.h - head - foot)
+    if (plot_r.w < 2) or (plot_r.h < 2) then return
+    let axis_st = style.dim()
+    // the axis lines and their ticks
+    let axis_y = plot_r.y + plot_r.h
+    for j in 0..plot_r.h { put(mut frame, plot_r.x - 1, plot_r.y + j, "│", style = axis_st) }
+    put(mut frame, plot_r.x - 1, axis_y, "└", style = axis_st)
+    for i in 0..plot_r.w { put(mut frame, plot_r.x + i, axis_y, "─", style = axis_st) }
+    let y_label_count = len(ylabels)
+    for i in 0..y_label_count {
+        let fraction = if y_label_count > 1 then f64(i) / f64(y_label_count - 1) else 0.0
+        let row      = plot_r.y + int(round((1.0 - fraction) * f64(plot_r.h - 1)))
+        put(mut frame, plot_r.x - 1, row, "┤", style = axis_st)
+        text(
+            mut frame,
+            Rect(x = r.x, y = row, w = y_label_width, h = 1),
+            ylabels[i],
+            style = style,
+            align = Align.Right,
+        )
+    }
+    let x_label_count = len(xlabels)
+    for i in 0..x_label_count {
+        let fraction = if x_label_count > 1 then f64(i) / f64(x_label_count - 1) else 0.0
+        let col      = plot_r.x + int(round(fraction * f64(plot_r.w - 1)))
+        put(mut frame, col, axis_y, "┬", style = axis_st)
+        let x_label_width = str_width(xlabels[i])
+        let label_x       = if i == 0 {
+            col
+        } else if i == (x_label_count - 1) {
+            (col - x_label_width) + 1
+        } else {
+            col - (x_label_width / 2)
+        }
+        text(mut frame, Rect(x = label_x, y = axis_y + 1, w = x_label_width, h = 1), xlabels[i], style = style)
+    }
+    if len(x.title) > 0 {
+        let box = Rect(x = plot_r.x, y = axis_y + 2, w = plot_r.w, h = 1)
+        text(mut frame, box, x.title, style = style.bold(), align = Align.Center)
+    }
+    if head > 0 {
+        text(mut frame, Rect(x = r.x, y = r.y, w = r.w, h = 1), y.title, style = style.bold())
+        if named {
+            // the legend, right aligned on the first row
+            let mut total = 0
+            for dataset in data {
+                if len(dataset.name) > 0 {
+                    set total += str_width(dataset.name) + 3
+                }
+            }
+            let mut legend_x = max((r.x + r.w) - total, r.x + str_width(y.title) + 1)
+            for dataset in data {
+                if len(dataset.name) == 0 then continue
+                set legend_x = put(mut frame, legend_x, r.y, "●", style = mixed(style, dataset.style))
+                set legend_x = put(mut frame, legend_x + 1, r.y, dataset.name, style = style) + 1
+            }
+        }
+    }
+    // the dots
+    let mut canvas = Canvas(mut allocator, plot_r.w, plot_r.h)
+    let last_dot_x = canvas.dots_w - 1
+    let last_dot_y = canvas.dots_h - 1
+    let x_range    = max(x.max - x.min, 0.000001)
+    let y_range    = max(y.max - y.min, 0.000001)
+    for dataset in data {
+        let mut have       = false
+        let mut previous_x = 0
+        let mut previous_y = 0
+        for point in dataset.points {
+            // far outside points are kept finite, the canvas drops what falls off it
+            let scaled_x = clamp(((point.x - x.min) / x_range) * f64(last_dot_x), -100000.0, 100000.0)
+            let scaled_y = clamp((1.0 - ((point.y - y.min) / y_range)) * f64(last_dot_y), -100000.0, 100000.0)
+            let dot_x    = int(round(scaled_x))
+            let dot_y    = int(round(scaled_y))
+            if dataset.kind as ChartKind.{
+                Line => {
+                    if have {
+                        mut canvas.line(previous_x, previous_y, dot_x, dot_y, style = dataset.style)
+                    } else {
+                        plot(&mut canvas, dot_x, dot_y, style = dataset.style)
+                    }
+                }
+                Scatter => plot(&mut canvas, dot_x, dot_y, style = dataset.style)
+            }
+            set have       = true
+            set previous_x = dot_x
+            set previous_y = dot_y
+        }
+    }
+    draw_canvas(mut frame, plot_r, &canvas, style = style)
+}
+
+fn any_named(data: []Dataset) -> bool {
+    for dataset in data { if len(dataset.name) > 0 then return true }
+    return false
+}
+
+// the axis' labels, or its two ends
+fn axis_labels(allocator: *mut mem::Allocator, axis: *Axis) -> Array[Str] {
+    if len(axis.labels) > 0 then return clone(mut allocator, axis.labels)
+    return clone(mut allocator, [number_text(mut allocator, axis.min), number_text(mut allocator, axis.max)])
+}
+
+// ---- line gauge ----
+
+// A one-line progress bar: the label, then a heavy line for the part filled to ratio (0 to 1), drawn in style,
+// and a thin line for the rest, drawn in unfilled.
+pub fn line_gauge(
+    frame: *mut Frame,
+    r:     Rect,
+    ratio: f64,
+    label:    Str    = "",
+    style:    ?Style = none,
+    unfilled: ?Style = none,
+) {
+    let unfilled = unfilled orelse frame.theme.muted
+    let style    = style    orelse frame.theme.accent
+    if (r.w <= 0) or (r.h <= 0) then return
+    let fraction    = clamp(ratio, 0.0, 1.0)
+    let label_width = if len(label) > 0 then str_width(label) + 1 else 0
+    let w           = r.w - label_width
+    if label_width > 0 {
+        text(mut frame, r, label)
+    }
+    if w <= 0 then return
+    let full = int(round(fraction * f64(w)))
+    for i in 0..w {
+        if i < full {
+            put(mut frame, r.x + label_width + i, r.y, "━", style = style)
+        } else {
+            put(mut frame, r.x + label_width + i, r.y, "─", style = unfilled)
+        }
+    }
+}

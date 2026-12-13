@@ -1,0 +1,19 @@
+// An op::cmp returns an Ordering: a < b reads it, so an int would be read wrong.
+struct Ver { major: int }
+#impl(op::cmp) fn compare(a: Ver, b: Ver) -> int { return a.major - b.major }      // error: signature mismatch for #impl(op::cmp)
+struct Tag { id: int }
+#impl(op::cmp) fn compare(a: Tag, b: Tag) -> bool { return a.id < b.id }            // error: signature mismatch for #impl(op::cmp)
+struct Pair[T] { first: T }
+#impl(op::cmp) fn compare[T](a: Pair[T], b: Pair[T]) -> int { return 0 }            // error: signature mismatch for #impl(op::cmp)
+struct Level { depth: int }
+#impl(op::cmp) fn compare(a: Level, b: Level) -> Ordering { return Ordering.compare(a.depth, b.depth) }
+struct Shelf { level: Level }
+// Ordering.compare is std's, made from here: it reaches this module's op::cmp, pub or not
+#impl(op::cmp) fn compare(a: Shelf, b: Shelf) -> Ordering { return Ordering.compare(a.level, b.level) }   // no error: Level has no < here
+fn main() {
+    let pair = Pair(first = 1)
+    println(pair < pair)
+    let level = Level(depth = 1)
+    println(level < level)
+    println(op::cmp(level, level) == 0)                               // error: cannot compare Ordering with int
+}

@@ -1,0 +1,26 @@
+// orelse through a pointer borrows: read-only stays read-only, own never moves out, and the pointer stays in its frame
+own struct Conn { fd: int }
+struct Slot { hits: int }
+error Missing { what: Str }
+fn close(c: own Conn) { #unsafe forget(own c) }
+fn read_only(slot: *?Slot) {
+    let mut held = slot orelse return
+    set held.hits = 1   // error: held is a *Slot, which cannot be written through
+}
+fn no_move(slot: *mut ?own Conn) {
+    let conn = slot orelse return
+    close(own conn)   // error: expected own Conn, found *Conn
+}
+fn escape_direct() -> *mut int {
+    let mut value: ?int = some(1)
+    return &mut value orelse panic("none")   // error: this points into a local variable, which ends with the function
+}
+fn escape_let() -> *int {
+    let mut value: ?int = some(1)
+    let at = &mut value orelse panic("none")
+    return at   // error: this points into a local variable, which ends with the function
+}
+fn fails(slot: *mut ?Slot) -> Nothing | Missing {
+    let held = slot orelse return   // error: orelse return on ?Slot would succeed with none
+    println(held.hits)
+}

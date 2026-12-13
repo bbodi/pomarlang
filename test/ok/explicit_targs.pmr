@@ -1,0 +1,70 @@
+// Explicit type arguments on calls: f[T](args), mod::f[T](args), x.f[T](args).
+import "lib/targs_lib"
+
+struct Pair[A, B] { first: A, second: B }
+
+fn make[T](allocator: *mut mem::Allocator, cap: int) -> Array[T] { return Array[T].with_cap(mut allocator, cap) }
+
+fn zero[T]() -> T { return #cast(T, 0) }
+
+fn size_of_thing[T]() -> int { return #sizeof(T) }
+
+fn first_of[T](items: *Array[T]) -> T { return items[0] }
+
+fn add_to[T](allocator: *mut mem::Allocator, items: *mut Array[T], value: T) { push(mut items, mut allocator, value) }
+
+fn Pair.pick[A, B](a: A, b: B) -> Pair[A, B] { return Pair(first = a, second = b) }
+
+fn wrap[T](allocator: *mut mem::Allocator, x: T) -> Array[T] {
+    let mut a = make[T](mut allocator, 1)
+    push(&mut a, mut allocator, x)
+    return a
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let items = {
+        let mut items = make[int](&mut memory, 4)
+        push(&mut items, &mut memory, 7)
+        add_to[int](&mut memory, &mut items, 8)
+        items
+    }
+    println(items.len(), " ", items[1])
+    let numbers = [10, 20, 30]
+    let index   = 1
+    println(numbers[index])   // plain indexing is untouched
+    println(first_of[int](&items))
+
+    // the return type alone decides T
+    let z          = zero[i64]()
+    let float_zero = zero[f64]()
+    println(z, " ", float_zero)
+    println(size_of_thing[*u8](), " ", size_of_thing[i32](), " ", size_of_thing[Pair[int, int]]())
+
+    // nested generic type arguments
+    let mut pairs = make[Pair[int, Str]](&mut memory, 2)
+    push(&mut pairs, &mut memory, Pair(first = 1, second = "one"))
+    println(pairs[0].first, " ", pairs[0].second)
+    let nested = make[Array[Pair[int, Str]]](&mut memory, 1)
+    println(nested.len())
+
+    // an inferred call and an explicit one with the same types share an instance
+    let a = Pair.pick(1, "x")
+    let b = Pair.pick[int, Str](2, "y")
+    println(a.first, " ", b.second)
+    let w = wrap[Str](&mut memory, "hi")
+    println(w[0])
+
+    // module-qualified
+    let mut lib_numbers = targs_lib::make[int](&mut memory, 2)
+    push(&mut lib_numbers, &mut memory, 5)
+    println(lib_numbers[0])
+    let converted = targs_lib::Pair.conv[int, Str](3, "three")
+    println(converted.first, " ", converted.second)
+
+    // a bracket split over lines still parses as type arguments
+    let small_array = make[int](&mut memory, 1)
+    println(small_array.cap())
+}

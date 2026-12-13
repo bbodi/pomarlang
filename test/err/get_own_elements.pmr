@@ -1,0 +1,24 @@
+// get and last copy an element out, and an own element has no copy: the message names what to use.
+// Only an Array has pop, so a [N]T is not told to use it.
+own struct Conn { id: int }
+
+fn close(c: own Conn) {
+    #unsafe forget(own c)
+}
+
+fn first_grown(conns: *Array[own Conn]) {
+    let own first = conns.get(0)   // error: no get for Array[own Conn]: elements are own, use &a[i] or pop
+    close(own first)
+}
+
+fn first_fixed(conns: *[2]own Conn) {
+    let own first = conns.get(0)   // error: no get for [2]own Conn: elements are own, use &a[i]
+    close(own first)               // no error: no get for [2]own Conn: elements are own, use &a[i] or pop
+}
+
+fn last_fixed(conns: *[2]own Conn) {
+    let own tail = conns.last() orelse return   // error: no last for own elements, use &a[i]
+    close(own tail)
+}
+
+fn main() {}

@@ -1,0 +1,69 @@
+// A Map that keeps removing keys and adding new ones: the slots of removed keys are cleared, so a
+// lookup does not end up reading the whole table. The Maps are checked against what they must hold.
+let LIVE = 48
+
+// keys first..first+LIVE are in the map, with the value key * 3
+fn check(table: *Map[int, int], first: int) -> bool {
+    if table.len() != LIVE then return false
+    for key in first..(first + LIVE) {
+        let value = get(table, key) orelse return false
+        if value != key * 3 then return false
+    }
+    return not has(table, first - 1) and not has(table, first + LIVE)
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB, name = "maps")
+    let mut allocator = mut arena.allocator()
+    // never grows: try_put into the room it was made with
+    let mut fixed = Map[int, int].with_cap(&mut allocator, 64)
+    // grows through put
+    let mut grown = Map[int, int].with_cap(&mut allocator, 4)
+    for key in 0..LIVE {
+        if not mut fixed.try_put(key, key * 3) then panic("fixed is full")
+        mut grown.put(&mut allocator, key, key * 3)
+    }
+    let mut unsound = 0
+    for round in 0..200000 {
+        mut fixed.remove(round)
+        mut grown.remove(round)
+        let key = round + LIVE
+        if not mut fixed.try_put(key, key * 3) then panic("fixed is full")
+        mut grown.put(&mut allocator, key, key * 3)
+        if (round % 997 == 0) and not (check(&fixed, round + 1) and check(&grown, round + 1)) {
+            set unsound += 1
+        }
+    }
+    println("unsound ", unsound, ", ", fixed.len(), " and ", grown.len(), " keys")
+    // misses walk a key's whole path: with every slot taken or removed, each one read the whole table
+    let big = {
+        let mut churned = Map[int, int].with_cap(&mut allocator, 100000)
+        for key in 0..100000 { if not mut churned.try_put(key, key) then panic("big is full") }
+        for round in 0..400000 {
+            mut churned.remove(round)
+            if not mut churned.try_put(round + 100000, round) then panic("big is full")
+        }
+        churned
+    }
+    let misses: Array[int] = [-1, -77, -4096, -199999, 500000, 1000000]
+    println(misses.count_where({ key => not has(&big, key) }), " misses, ", big.len(), " keys")
+    // text keys, and values wider than the buffer entries are swapped through
+    let mut names = Map[Str, [40]int].with_cap(&mut allocator, 16)
+    let words: Array[Str] = ["ant", "bee", "cat", "dog", "eel", "fox", "gnu", "hen", "ibis", "jay", "kite", "lark"]
+    let mut wrong = 0
+    for round in 0..5000 {
+        let word = words[round % words.len()]
+        let row  = [40]int(fill = round)
+        if not mut names.try_put(word, row) then panic("names is full")
+        let gone = words[(round + 7) % words.len()]
+        mut names.remove(gone)
+        if has(&names, gone) {
+            set wrong += 1
+        }
+        let back = get(&names, word) orelse row
+        if back[0] != round or back[39] != round {
+            set wrong += 1
+        }
+    }
+    println("wrong ", wrong)
+}

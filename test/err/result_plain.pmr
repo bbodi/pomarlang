@@ -1,0 +1,64 @@
+// A plain value or error takes no own, and is still never dropped: not as a statement, not as a binding
+// nothing reads. One that holds an own part keeps every own rule.
+error Odd { number: int }
+own struct Ticket { number: int }
+
+fn redeem(ticket: own Ticket) -> int {
+    let number = ticket.number
+    #unsafe forget(own ticket)
+    return number
+}
+
+fn half(number: int) -> int | Odd {
+    if number % 2 != 0 then return Odd(number = number)
+    return number / 2
+}
+
+fn maybe_half(number: int) -> ?(int | Odd) {
+    if number == 0 then return none
+    return half(number)
+}
+
+fn Ticket.issue(number: int) -> own Ticket | Odd {
+    if number % 2 != 0 then return Odd(number = number)
+    return Ticket(number = number)
+}
+
+fn typed(number: int) -> own int | Odd {   // error: int is plain, write int
+    return number
+}
+
+fn dropped() {
+    half(2)         // error: a value that may be an error must be handled: orelse, if let, or return it
+    maybe_half(2)   // error: a value that may be an error must be handled: orelse, if let, or return it
+}
+
+fn unread() {
+    let forgotten = half(2)   // error: forgotten may be an error and is never handled: orelse, if let, or return it
+}
+
+fn marked() -> int {
+    let own first = half(2)                       // error: int | Odd is plain: write let first or let mut first
+    let second = half(4)
+    let value  = own second orelse { return 0 }   // error: int | Odd is plain, nothing changes hands: drop the own
+    let third  = half(6)
+    if let inner = own third { return inner }     // error: int | Odd is plain, nothing changes hands: drop the own
+    return value + (first orelse 0)
+}
+
+fn own_part() -> int {
+    let held = Ticket.issue(2)                                   // error: own Ticket | Odd is own, write let own held
+    let own first  = own held orelse { return 0 }
+    let own other  = Ticket.issue(4)
+    let own second = other orelse { return redeem(own first) }   // error: own Ticket | Odd is own, write own other
+    return redeem(own first) + redeem(own second)
+}
+
+fn main() {
+    dropped()
+    unread()
+    marked()
+    own_part()
+    let number = typed(1) orelse 0
+    println(number)
+}

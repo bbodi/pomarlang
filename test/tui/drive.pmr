@@ -1,0 +1,717 @@
+// Drives the std/tui demos in a pseudo-terminal: sends keys the way xterm and kitty send them, reads the screen
+// back through a small VT model, and checks what it shows.
+//     drive DIR [NAME...]     (DIR holds the built demos, by name)
+// Prints failures, then "N passed, M failed".
+import "std/os"
+import "std/thread"
+import "std/build"
+import "std/utf8"
+import "std/tui"
+import "pty"
+
+let LEAVE = "\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"
+
+// What a step sends: nothing, keys as bytes, or a new terminal size.
+enum Send { Nothing, Keys: Str, Size { w: int, h: int } }
+
+// What must hold after a step. Changed and Same compare with the screen before it; Exits wants status 0 and
+// the terminal given back.
+enum Check { Nothing, Changed, Same, Has: Str, Lacks: Str, Exits }
+
+struct Step { send: Send, check: Check }
+struct Demo { name: Str, args: Array[Str], steps: Array[Step] }
+
+let XTERM_J     = "j"
+let KITTY_J     = "\x1b[106u"
+let KITTY_J_ALT = "\x1b[106:74u"
+let KITTY_J_UP  = "\x1b[106;1:3u"
+
+let DEMOS: Array[Demo] = [
+    Demo(name = "poll", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Polling")),
+        Step(send = Send.Keys("\x1b[B"), check = Check.Has("Moved")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "catch_up", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Last key: none")),
+        Step(send = Send.Keys("x\x1b[120;1:3u"), check = Check.Has("Last key: x")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "markdown", args = ["doc/guide.md"], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Markdown")),
+        Step(send = Send.Nothing, check = Check.Has(" 0% ")),
+        Step(send = Send.Keys(XTERM_J), check = Check.Changed),
+        Step(send = Send.Keys(KITTY_J), check = Check.Changed),
+        Step(send = Send.Keys(KITTY_J_ALT), check = Check.Changed),
+        Step(send = Send.Keys(KITTY_J_UP), check = Check.Same),
+        Step(send = Send.Keys("\x1b[B"), check = Check.Changed),
+        Step(send = Send.Keys("\x1b[1;1:3B"), check = Check.Same),
+        Step(send = Send.Keys("G"), check = Check.Has("100%")),
+        Step(send = Send.Keys("\x1b[103u"), check = Check.Has(" 0% ")),
+        Step(send = Send.Keys("?"), check = Check.Has("close help")),
+        Step(send = Send.Keys("?"), check = Check.Lacks("close help")),
+        Step(send = Send.Size(w = 60, h = 18), check = Check.Has("? Help")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "groceries", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Groceries")),
+        Step(send = Send.Keys(XTERM_J), check = Check.Changed),
+        Step(send = Send.Keys(KITTY_J_ALT), check = Check.Changed),
+        Step(send = Send.Keys("/"), check = Check.Has("Filter:")),
+        Step(send = Send.Keys("ban"), check = Check.Has("Bananas")),
+        Step(send = Send.Nothing, check = Check.Lacks("Garlic")),
+        Step(send = Send.Keys("\r"), check = Check.Has("“ban”")),
+        Step(send = Send.Keys("\x1b"), check = Check.Lacks("“ban”")),
+        Step(send = Send.Nothing, check = Check.Has("36 items")),
+        Step(send = Send.Size(w = 50, h = 16), check = Check.Has("Groceries")),
+        Step(send = Send.Keys("\x1b[113u"), check = Check.Exits),
+    ]),
+    Demo(name = "tasks", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("write the parser")),
+        Step(send = Send.Keys("\t"), check = Check.Same),
+        Step(send = Send.Keys("\x1b[B"), check = Check.Has("││fuzz the decoder")),
+        Step(send = Send.Keys("\r"), check = Check.Has("1 of 4")),
+        Step(send = Send.Keys("\x1b[13u"), check = Check.Has("0 of 4")),
+        Step(send = Send.Keys("\x1b[3;5u"), check = Check.Nothing),
+        Step(send = Send.Keys("\x1b[99;5u"), check = Check.Exits),
+    ]),
+    Demo(name = "spinners", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("MiniDot")),
+        Step(send = Send.Nothing, check = Check.Changed),
+        Step(send = Send.Size(w = 60, h = 20), check = Check.Has("Spinners")),
+        Step(send = Send.Keys("\x1b[113;1:3u"), check = Check.Nothing),
+        Step(send = Send.Keys("\x1b[27u"), check = Check.Exits),
+    ]),
+    Demo(name = "install", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Installing")),
+        Step(send = Send.Keys("\x1b[27;5;99~"), check = Check.Exits),
+    ]),
+    Demo(name = "compose", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("#pomarlang")),
+        Step(send = Send.Keys("\r"), check = Check.Has("#release-notes")),
+        Step(send = Send.Keys("j\r"), check = Check.Has("to #release-notes")),
+        Step(send = Send.Keys("\x1b[9u"), check = Check.Nothing),
+        Step(send = Send.Keys("Hi there"), check = Check.Has("│ Hi there")),
+        Step(send = Send.Keys("\t"), check = Check.Nothing),
+        Step(send = Send.Keys("one\rtwo"), check = Check.Has("2 words")),
+        Step(send = Send.Keys("\x1b[13u\x1b[13uthree"), check = Check.Has("three")),
+        Step(send = Send.Keys("\x1b[111;5u"), check = Check.Has("Sign it")),
+        Step(send = Send.Keys("\x1b[B\x1b[B\r"), check = Check.Has("sent from std/tui")),
+        Step(send = Send.Nothing, check = Check.Lacks("Sign it")),
+        Step(send = Send.Keys("\x13"), check = Check.Has("Sent to #release-notes")),
+        Step(send = Send.Nothing, check = Check.Has("1 sent")),
+        // one key a step: Lacks holds before the first redraw, and an Esc with the next key right behind it reads as Alt
+        Step(send = Send.Keys("\x0f"), check = Check.Has("Sign it")),
+        Step(send = Send.Keys("\x1b"), check = Check.Lacks("Sign it")),
+        Step(send = Send.Keys("\x03"), check = Check.Exits),
+    ]),
+    Demo(name = "gallery", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Spinners")),
+        Step(send = Send.Keys("2"), check = Check.Has("Bar chart")),
+        Step(send = Send.Nothing, check = Check.Has("Line chart")),
+        Step(send = Send.Keys("3"), check = Check.Has("▾ pomarlang")),
+        Step(send = Send.Keys("\t"), check = Check.Nothing),
+        Step(send = Send.Keys("h"), check = Check.Lacks("▾ std")),
+        Step(send = Send.Keys("l"), check = Check.Has("spinners.pmr")),
+        Step(send = Send.Keys("4"), check = Check.Has(".pmr files")),
+        Step(send = Send.Keys("5"), check = Check.Has("Su Mo Tu We Th Fr Sa")),
+        Step(send = Send.Keys("\x1b[6~"), check = Check.Changed),
+        Step(send = Send.Keys("6"), check = Check.Lacks("Su Mo Tu We Th Fr Sa")),
+        Step(send = Send.Keys("w"), check = Check.Changed),
+        Step(send = Send.Keys("1"), check = Check.Has("Spinners")),
+        Step(send = Send.Keys("t"), check = Check.Has("Saved 3 files")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "forms", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("Sign up")),
+        Step(send = Send.Keys("Al"), check = Check.Has("3 letters or more")),
+        Step(send = Send.Keys("ice"), check = Check.Lacks("3 letters or more")),
+        Step(send = Send.Keys("\tpo"), check = Check.Has("3 letters or more")),
+        Step(send = Send.Keys("\t"), check = Check.Lacks("3 letters or more")),
+        Step(send = Send.Keys("\tsecret"), check = Check.Has("8 characters or more")),
+        Step(send = Send.Nothing, check = Check.Has("••••••")),
+        Step(send = Send.Keys("78"), check = Check.Lacks("8 characters or more")),
+        Step(send = Send.Keys("\t\x1b[C"), check = Check.Has("( ) Free  (•) Pro")),
+        Step(send = Send.Keys("\t\r"), check = Check.Has("signed up Alice (pomar) on Pro")),
+        Step(send = Send.Keys("\tjs"), check = Check.Has("[ ] std/json")),
+        Step(send = Send.Nothing, check = Check.Lacks("[ ] std/http")),
+        Step(send = Send.Keys("\t "), check = Check.Has("[x] std/json")),
+        Step(send = Send.Keys("\ts"), check = Check.Has("package ▲")),
+        Step(send = Send.Keys("\x1b"), check = Check.Has("Quit?")),
+        Step(send = Send.Keys("\x1b[C\r"), check = Check.Lacks("Quit?")),
+        Step(send = Send.Keys("\x03"), check = Check.Has("Quit?")),
+        Step(send = Send.Keys("\r"), check = Check.Exits),
+    ]),
+    Demo(name = "editor_anim", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has(" IDLE ")),
+        Step(send = Send.Keys("\x03"), check = Check.Exits),
+    ]),
+    Demo(name = "fire", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("fire ·")),
+        Step(send = Send.Keys("m"), check = Check.Has("plasma ·")),
+        Step(send = Send.Keys("\x1b[109u"), check = Check.Has("fire ·")),
+        Step(send = Send.Keys(" "), check = Check.Has("embers ·")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("70×40 px")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "shader", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("torus · 80×46 px")),
+        Step(send = Send.Keys("2"), check = Check.Has("tunnel ·")),
+        Step(send = Send.Keys("\x1b[109u"), check = Check.Has("plasma ·")),
+        Step(send = Send.Keys(" "), check = Check.Has("torus ·")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("70×38 px")),
+        Step(send = Send.Keys("\x1b"), check = Check.Exits),
+    ]),
+    Demo(name = "fluid", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("80×44 pixels, solved every frame · neon")),
+        Step(send = Send.Keys("p"), check = Check.Has("· ember")),
+        Step(send = Send.Keys("a"), check = Check.Has("jets on")),
+        Step(send = Send.Keys(" "), check = Check.Has("· ember")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("70×36 pixels")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "ridgeline", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("req/s")),
+        Step(send = Send.Keys("x"), check = Check.Has("x-ray")),
+        Step(send = Send.Keys(" "), check = Check.Has("paused")),
+        Step(send = Send.Keys("s"), check = Check.Has("go on")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("200ms")),
+        Step(send = Send.Keys("\x03"), check = Check.Exits),
+    ]),
+    Demo(name = "koi", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("0 pellets")),
+        Step(send = Send.Keys(" "), check = Check.Has("paused · 0 pellets")),
+        Step(send = Send.Keys("f"), check = Check.Has("paused · 7 pellets")),
+        Step(send = Send.Keys("\x1b[<0;20;8M\x1b[<0;20;8m"), check = Check.Has("paused · 14 pellets")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("14 pellets")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "globe", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("requests between regions")),
+        Step(send = Send.Keys(" "), check = Check.Has("space spin")),
+        Step(send = Send.Keys("\x1b[D\x1b[Ar"), check = Check.Has("r reset")),
+        Step(send = Send.Size(w = 120, h = 30), check = Check.Has("latency, last 12 s")),
+        Step(send = Send.Keys(" "), check = Check.Has("space stop")),
+        Step(send = Send.Keys("\x1b"), check = Check.Exits),
+    ]),
+    Demo(name = "logs", args = ["--lines", "20000"], steps = [
+        Step(send = Send.Nothing, check = Check.Has("/ to filter logs")),
+        Step(send = Send.Keys("/504\r"), check = Check.Has("filtered in")),
+        Step(send = Send.Keys("ll"), check = Check.Has("filtered in")),
+        Step(send = Send.Keys("\x1b"), check = Check.Has("/ to filter logs")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("tui-web")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+    Demo(name = "shooter", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("vault 3")),
+        Step(send = Send.Keys("w\x1b[C d"), check = Check.Has("space fire")),
+        Step(send = Send.Keys("r"), check = Check.Has("0 down")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("vault 3")),
+        Step(send = Send.Keys("\x03"), check = Check.Exits),
+    ]),
+    Demo(name = "image", args = [], steps = [
+        Step(send = Send.Nothing, check = Check.Has("the Mandelbrot set")),
+        Step(send = Send.Keys("2"), check = Check.Has("a color wheel")),
+        Step(send = Send.Keys("\t"), check = Check.Has("the Mandelbrot set")),
+        Step(send = Send.Keys("g"), check = Check.Has("half blocks")),
+        Step(send = Send.Size(w = 70, h = 20), check = Check.Has("in 38×19 cells")),
+        Step(send = Send.Keys("q"), check = Check.Exits),
+    ]),
+]
+
+// ---- the screen ----
+
+// Just enough VT for std/tui's output, and for ConPTY's repaint of it: cursor moves, clears, text that wraps at the
+// right edge and scrolls at the bottom. Colors and modes are skipped.
+struct Screen {
+    w:     int,
+    h:     int,
+    cells: Array[u32],   // a row after another; 0 is the right half of a wide character
+    x:     int,          // w after the last column: the next character wraps
+    y:     int,
+    buf:   Array[u8],    // an unfinished sequence at the front, then what a read adds
+    held:  int,          // the bytes of that sequence
+    text:  String,       // what text writes the screen into
+}
+
+let READ_SIZE = 65536
+
+fn Screen(allocator: *mut mem::Allocator, w: int, h: int) -> Screen {
+    let mut screen = Screen.with_fields(
+        w     = 0,
+        h     = 0,
+        cells = Array[u32].with_len(mut allocator, 0),
+        x     = 0,
+        y     = 0,
+        buf   = Array[u8].with_len(mut allocator, READ_SIZE + 4096),
+        held  = 0,
+        text  = String.with_cap(mut allocator, 0),
+    )
+    resize_screen(mut allocator, &mut screen, w, h)
+    return screen
+}
+
+fn resize_screen(allocator: *mut mem::Allocator, screen: *mut Screen, w: int, h: int) {
+    set screen.w     = w
+    set screen.h     = h
+    set screen.cells = Array[u32].with_len(mut allocator, w * h)
+    for mut cell in &mut screen.cells { set *cell = 32 }
+    set screen.text = String.with_cap(mut allocator, (4 * w * h) + h)
+    set screen.x    = 0
+    set screen.y    = 0
+}
+
+// The screen as text: its rows without their trailing spaces, a newline between them.
+fn text(allocator: *mut mem::Allocator, screen: *mut Screen) -> Str {
+    mut screen.text.clear()
+    for y in 0..screen.h {
+        let mut keep = screen.text.len()
+        for x in 0..screen.w {
+            let cell = screen.cells[(y * screen.w) + x]
+            if cell == 0 then continue
+            utf8::encode(&mut screen.text, mut allocator, cell)
+            if cell != 32 {
+                set keep = screen.text.len()
+            }
+        }
+        mut screen.text.truncate(keep)
+        if y + 1 < screen.h {
+            mut screen.text.push(mut allocator, 10)
+        }
+    }
+    return screen.text.as_str()
+}
+
+fn clear_cells(screen: *mut Screen, from: int, stop: int) {
+    for i in from..stop { set screen.cells[i] = 32 }
+}
+
+// a CSI number, or dflt when it is left out
+fn param(field_text: Str, dflt: int) -> int {
+    if field_text.len() == 0 then return dflt
+    return field_text.parse_int() orelse dflt
+}
+
+fn csi(screen: *mut Screen, params: Str, fin: u8) {
+    let row = screen.y * screen.w
+    if fin == {
+        c'H', c'f' => {
+            let mut a = params
+            let mut b = ""
+            if let semicolon = params.index_of(";") {
+                set a = params.slice(0, semicolon)
+                set b = params.slice(semicolon + 1, params.len())
+            }
+            set screen.y = min(max(param(a, 1) - 1, 0), screen.h - 1)
+            set screen.x = min(max(param(b, 1) - 1, 0), screen.w - 1)
+        }
+        c'A' => set screen.y = max(screen.y - param(params, 1), 0)
+        c'B' => set screen.y = min(screen.y + param(params, 1), screen.h - 1)
+        c'C' => set screen.x = min(screen.x + param(params, 1), screen.w - 1)
+        c'D' => set screen.x = max(min(screen.x, screen.w - 1) - param(params, 1), 0)
+        c'G' => set screen.x = min(max(param(params, 1) - 1, 0), screen.w - 1)
+        c'd' => set screen.y = min(max(param(params, 1) - 1, 0), screen.h - 1)
+        c'X' => {
+            if screen.x < screen.w {
+                clear_cells(mut screen, row + screen.x, row + min(screen.x + param(params, 1), screen.w))
+            }
+        }
+        c'J' => {
+            let column = row + min(screen.x, screen.w)
+            if params == "2" or params == "3" {
+                clear_cells(mut screen, 0, screen.w * screen.h)
+            } else if params == "1" {
+                clear_cells(mut screen, 0, min(column + 1, screen.w * screen.h))
+            } else {
+                clear_cells(mut screen, column, screen.w * screen.h)
+            }
+        }
+        c'K' => {
+            let x = min(screen.x, screen.w)
+            if params == "2" {
+                clear_cells(mut screen, row, row + screen.w)
+            } else if params == "1" {
+                clear_cells(mut screen, row, row + min(x + 1, screen.w))
+            } else {
+                clear_cells(mut screen, row + x, row + screen.w)
+            }
+        }
+        else => {}
+    }
+}
+
+fn line_feed(screen: *mut Screen) {
+    if screen.y + 1 < screen.h {
+        set screen.y += 1
+        return
+    }
+    for i in 0..((screen.h - 1) * screen.w) { set screen.cells[i] = screen.cells[i + screen.w] }
+    clear_cells(mut screen, (screen.h - 1) * screen.w, screen.h * screen.w)
+}
+
+// The cells cp takes as the terminal counts them. Windows' console still has the trigrams and digrams Unicode 16 made
+// wide (☰..☷, ⚊..⚏) at one cell, and ConPTY's repaint moves the cursor by its own count.
+fn cell_width(codepoint: u32) -> int {
+    if build::WINDOWS and
+        (((codepoint >= 0x2630) and (codepoint <= 0x2637)) or ((codepoint >= 0x268A) and (codepoint <= 0x268F))) {
+        return 1
+    }
+    return tui::width(codepoint)
+}
+
+fn put_cell(screen: *mut Screen, codepoint: u32) {
+    let wide = cell_width(codepoint)
+    if wide == 0 then return
+    if screen.x + wide > screen.w {
+        set screen.x = 0
+        line_feed(mut screen)
+    }
+    set screen.cells[(screen.y * screen.w) + screen.x] = codepoint
+    if wide == 2 {
+        set screen.cells[(screen.y * screen.w) + screen.x + 1] = 0
+    }
+    set screen.x += wide
+}
+
+// Takes in the n bytes a read put after the held ones; an unfinished sequence stays held for the next.
+fn feed(screen: *mut Screen, count: int) {
+    let total = screen.held + count
+    let b     = Str.from_bytes(screen.buf.slice(0, total))
+    let bytes = b.as_bytes()
+    let used  = {
+        let mut cursor = 0
+        while cursor < total {
+            let byte = bytes[cursor]
+            if byte == 27 {
+                if cursor + 1 >= total then break
+                let next = bytes[cursor + 1]
+                if next == c'[' {
+                    let mut scan = cursor + 2
+                    while (scan < total) and ((bytes[scan] < 0x40) or (bytes[scan] > 0x7E)) { set scan += 1 }
+                    if scan >= total then break
+                    csi(mut screen, b.slice(cursor + 2, scan), bytes[scan])
+                    set cursor = scan + 1
+                } else if next == c']' {
+                    // a title or another OSC: to BEL or ST, nothing on the screen
+                    let mut scan = cursor + 2
+                    while (scan < total) and (bytes[scan] != 7) and not ((bytes[scan] == 27) and (scan + 1 < total)) {
+                        set scan += 1
+                    }
+                    if scan >= total then break
+                    set cursor = if bytes[scan] == 7 then scan + 1 else scan + 2
+                } else {
+                    set cursor += 2
+                }
+            } else if byte < 32 {
+                if byte == {
+                    13   => set screen.x = 0
+                    10   => line_feed(mut screen)
+                    8    => set screen.x = max(min(screen.x, screen.w - 1) - 1, 0)
+                    else => {}
+                }
+                set cursor += 1
+            } else {
+                let sequence_length = if byte < 0x80 then 1 else if byte < 0xE0 then 2 else if byte < 0xF0 then 3 else 4
+                if cursor + sequence_length > total then break
+                put_cell(mut screen, utf8::decode(b.slice(cursor, cursor + sequence_length), 0).code_point)
+                set cursor += sequence_length
+            }
+        }
+        cursor
+    }
+    // what is left goes to the front; a sequence that never ends is dropped before it fills the room
+    let left = total - used
+    if left > 4096 {
+        set screen.held = 0
+        return
+    }
+    for k in 0..left { set screen.buf[k] = screen.buf[used + k] }
+    set screen.held = left
+}
+
+// ---- the program in its terminal ----
+
+let TAIL = 4096
+
+struct Term {
+    screen: Screen,
+    tail:   [TAIL]u8,   // the last bytes the program wrote
+    tail_n: int,
+    status: ?int,       // the exit code once it has ended
+}
+
+fn keep_tail(term: *mut Term, from: int, count: int) {
+    let take = min(count, TAIL)
+    let keep = min(term.tail_n, TAIL - take)
+    for k in 0..keep { set term.tail[k] = term.tail[term.tail_n - keep + k] }
+    for k in 0..take { set term.tail[keep + k] = term.screen.buf[from + count - take + k] }
+    set term.tail_n = keep + take
+}
+
+// reads once, waiting up to ms: the count, 0 when nothing came, -1 when the terminal is gone
+fn read_once(session: *mut pty::Pty, term: *mut Term, ms: int) -> int {
+    let held = term.screen.held
+    let mut room = mut term.screen.buf.slice(held, held + READ_SIZE)
+    let bytes_read = pty::read(mut session, &mut room, ms)
+    if bytes_read <= 0 then return bytes_read
+    keep_tail(mut term, held, bytes_read)
+    feed(&mut term.screen, bytes_read)
+    return bytes_read
+}
+
+// reads for secs, whatever comes
+fn pump(session: *mut pty::Pty, term: *mut Term, secs: f64) {
+    let end = os::now() + secs
+    while os::now() < end {
+        if read_once(mut session, mut term, 20) < 0 then return
+    }
+}
+
+// reads until the program has written nothing for 0.15 s: a redraw is whole
+fn settle(session: *mut pty::Pty, term: *mut Term) {
+    let end = os::now() + 2.0
+    while os::now() < end {
+        if read_once(mut session, mut term, 150) <= 0 then return
+    }
+}
+
+// whether the program ended within secs; its code goes to t.status
+fn wait_exit(session: *mut pty::Pty, term: *mut Term, secs: f64) -> bool {
+    let end = os::now() + secs
+    while os::now() < end {
+        pump(mut session, mut term, 0.05)
+        if let code = pty::poll(mut session) {
+            set term.status = some(code)
+            return true
+        }
+    }
+    return false
+}
+
+// ---- the steps ----
+
+// s with its control bytes, quotes and backslashes escaped
+fn escaped(allocator: *mut mem::Allocator, raw: Str) -> Str {
+    let hex = "0123456789abcdef".as_bytes()
+    let mut out = String.with_cap(mut allocator, (4 * raw.len()) + 2)
+    for byte in raw.as_bytes() {
+        if (byte < 32) or (byte == 127) {
+            mut out.push_str(mut allocator, "\\x")
+            mut out.push(mut allocator, hex[int(byte >> 4)])
+            mut out.push(mut allocator, hex[int(byte & 15)])
+        } else {
+            if (byte == 34) or (byte == 92) {
+                mut out.push(mut allocator, 92)
+            }
+            mut out.push(mut allocator, byte)
+        }
+    }
+    return out.as_str()
+}
+
+fn describe(allocator: *mut mem::Allocator, send: Send) -> Str {
+    if send as Send.{
+        Nothing => return "nothing"
+        Keys    => return fmt(mut allocator, "\"", escaped(mut allocator, send.value), "\"")
+        Size    => return fmt(mut allocator, "size ", send.w, "x", send.h)
+    }
+}
+
+fn holds(check: Check, before: Str, now: Str) -> bool {
+    if check as Check.{
+        Changed => return now != before
+        Same    => return now == before
+        Has     => return now.contains(check.value)
+        Lacks   => return not now.contains(check.value)
+        else    => return true
+    }
+}
+
+// what is wrong when check does not hold
+fn wrong(allocator: *mut mem::Allocator, check: Check) -> Str {
+    if check as Check.{
+        Changed => return "the screen did not change"
+        Same    => return "the screen changed"
+        Has     => return fmt(mut allocator, "no \"", check.value, "\" on the screen")
+        Lacks   => return fmt(mut allocator, "\"", check.value, "\" still on the screen")
+        else    => return ""
+    }
+}
+
+// the screen's lines, each after "    |"
+fn boxed(allocator: *mut mem::Allocator, screen: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, screen.len() + (6 * 64))
+    for line in screen.split("\n") {
+        mut out.push_str(mut allocator, "    |")
+        mut out.push_str(mut allocator, line)
+        mut out.push(mut allocator, 10)
+    }
+    return out.as_str()
+}
+
+// LEAVE in its parts, as ConPTY passes them on
+let LEAVE_PARTS: Array[Str] = ["\x1b[<u", "\x1b[?2004l", "\x1b[?25h", "\x1b[?1049l"]
+
+// Whether the program gave the terminal back: its output ends with LEAVE. ConPTY puts its own \x1b[m among the
+// parts and repaints the main screen after them, so under windows the parts must come in order after the last
+// switch to the alternate screen.
+fn gave_back(term: *Term) -> bool {
+    let tail = Str.from_bytes(term.tail.slice(0, term.tail_n))
+    if not build::WINDOWS then return tail.ends_with(LEAVE)
+    let mut start = 0
+    loop {
+        let found = tail.slice(start, tail.len()).index_of("\x1b[?1049h") orelse break
+        set start += found + 1
+    }
+    for part in LEAVE_PARTS {
+        let found = tail.slice(start, tail.len()).index_of(part) orelse return false
+        set start += found + part.len()
+    }
+    return true
+}
+
+// The steps of d, in order, up to the first that fails: "" when all pass, else the failure.
+fn steps(allocator: *mut mem::Allocator, session: *mut pty::Pty, term: *mut Term, demo: Demo) -> Str {
+    pump(mut session, mut term, 0.8)
+    settle(mut session, mut term)
+    for i, step in demo.steps {
+        let before = clone(mut allocator, text(mut allocator, &mut term.screen))
+        let send   = step.send
+        if send as Send.{
+            Nothing => {}
+            Keys    => pty::write(mut session, send.value)
+            Size    => {
+                pty::resize(mut session, send.w, send.h)
+                resize_screen(mut allocator, &mut term.screen, send.w, send.h)
+            }
+        }
+        let what  = fmt(mut allocator, demo.name, " step ", i + 1, " (", describe(mut allocator, send), ")")
+        let check = step.check
+        if check as Check.Exits {
+            if not wait_exit(mut session, mut term, 3.0) {
+                return fmt(mut allocator, "FAIL tui pty: ", what, ": did not exit\n")
+            }
+            let code = term.status orelse 0
+            if code != 0 then return fmt(mut allocator, "FAIL tui pty: ", what, ": exit status ", code, "\n")
+            if not gave_back(term) {
+                let tail = Str.from_bytes(term.tail.slice(max(term.tail_n - 40, 0), term.tail_n))
+                return fmt(
+                    mut allocator,
+                    "FAIL tui pty: ",
+                    what,
+                    ": the terminal was not given back, output ends \"",
+                    escaped(mut allocator, tail),
+                    "\"\n",
+                )
+            }
+            return ""
+        }
+        let mut ok = false
+        if check as Check.Same {
+            // nothing may change: the whole wait is needed to see that
+            pump(mut session, mut term, 0.5)
+            set ok = holds(check, before, text(mut allocator, &mut term.screen))
+        } else {
+            // a loaded machine redraws late: wait for the screen, up to a deadline, then for the redraw to end
+            let end = os::now() + 5.0
+            set ok  = holds(check, before, text(mut allocator, &mut term.screen))
+            while (not ok) and (os::now() < end) {
+                pump(mut session, mut term, 0.05)
+                set ok = holds(check, before, text(mut allocator, &mut term.screen))
+            }
+            settle(mut session, mut term)
+            set ok = holds(check, before, text(mut allocator, &mut term.screen))
+        }
+        if not ok {
+            let now = text(mut allocator, &mut term.screen)
+            return fmt(
+                mut allocator,
+                "FAIL tui pty: ",
+                what,
+                ": ",
+                wrong(mut allocator, check),
+                "\n",
+                boxed(mut allocator, now),
+            )
+        }
+    }
+    return ""
+}
+
+// demo points into DEMOS: the worker takes the Job as mut for its arena, and the table is read-only.
+struct Job { demo: *Demo, dir: Str, memory: mem::Arena }
+
+// One demo on a thread of its own: "" when it passes, else what failed.
+fn run(mut job: Job) -> Str {
+    let mut memory           = job.memory
+    let mut memory_allocator = mut memory.allocator()
+    let mut allocator        = &mut memory_allocator
+    let chosen_demo = job.demo
+    let prog        = {
+        let mut prog = fmt(mut allocator, job.dir, "/", chosen_demo.name)
+        if build::WINDOWS and not os::is_file(prog) {
+            set prog = fmt(mut allocator, prog, ".exe")
+        }
+        prog
+    }
+    let mut argv = Array[Str].with_cap(mut allocator, chosen_demo.args.len() + 1)
+    mut argv.push(mut allocator, prog)
+    mut argv.extend(mut allocator, chosen_demo.args)
+    let own session = pty::Pty.spawn(mut allocator, argv, 80, 24) orelse err {
+        return fmt(
+            mut allocator,
+            "FAIL tui pty: ",
+            chosen_demo.name,
+            ": cannot start ",
+            prog,
+            ": error ",
+            err.code,
+            "\n",
+        )
+    }
+    let mut term = Term(screen = Screen(mut allocator, 80, 24), tail = [TAIL]u8(fill = 0), tail_n = 0, status = none)
+    let failed = steps(mut allocator, &mut session, &mut term, *chosen_demo)
+    pty::close(own session)
+    return failed
+}
+
+#alloc fn main() {
+    let args = os::args()
+    if args.len() == 0 {
+        eprintln("usage: drive DIR [NAME...]")
+        os::exit(2)
+    }
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    // all demos at once, a thread each: the run is mostly waiting on the screen
+    let own threads = Array[own thread::Thread[Str]].with_cap(&mut memory, DEMOS.len())
+    for demo_index, demo in DEMOS {
+        let mut wanted = args.len() == 1
+        for i in 1..args.len() {
+            if args[i] == demo.name {
+                set wanted = true
+            }
+        }
+        if not wanted then continue
+        mut threads.push(
+            &mut memory,
+            own #alloc thread::spawn(run, Job(
+                demo   = &DEMOS[demo_index],
+                dir    = args[0],
+                memory = #alloc mem::Arena.create(16 * mem::MB, name = demo.name),
+            )),
+        )
+    }
+    let mut passed = 0
+    let mut failed = 0
+    for worker in consume(own threads) {
+        let r = thread::join(own worker)
+        if r.len() > 0 {
+            print(r)
+            set failed += 1
+        } else {
+            set passed += 1
+        }
+    }
+    println(passed, " passed, ", failed, " failed")
+}

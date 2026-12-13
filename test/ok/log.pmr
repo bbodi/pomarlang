@@ -1,0 +1,32 @@
+// std/log: plain text when stderr is not a terminal; debug runs its block in a debug build;
+// set_level hides the levels below it
+import "std/log"
+
+fn describe(allocator: *mut mem::Allocator, number: int) -> Str { return fmt(mut allocator, "n is ", number) }
+
+fn trace(message: #text) { log::debug(message) }
+
+fn hidden() -> Str {
+    println("hidden ran")
+    return "hidden"
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    log::set_time(false)        // the time changes from run to run
+    let number = 21
+    log::debug("n is ${number}")
+    log::debug("twice ${number * 2}")
+    trace("passed on")
+    log::info("listening")
+    log::warn(fmt(&mut memory, "retry ", 1, " of ", 3))
+    log::error("gone")
+    log::set_level(log::Level.Warn)
+    log::debug("${hidden()}")   // below the level the block is not run
+    log::info("not shown")
+    log::warn("still shown")
+    log::set_level(log::Level.Off)
+    log::fail("not shown either")
+}

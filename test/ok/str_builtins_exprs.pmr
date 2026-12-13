@@ -1,0 +1,119 @@
+// The Str builtins and Str loops applied to expressions rather than variables: Str.from_ptr(p, n),
+// calls, fmt, a slice, an if, a field, a nested call. Their arguments contain calls of their
+// own, which must not disturb the outer call's arguments.
+struct Doc { text: Str, parts: Array[Str] }
+
+import "std/utf8"
+
+fn raw(allocator: *mut mem::Allocator, src: Str) -> Array[u8] {
+    let mut b = Array[u8].with_cap(mut allocator, 64)
+    mut b.extend(mut allocator, src.as_bytes())
+    return b
+}
+
+fn view(b: *Array[u8])              -> Str { return #unsafe Str.from_ptr(b.ptr(), len(b)) }
+fn pick(flag: bool, a: Str, b: Str) -> Str { return if flag then a else b }
+fn two (allocator: *mut mem::Allocator, a: Str, b: Str) -> String { return fmt(mut allocator, a, b) }
+
+fn count_byte(text: Str, sep: u8) -> int {
+    let mut count = 0
+    for part in split_byte(text, sep) { set count += 1 }
+    return count
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let b          = raw(&mut memory, "ab,cd,e")
+    let raw_ptr    = b.ptr()
+    let byte_count = len(b)
+
+    // split over #unsafe Str.from_ptr(...) directly, with calls inside its arguments
+    for w in split_byte(#unsafe Str.from_ptr(b.ptr(), len(b)), c',') { println("a [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, byte_count), c',') { println("b [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, byte_count - 2), c',') { println("c [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, min(byte_count, 5)), c',') { println("d [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, max(len(b), 0)), c',') { println("e [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, len(raw(&mut memory, "xyz"))), c',') { println("f [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, 0), c',') { println("g [", w, "]") }
+    println("h ", count_byte(#unsafe Str.from_ptr(raw_ptr, byte_count), c','))
+
+    // split over other expressions
+    for w in split_byte(fmt(&mut memory, 1, "-", 22, "-", 333), c'-') { println("i [", w, "]") }
+    for w in split_byte(two(&mut memory, "x,y", ",z"), c',') { println("j [", w, "]") }
+    for w in split_byte(view(&b), c',') { println("k [", w, "]") }
+    for w in split_byte(pick(byte_count > 3, "p,q", "r,s"), c',') { println("l [", w, "]") }
+    for w in split_byte(if byte_count > 100 then "no" else "u;v;w", c';') { println("m [", w, "]") }
+    for w in split_byte(clone(&mut memory, #unsafe Str.from_ptr(raw_ptr, byte_count)), c'c') { println("n [", w, "]") }
+    let doc = Doc(text = "f g h", parts = Array[Str].with_cap(&mut memory, 1))
+    for w in split_byte(doc.text, c' ') { println("o [", w, "]") }
+    for w in split_byte(" pad,ded ".trim(), c',') { println("q [", w, "]") }
+    for w in split_byte(fmt(&mut memory, len(two(&mut memory, "a", "b"))), c'2') { println("r [", w, "]") }
+    // the separator is an expression too
+    for w in split_byte("a.b.c", u8(46 + (byte_count - byte_count))) { println("s [", w, "]") }
+    for w in split_byte(#unsafe Str.from_ptr(raw_ptr, byte_count), #cast(u8, (44 + len(b)) - len(b))) {
+        println("t [", w, "]")
+    }
+    // nested loops over splits of Str.from_ptr
+    for line in split_byte(#unsafe Str.from_ptr(raw_ptr, byte_count), c',') {
+        for part in split_byte(line, c'd') { println("u [", part, "]") }
+    }
+    // inside a function called in a loop
+    for i in 0..2 {
+        println("v ", i, " ", count_byte(#unsafe Str.from_ptr(b.ptr(), len(b) - i), c','))
+    }
+
+    // chars and bytes over Str.from_ptr
+    for letter in (#unsafe Str.from_ptr(raw_ptr, 3)).chars() { print(letter, " ") }
+    println("")
+    for byte in (#unsafe Str.from_ptr(raw_ptr, 2)).as_bytes() { print(byte, " ") }
+    println("")
+
+    // the other Str builtins on #unsafe Str.from_ptr(...) and on calls
+    let a = #unsafe Str.from_ptr(raw_ptr, 2)
+    println(
+        "w ",
+        a.equal("ab"),
+        " ",
+        (#unsafe Str.from_ptr(raw_ptr, 2)).equal("ab"),
+        " ",
+        ((#unsafe Str.from_ptr(b.ptr(), len(b)))).starts_with("ab,"),
+    )
+    println(
+        "x ",
+        ((#unsafe Str.from_ptr(raw_ptr, byte_count))).ends_with("e"),
+        " ",
+        ((#unsafe Str.from_ptr(raw_ptr, byte_count))).index_of("d") orelse -1,
+    )
+    println("y [", (#unsafe Str.from_ptr(raw_ptr, 2)).trim(), "] [", view(&b).trim(), "]")
+    let num      = raw(&mut memory, " 123")
+    let num2     = raw(&mut memory, "123")
+    let bytes_cd = raw(&mut memory, "cd")
+    let bytes_e  = raw(&mut memory, "e")
+    println(
+        "z ",
+        ((#unsafe Str.from_ptr(num.ptr(), len(num))).trim()).parse_int() orelse -1,
+        " ",
+        (#unsafe Str.from_ptr(num2.ptr(), 3)).parse_int() orelse -1,
+    )
+    let bytes_float = raw(&mut memory, "2.5")
+    println("A ", Fixed.from((#unsafe Str.from_ptr(bytes_float.ptr(), len(bytes_float))).parse_float() orelse -1.0, 2))
+    println("B ", len(#unsafe Str.from_ptr(raw_ptr, byte_count)), " ", len(fmt(&mut memory, 1, 2)))
+    println(
+        "C ",
+        two(&mut memory, #unsafe Str.from_ptr(raw_ptr, 2), #unsafe Str.from_ptr(bytes_cd.ptr(), len(bytes_cd))),
+        " ",
+        view(&b),
+    )
+    println(
+        "D ",
+        fmt(
+            &mut memory,
+            #unsafe Str.from_ptr(raw_ptr, 2),
+            " ",
+            fmt(&mut memory, "<", #unsafe Str.from_ptr(bytes_e.ptr(), len(bytes_e)), ">"),
+        ),
+    )
+    println("E ", pick((#unsafe Str.from_ptr(raw_ptr, 1)).equal("a"), #unsafe Str.from_ptr(raw_ptr, 2), "no"))
+}

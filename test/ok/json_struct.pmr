@@ -1,0 +1,116 @@
+// Automatic conversions compose with containers, recursive types, and custom hooks.
+import "std/json"
+import "lib/json_model"
+
+struct Point    { x: int, y: int }
+struct Empty    {}
+struct Fixed    { values: [2]Point }
+struct Optional { point: ?Point }
+struct Box[T]   { item: T }
+struct Tree     { value: int, children: Array[Tree] }
+struct Document {
+    name:    Str,
+    points:  Array[Point],
+    by_name: Map[Str, Box[Point]],
+    note:    ?Str,
+    hidden:  json_model::Hidden,
+    renamed: json_model::Renamed,
+    wrapped: json_model::Wrapped[Point],
+}
+
+// Each direction can be overridden independently.
+struct EncodeOnly { x: int }
+pub #impl(json::to_json) fn write_json(encoded: EncodeOnly, w: *mut json::Writer) { json::write(mut w, encoded.x) }
+struct DecodeOnly { x: int }
+pub #impl(json::from_json) fn read_decodeonly(
+    value:     *json::Value,
+    allocator: *mut mem::Allocator,
+) -> DecodeOnly | json::Mismatch {
+    let x = json::from_value[int](value, mut allocator) orelse return
+    return DecodeOnly(x = x)
+}
+
+fn mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
+    if let value = json::decode[T](mut allocator, text) {
+        panic("unexpected success: ", value)
+    } else failure {
+        if failure as json::JsonError.{
+            BadJson  => panic("unexpected syntax error: ", failure)
+            Mismatch => {
+                assert(failure.path == path)
+                assert(failure.why == why)
+            }
+        }
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let point = Point(x = 10, y = 20)
+    assert(json::encode(&mut memory, point) == """{"x":10,"y":20}""")
+    assert(json::encode_indent(&mut memory, point, 2) == "{\n  \"x\": 10,\n  \"y\": 20\n}")
+    let decoded_point = json::decode[Point](&mut memory, """{"y":20,"extra":true,"x":1,"x":10}""") orelse err {
+        panic(err)
+    }
+    assert(decoded_point.x == 10 and decoded_point.y == 20)
+    let fixed = Fixed(values = [point, point])
+    assert(json::encode(&mut memory, fixed) == """{"values":[{"x":10,"y":20},{"x":10,"y":20}]}""")
+    let anonymous = struct(point = point)
+    assert(json::encode(&mut memory, anonymous) == """{"point":{"x":10,"y":20}}""")
+    let point_value = json::Value.from(&mut memory, point)
+    let x           = json::read[int](&point_value, &mut memory, "x") orelse err { panic(err) }
+    assert(x == 10)
+    assert(json::encode(&mut memory, struct(point = point_value)) == """{"point":{"x":10,"y":20}}""")
+    let num: json::Value = json::Value.Num("7")
+    let direct           = json::from_json[DecodeOnly](&num, &mut memory) orelse err { panic(err) }
+    assert(direct.x == 7)
+    assert(json::encode(&mut memory, direct) == """{"x":7}""")
+    let enc = json::decode[EncodeOnly](&mut memory, """{"x":8}""") orelse err { panic(err) }
+    assert(json::encode(&mut memory, enc) == "8")
+
+    let mut by_name = Map[Str, Box[Point]].with_cap(&mut memory, 1)
+    mut by_name.put(&mut memory, "home", Box(item = point))
+    let document = Document(
+        name    = "a\"b\nc",
+        points  = clone(&mut memory, [point]),
+        by_name = by_name,
+        note    = none,
+        hidden  = json_model::Hidden(9),
+        renamed = json_model::Renamed(x = 11),
+        wrapped = json_model::Wrapped(value = point),
+    )
+    let text    = json::encode(&mut memory, document)
+    let decoded = json::decode[Document](&mut memory, text) orelse err { panic(err) }
+    assert(json::encode(&mut memory, decoded) == text)
+    assert(decoded.hidden.value() == 9)
+    assert(decoded.renamed.x == 11)
+    assert(decoded.wrapped.value.y == 20)
+    let boxed = decoded.by_name.get("home") orelse panic("missing home")
+    assert(boxed.item.x == 10)
+    assert(json::encode(&mut memory, Box(item = 3)) == """{"item":3}""")
+    let box = json::decode[Box[Str]](&mut memory, """{"item":"text"}""") orelse err { panic(err) }
+    assert(box.item == "text")
+
+    let tree = json::decode[Tree](&mut memory, """{"value":1,"children":[{"value":2,"children":[]}]}""") orelse err {
+        panic(err)
+    }
+    assert(tree.children[0].value == 2)
+    assert(json::encode(&mut memory, tree) == """{"value":1,"children":[{"value":2,"children":[]}]}""")
+    let empty = json::decode[Empty](&mut memory, "{}") orelse err { panic(err) }
+    assert(json::encode(&mut memory, empty) == "{}")
+    let optional = json::decode[Optional](&mut memory, "{}") orelse err { panic(err) }
+    assert(json::encode(&mut memory, optional) == """{"point":null}""")
+    let null_optional = json::decode[Optional](&mut memory, """{"point":null}""") orelse err { panic(err) }
+    assert(json::encode(&mut memory, null_optional) == """{"point":null}""")
+
+    mismatch[Point](&mut memory, "{}", "x", "missing")
+    mismatch[Point](&mut memory, "[]", "", "expected an object, found array")
+    mismatch[Empty](&mut memory, "null", "", "expected an object, found null")
+    mismatch[Optional](&mut memory, "false", "", "expected an object, found bool")
+    mismatch[Array[Point]](&mut memory, """[{"x":1,"y":"bad"}]""", "[0].y", "expected an integer, found string")
+    mismatch[Map[Str, Point]](&mut memory, """{"home":{"x":1}}""", "home.y", "missing")
+    mismatch[Tree](&mut memory, """{"value":1,"children":[{"children":[]}]}""", "children[0].value", "missing")
+    println("struct json ok")
+}

@@ -1,0 +1,14 @@
+#export struct S { x: int }                       // error: #export marks a fn declaration
+pub #export fn id[T](x: T) -> T { return x }         // error: #export function id cannot be generic
+pub #export fn S.foo() -> S { return S(x = 0) }      // error: #export marks a top-level fn, not a type function
+#export fn text_arg(s: Str) {}                   // error: Str cannot cross an extern boundary, pass ptr and len
+#export fn array_result() -> Array[int] { return [] }   // error: Array[int] cannot cross an extern boundary
+#export("bad-name") fn bad_name() {}              // error: #export name "bad-name" must be a valid C identifier
+#export("main") fn reserved() {}                  // error: #export name "main" is reserved by the runtime
+#export fn taken() {}
+#export("taken") fn duplicate() {}                // error: duplicate #export symbol "taken"
+#export fn inline_param(body: #block()) { body() }   // error: an #export function cannot take a #block or #text
+#export fn inline_text(text: #text) { println(text) }   // error: an #export function cannot take a #block or #text
+#export fn empty_arg(x: Nothing) {}               // error: Nothing cannot be a parameter of an #export function
+#export fn ok_add(a: i32, b: i32) -> i32 { return a + b }
+fn main() {}

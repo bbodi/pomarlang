@@ -1,0 +1,34 @@
+// a field past the first MiB of its struct keeps its whole offset
+struct Big  { head: int, bulk: [2000000]u8, tail: int, pair: Pair }
+struct Pair { left: int, right: int }
+
+#unsafe let mut STORE = [1]Big(fill = Big(head = 0, bulk = [2000000]u8(fill = 0), tail = 0, pair = Pair(
+    left  = 0,
+    right = 0,
+)))
+
+fn write_tail(big: *mut Big, value: int) {
+    set big.tail       = value
+    set big.pair.right = value + 1
+}
+
+fn read_tail(big: *Big) -> int {
+    return big.tail + big.pair.right
+}
+
+fn main() {
+    let mut big = #unsafe &mut STORE[0]
+    set big.head          = 7
+    set big.bulk[1999999] = 9
+    write_tail(mut big, 40)
+    set big.tail += 2
+    // the tail is not at its offset cut to 20 bits, which lands inside bulk
+    let mut touched = 0
+    for byte in big.bulk {
+        if byte != 0 {
+            set touched += 1
+        }
+    }
+    println(big.head, " ", big.tail, " ", big.pair.right, " ", read_tail(big), " ", touched)
+    println(STORE[0].tail, " ", STORE[0].pair.right)
+}

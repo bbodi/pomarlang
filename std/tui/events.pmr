@@ -1,0 +1,319 @@
+import "std/collections"
+
+// ---- reading the event ----
+
+// Whether the frame's event is this key with exactly these modifiers and no widget has taken it. When it is, this
+// call takes the event, so later widgets and later calls do not see it.
+//
+//     pressed(&mut f, tui::Key.Q)
+//     pressed(&mut f, tui::Key.C, ctrl = true)
+//     pressed(&mut f, tui::Key.Tab, shift = true)
+//
+// An uppercase letter is its key with shift: Key.G with shift = true matches G.
+pub fn pressed(frame: *mut Frame, key: Key, ctrl: bool = false, alt: bool = false, shift: bool = false) -> bool {
+    if frame.used then return false
+    let event = frame.event orelse return false
+    let mut code: u32 = 0
+    let mut mods      = collections::BitSet[Mod].empty()
+    if event as Event.Key {
+        set code = event.code
+        set mods = event.mods
+    } else {
+        return false
+    }
+    if (code >= c'A') and (code <= c'Z') {
+        set code += 32
+        if not mods.has(Mod.Ctrl) {
+            set mods = mods.with(Mod.Shift)
+        }
+    }
+    let same_mods = (mods.has(Mod.Ctrl) == ctrl) and (mods.has(Mod.Alt) == alt) and (mods.has(Mod.Shift) == shift)
+    if (code != code_of(key)) or not same_mods then return false
+    set frame.used = true
+    return true
+}
+
+// The code point the frame's key event types, or none. It is none when a widget has taken the event, when ctrl
+// or alt is held, and for keys that type no text (Backspace, arrows, F-keys, control codes).
+// When it returns a code point, it takes the event.
+pub fn typed(frame: *mut Frame) -> ?u32 {
+    if frame.used then return none
+    let event = frame.event orelse return
+    if event as Event.Key {
+        if event.mods.has(Mod.Ctrl) or
+            event.mods.has(Mod.Alt) or
+            (event.code < c' ') or
+            (event.code == KEY_BACKSPACE) or
+            (event.code > 0x10FFFF) {
+            return none
+        }
+        set frame.used = true
+        return some(event.code)
+    }
+    return none
+}
+
+// Whether the left mouse button went down inside r and no widget has taken the click.
+// When it did, this call takes the event.
+pub fn clicked(frame: *mut Frame, r: Rect) -> bool {
+    if frame.used then return false
+    let event = frame.event orelse return false
+    if event as Event.Mouse {
+        if (event.kind == MouseKind.Down) and (event.button == 0) and contains(r, event.x, event.y) {
+            set frame.used = true
+            return true
+        }
+    }
+    return false
+}
+
+// Whether key is down at the frame's time, on a terminal opened with held_keys (false on one without): for what
+// moves while a key is held, as in a game, where pressed would see only the press and the repeats.
+// Terminals with the kitty keyboard protocol (kitty, ghostty, foot, wezterm) send each key's release. Elsewhere a
+// key counts as held for 0.6 seconds after its press and 0.15 after each repeat, so a short tap holds it a moment
+// and a held key may skip one frame before its repeats start. Losing the window's focus lets every key go.
+// A key goes by itself and not by what it types: under kitty, shift+1 holds Key.Digit1; a letter is its key with or
+// without shift. It never takes the event.
+pub fn held(frame: *Frame, key: Key) -> bool {
+    let terminal = frame.terminal
+    let code     = code_of(key)
+    if let at = terminal.keys_down.index_of_where({ down => down.code == code }) {
+        return holding(terminal, terminal.keys_down[at], frame.time)
+    }
+    return false
+}
+
+// Marks the event as taken, so the widgets and calls after this one ignore it. For a widget of the program's own.
+pub fn take(frame: *mut Frame) { set frame.used = true }
+
+// Whether a widget has already taken the event.
+// A widget of the program's own checks this before it reads frame.event.
+pub fn taken(frame: *Frame) -> bool { return frame.used }
+
+// Gives a widget of the program's own, drawn in r, its place in the focus order.
+// Returns true when it has the focus.
+// A click in r gives it the focus.
+pub fn focusable(frame: *mut Frame, r: Rect) -> bool {
+    let id  = frame.ids
+    let key = frame.next_key
+    let mut terminal = frame.terminal
+    set frame.ids += 1
+    set frame.next_key = none
+    if let name = key and terminal.focus_key == some(name) and terminal.focus != id {
+        // the named widget moved in the order: the focus follows it, and the next frame shows that everywhere
+        set terminal.focus = id
+        again(mut frame)
+    }
+    if not frame.used {
+        if let event = frame.event {
+            if event as Event.Mouse {
+                if (event.kind == MouseKind.Down) and contains(r, event.x, event.y) {
+                    set terminal.focus     = id
+                    set terminal.focus_key = key
+                }
+            }
+        }
+    }
+    // tab brought the focus here: the widget's name goes with it
+    if (terminal.focus == id) and (terminal.focus_key == none) {
+        set terminal.focus_key = key
+    }
+    return terminal.focus == id
+}
+
+// A focusable widget of the program's own with a name: focusable(frame, r) after name_next(frame, name).
+pub fn focus_id(frame: *mut Frame, name: Str, r: Rect) -> bool {
+    name_next(mut frame, name)
+    return focusable(mut frame, r)
+}
+
+// Names the next widget that takes the focus, whether the library's (input, list, button ...) or the program's
+// own (focusable). By its name, set_focus gives it the focus and is_focused asks for it. A named widget keeps the
+// focus when widgets drawn before it come and go.
+//
+//     if tui::pressed(&mut f, tui::Key.Slash) then tui::set_focus(&mut f, "search")
+//     tui::name_next(&mut f, "search")
+//     tui::input(&mut f, mut allocator, r, &mut query)
+pub fn name_next(frame: *mut Frame, name: Str) { set frame.next_key = some(name_key(name)) }
+
+// Starts the next focused input or textarea at the end of its content with fresh editing history.
+pub fn reset_editor(frame: *mut Frame) {
+    set frame.terminal.edit_id = -1
+}
+
+// Gives the focus to the widget named name. A widget already drawn this frame takes it in the next frame, which
+// comes at once.
+pub fn set_focus(frame: *mut Frame, name: Str) {
+    let mut terminal = frame.terminal
+    set terminal.focus_key = some(name_key(name))
+    again(mut frame)
+}
+
+// Whether the widget named name has the focus.
+pub fn is_focused(frame: *Frame, name: Str) -> bool { return frame.terminal.focus_key == some(name_key(name)) }
+
+// Takes the focus from every widget, as for esc out of a field. Tab gives it to the first widget again, and
+// shift+tab to the last.
+pub fn clear_focus(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    set terminal.focus     = -1
+    set terminal.focus_key = none
+}
+
+// a widget's name as the terminal keeps it: its FNV-1a hash, since the name's text may not outlast the frame
+fn name_key(name: Str) -> u64 {
+    let mut key: u64 = 0xcbf29ce484222325
+    for byte in name.as_bytes() { set key = wrapping_mul(key ^ u64(byte), 0x100000001b3) }
+    return key
+}
+
+// the focus step places on (1 forward, -1 back), wrapping; from none, forward is the first and back the last
+fn move_focus(terminal: *mut Terminal, step: int) {
+    let from               = if terminal.focus < 0 then (if step > 0 then -1 else 0) else terminal.focus
+    set terminal.focus     = (from + step + terminal.focusables) % terminal.focusables
+    set terminal.focus_key = none
+}
+
+// Whether the next widget drawn, which fills r, will have the focus.
+// Use it for a border or a label that shows the focus and is drawn before the widget.
+pub fn next_focused(frame: *Frame, r: Rect) -> bool {
+    if frame.terminal.focus == frame.ids then return true
+    if let name = frame.next_key and frame.terminal.focus_key == some(name) then return true
+    if frame.used then return false
+    let event = frame.event orelse return false
+    if event as Event.Mouse { return (event.kind == MouseKind.Down) and contains(r, event.x, event.y) }
+    return false
+}
+
+// Puts the terminal's cursor at x, y when the frame is shown, clamped to stay on the screen.
+// Inputs place the cursor themselves, so call this only for a widget of the program's own.
+pub fn cursor(frame: *mut Frame, x: int, y: int) { cursor_in(mut frame, x, y, frame.clip) }
+
+// Where a widget put the terminal's cursor, and the rect its text shows in.
+pub struct Caret { pub x: int, pub y: int, pub box: Rect }
+
+// Where a widget (an input, a text area, or cursor) put the terminal's cursor so far this frame, none if none did:
+// for a cursor drawn over it, as animated_cursor draws, kept to the widget's text.
+pub fn caret(frame: *Frame) -> ?Caret {
+    if frame.cursor_x < 0 then return none
+    return some(Caret(x = frame.cursor_x, y = frame.cursor_y, box = frame.caret_in))
+}
+
+// the cursor at x, y, in a widget whose text shows in box
+fn cursor_in(frame: *mut Frame, x: int, y: int, box: Rect) {
+    set frame.cursor_x = clamp(x, 0, frame.terminal.w - 1)
+    set frame.cursor_y = clamp(y, 0, frame.terminal.h - 1)
+    set frame.caret_in = box
+}
+
+// The cursor's look: the terminal's own (Default), a block, an underline or a bar.
+pub enum CursorShape { Default, Block, Underline, Bar }
+
+// Sets how the cursor looks this frame, wherever it is put, by the program or by an input. Each frame starts with
+// CursorShape.Default, the terminal's own look, so call it every frame the look should hold. The terminal is sent
+// the look only when it changes, and close gives it its own look back.
+pub fn cursor_shape(frame: *mut Frame, shape: CursorShape, blink: bool = false) {
+    set frame.shape = shape
+    set frame.blink = blink
+}
+
+// the code a key's event has
+fn code_of(key: Key) -> u32 {
+    return if key as Key.{
+        Enter       => KEY_ENTER
+        Tab         => KEY_TAB
+        Backspace   => KEY_BACKSPACE
+        Esc         => KEY_ESC
+        Space       => c' '
+        Up          => KEY_UP
+        Down        => KEY_DOWN
+        Left        => KEY_LEFT
+        Right       => KEY_RIGHT
+        Home        => KEY_HOME
+        End         => KEY_END
+        PageUp      => KEY_PGUP
+        PageDown    => KEY_PGDOWN
+        Insert      => KEY_INSERT
+        Delete      => KEY_DELETE
+        F1          => KEY_F1
+        F2          => KEY_F1 + 1
+        F3          => KEY_F1 + 2
+        F4          => KEY_F1 + 3
+        F5          => KEY_F1 + 4
+        F6          => KEY_F1 + 5
+        F7          => KEY_F1 + 6
+        F8          => KEY_F1 + 7
+        F9          => KEY_F1 + 8
+        F10         => KEY_F1 + 9
+        F11         => KEY_F1 + 10
+        F12         => KEY_F1 + 11
+        A           => c'a'
+        B           => c'b'
+        C           => c'c'
+        D           => c'd'
+        E           => c'e'
+        F           => c'f'
+        G           => c'g'
+        H           => c'h'
+        I           => c'i'
+        J           => c'j'
+        K           => c'k'
+        L           => c'l'
+        M           => c'm'
+        N           => c'n'
+        O           => c'o'
+        P           => c'p'
+        Q           => c'q'
+        R           => c'r'
+        S           => c's'
+        T           => c't'
+        U           => c'u'
+        V           => c'v'
+        W           => c'w'
+        X           => c'x'
+        Y           => c'y'
+        Z           => c'z'
+        Digit0      => c'0'
+        Digit1      => c'1'
+        Digit2      => c'2'
+        Digit3      => c'3'
+        Digit4      => c'4'
+        Digit5      => c'5'
+        Digit6      => c'6'
+        Digit7      => c'7'
+        Digit8      => c'8'
+        Digit9      => c'9'
+        Bang        => c'!'
+        DoubleQuote => c'"'
+        Hash        => c'#'
+        Dollar      => c'$'
+        Percent     => c'%'
+        Amp         => c'&'
+        Quote       => c'\''
+        LParen      => c'('
+        RParen      => c')'
+        Star        => c'*'
+        Plus        => c'+'
+        Comma       => c','
+        Minus       => c'-'
+        Period      => c'.'
+        Slash       => c'/'
+        Colon       => c':'
+        Semicolon   => c';'
+        Less        => c'<'
+        Equals      => c'='
+        Greater     => c'>'
+        Question    => c'?'
+        At          => c'@'
+        LBracket    => c'['
+        Backslash   => c'\\'
+        RBracket    => c']'
+        Caret       => c'^'
+        Underscore  => c'_'
+        Backtick    => c'`'
+        LBrace      => c'{'
+        Pipe        => c'|'
+        RBrace      => c'}'
+        Tilde       => c'~'
+    }
+}

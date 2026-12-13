@@ -1,0 +1,44 @@
+// Deep copies into the results memory survive frame_memory reset and nested marks.
+fn build(allocator: *mut mem::Allocator, count: int) -> Array[int] {
+    let mut a = Array[int].with_cap(mut allocator, count)
+    for i in 0..count { push(&mut a, mut allocator, i * i) }
+    return a
+}
+#alloc fn main() {
+    let mut results_arena      = #alloc mem::Arena.create(64 * mem::KB, name = "results")
+    let mut results            = mut results_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    let mut kept               = Array[int].with_cap(&mut results, 0)
+    let mut name: Str          = ""
+    let mut total              = 0
+    for round in 0..3 {
+        let tmp = build(&mut frame_memory, 5 + round)
+        for x in tmp { set total += x }
+        if round == 1 {
+            set kept = clone(&mut results, tmp)
+            set name = clone(&mut results, fmt(&mut frame_memory, "round ", round))
+        }
+        mut frame_memory_arena.free_all()
+    }
+    println("total ", total)
+    println("kept ", kept.len(), " last ", kept[kept.len() - 1], " name ", name)
+    let mut outer_sum = 0
+    let outer = build(&mut frame_memory, 4)
+    let own before_inner = mut frame_memory_arena.temp_begin()
+    let inner = build(&mut frame_memory, 3)
+    for x in inner { set outer_sum += x }
+    mem::temp_end(own before_inner)
+    for x in outer { set outer_sum += x }
+    mut frame_memory_arena.free_all()
+    println("outer_sum ", outer_sum)
+    let mut checks = 0
+    for i in 0..1000 {
+        let big = Array[int].with_len(&mut frame_memory, 10000)
+        if big[9999] == 0 {
+            set checks += 1
+        }
+        mut frame_memory_arena.free_all()
+    }
+    println("checks ", checks)
+}

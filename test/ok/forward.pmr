@@ -1,0 +1,26 @@
+// A #block parameter passed on to another inline function.
+fn each_upto(count: int, body: #block(index: int)) {
+    for i in 0..count { body(i) }
+}
+
+fn each_odd(count: int, body: #block(index: int)) {
+    for i in each_upto(count) {
+        if (i % 2) == 1 {
+            body(i)
+        }
+    }
+}
+
+fn each_twice(count: int, body: #block(index: int)) {
+    each_upto(count, body)
+    each_upto(count, body)
+}
+
+fn main() {
+    let mut odd_sum = 0
+    for i in each_odd(10) { set odd_sum += i }
+    println("odd ", odd_sum)
+    let mut twice_sum = 0
+    for i in each_twice(4) { set twice_sum += i }
+    println("twice ", twice_sum)
+}

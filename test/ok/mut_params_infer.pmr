@@ -1,0 +1,34 @@
+// Mutability parameters bound without a marked argument: through a struct's own argument, from the type the
+// context expects, and a receiver marked with the parameter's name.
+struct Pt { x: int }
+struct View[T, m] { ptr: *m T }
+fn at[T, m](items: *m Array[T], index: int) -> *m T { return &m items[index] }
+// a struct argument binds m from the struct's own argument
+fn read[T, m](view: View[T, m]) -> T { return *view.ptr }
+fn poke[T, m](mut view: View[T, m]) { set view.ptr.x += 1 }   // mut v: a parameter is deeply read-only, a copy is not
+// a result alone: the expected type binds m
+fn null_of[T, m]() -> *m T { return #cast(*m T, 0) }
+// a receiver marked with the bit, and push through it
+fn add[T, m](allocator: *mut mem::Allocator, items: *m Array[T], x: T) -> *m T {
+    m items.push(mut allocator, x)
+    return &m items[items.len() - 1]
+}
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(mem::MB)
+    let mut arena_allocator = mut arena.allocator()
+    let mut numbers         = Array[int].with_cap(&mut arena_allocator, 4)
+    mut numbers.push(&mut arena_allocator, 3)
+    let mut pts = Array[Pt].with_cap(&mut arena_allocator, 4)
+    mut pts.push(&mut arena_allocator, Pt(x = 1))
+    let view = View(ptr = at(numbers, 0))
+    println(read(view))
+    let mut w: View[Pt, mut] = View(ptr = &mut pts[0])
+    poke(mut w)
+    println(read(w).x, " ", pts[0].x)
+    let null_mut_ptr: *mut int = null_of()
+    let null_ptr: *int         = null_of()
+    println(mem::is_null(null_mut_ptr), " ", mem::is_null(null_ptr))
+    let mut r = add(&mut arena_allocator, &mut numbers, 9)
+    set *r += 1
+    println(numbers[1], " ", numbers.len())
+}

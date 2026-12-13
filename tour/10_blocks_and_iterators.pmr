@@ -1,0 +1,62 @@
+// 10: inline #block, iterators and callbacks
+//
+// pomar run tour/10_blocks_and_iterators.pmr
+//
+// `#block` parameters inline into the caller without allocating a closure,
+// so `return`, `break` and `continue` cross naturally. Stored or threaded
+// callbacks take an explicit `(state, *fn)` pair.
+
+struct Scale {
+    factor: int,
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "iter")
+    let mut allocator = mut arena.allocator()
+
+    let hit = find_first_multiple(20, 7) orelse -1
+    println("first even multiple of 7 below 20: ", hit)
+
+    let mut scores = Array[int].with_cap(&mut allocator, 8)
+    for value in [6]int[3, 12, 5, 18, 7, 24] { mut scores.push(&mut allocator, value) }
+
+    // Lazy adapters like `filter_fn` combine with `#block` terminals like `fold`.
+    let total_passing = scores.iter().filter_fn(is_passing).fold(0, { acc, x => acc + x })
+    println("sum of passing scores (>= 10): ", total_passing)
+
+    let doubled: Array[int] = scores.iter().map_into_array(&mut allocator, { x => x * 2 })
+    println("doubled[1] = ", doubled[1], ", len = ", doubled.len())
+
+    let scale  = Scale(factor = 3)
+    let scaled = apply_callback(&scale, multiply, 14)
+    println("callback result = ", scaled)
+}
+
+fn each_even(limit: int, body: #block(value: int)) {
+    for number in 0..limit {
+        if (number % 2) == 0 {
+            body(number)
+        }
+    }
+}
+
+fn find_first_multiple(limit: int, divisor: int) -> ?int {
+    for value in each_even(limit) {
+        if (value > 0) and ((value % divisor) == 0) {
+            return some(value)
+        }
+    }
+    return none
+}
+
+fn is_passing(score: int) -> bool {
+    return score >= 10
+}
+
+fn multiply(state: *Scale, value: int) -> int {
+    return value * state.factor
+}
+
+fn apply_callback[S](state: *S, callback: *fn(*S, int) -> int, value: int) -> int {
+    return callback(state, value)
+}

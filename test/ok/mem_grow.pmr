@@ -1,0 +1,23 @@
+// A helper grows through the caller's allocator. Resetting independent temporary_memory
+// must not invalidate the grown buffer.
+
+fn add_all(numbers: *mut Array[int], allocator: *mut mem::Allocator, from: int) {
+    for i in 0..4 {
+        if numbers.len() == numbers.cap() {
+            mut numbers.grow(mut allocator, 2 * numbers.cap())
+        }
+        mut numbers.push(mut allocator, from + i)
+    }
+}
+
+#alloc fn main() {
+    let mut results_arena          = #alloc mem::Arena.create(64 * mem::KB, name = "results")
+    let mut results                = mut results_arena.allocator()
+    let mut temporary_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "temporary_memory")
+    let mut temporary_memory       = mut temporary_memory_arena.allocator()
+    let mut numbers                = Array[int].with_cap(&mut results, 2)
+    add_all(&mut numbers, &mut results, 10)
+    let junk = Array[int].with_len(&mut temporary_memory, 64)
+    mut temporary_memory_arena.free_all()
+    println(numbers.len(), " ", numbers.cap(), " ", numbers[0], " ", numbers[3])
+}

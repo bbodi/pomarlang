@@ -1,0 +1,129 @@
+// Block arms of an if or a match used as a value, with no type asked for: the join converts
+// each arm (a variant to its enum, i32 to i64, T to ?T), also an arm a later one widens.
+enum Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
+enum Pick { A, B, C, D }
+
+fn show(shape: Shape) {
+    if shape as Shape.{
+        Empty  => println("empty")
+        Circle => println("circle ", shape.value)
+        Rect   => println("rect ", shape.w, " ", shape.h)
+    }
+}
+
+fn show_opt(maybe_shape: ?Shape) {
+    if let shape = maybe_shape {
+        show(shape)
+    } else {
+        println("none")
+    }
+}
+
+fn main() {
+    let empty_shape: Shape = Shape.Empty
+    let x: i32             = -7
+    let y: i32             = -8
+    let z: i64             = 9000000000
+    let maybe_number: ?int = some(4)
+    for flag in [true, false] {
+        println("-- ", flag)
+        let a = if flag {
+            Shape.Circle(1.5)
+        } else {
+            Shape.Rect(w = 2.0, h = 3.0)
+        }
+        show(a)
+        let b = if flag {
+            Shape.Circle(1.5)
+        } else {
+            empty_shape
+        }
+        show(b)
+        let first_result = if flag {
+            empty_shape
+        } else {
+            Shape.Circle(2.5)
+        }
+        show(first_result)
+        let second_result = if flag {
+            let r = 3.5
+            Shape.Circle(r)
+        } else {
+            Shape.Rect(w = 2.0, h = 3.0)
+        }
+        show(second_result)
+        let third_result = if flag {
+            x
+        } else {
+            z
+        }
+        println(third_result)
+        let fourth_result = if flag {
+            z
+        } else {
+            x
+        }
+        println(fourth_result)
+        let fifth_result = if flag {
+            5
+        } else {
+            maybe_number
+        }
+        if let value = fifth_result {
+            println("some ", value)
+        } else {
+            println("none")
+        }
+        let maybe_one: ?int = if flag then some(1) else none
+        let r               = if let number = maybe_one {
+            Shape.Circle(f64(number))
+        } else {
+            Shape.Rect(w = 2.0, h = 3.0)
+        }
+        show(r)
+        let pick        = if flag then Pick.A else Pick.C
+        let first_check = if pick as Pick.A {
+            Shape.Circle(1.5)
+        } else {
+            Shape.Rect(w = 2.0, h = 3.0)
+        }
+        show(first_check)
+    }
+    let none_shape: ?Shape = none
+    for k in [Pick.A, Pick.B, Pick.C, Pick.D] {
+        println("-- arm ", int(k))
+        // the last arm widens the join: the middle arms convert too
+        let a = if k as Pick.{
+            A => Shape.Circle(1.5)
+            B => Shape.Circle(2.5)
+            C => Shape.Circle(3.5)
+            D => Shape.Rect(w = 2.0, h = 3.0)
+        }
+        show(a)
+        let second_check = if k as Pick.{
+            A => x
+            B => y
+            C => 5
+            D => z
+        }
+        println(second_check)
+        // widened twice: Circle and Rect to Shape, then to ?Shape
+        let b = if k as Pick.{
+            A => Shape.Circle(1.5)
+            B => Shape.Rect(w = 2.0, h = 3.0)
+            C => none_shape
+            D => Shape.Circle(4.5)
+        }
+        show_opt(b)
+        let third_check = if k == Pick.A {
+            Shape.Circle(1.0)
+        } else if k == Pick.B {
+            Shape.Circle(2.0)
+        } else if k == Pick.C {
+            Shape.Rect(w = 1.0, h = 1.0)
+        } else {
+            Shape.Empty
+        }
+        show(third_check)
+    }
+}

@@ -1,0 +1,278 @@
+// A sign-up form: a masked password, suggestions, validation and radio buttons; a fuzzy filtered
+// multi-select list; a sortable table; a log fed by a timer; a confirm dialog on quit.
+// tab moves between the widgets, esc or ctrl+c asks to quit.
+//
+//     build/pomar run examples/tui/forms.pmr
+import "./theme"
+import "std/os"
+import "std/tui"
+
+use tui
+
+let USERS: Array[Str]    = ["pomar", "pomelo", "pomegranate", "pear"]
+let PLANS: Array[Str]    = ["Free", "Pro", "Team"]
+let PACKAGES: Array[Str] = [
+    "std/json",
+    "std/http",
+    "std/tui",
+    "std/regex",
+    "std/net",
+    "std/tls",
+    "std/os",
+    "std/path",
+    "vendor/sdl3",
+    "vendor/raylib",
+]
+let HEADER: Array[Str] = ["package", "size", "stars"]
+let TICKS: Array[Str]  = ["heartbeat ok", "cache warmed", "synced the registry", "compacted 3 files", "all quiet"]
+
+struct App {
+    name:     String,
+    user:     String,
+    password: String,
+    plan:     int,
+    filter:   String,
+    picked:   Array[bool],
+    list:     ListState,
+    table:    TableState,
+    rows:     Array[Array[Str]],
+    log:      Log,
+    view:     LogState,
+    // the quit dialog is up
+    asking: bool,
+    ticks:  int,
+    next:   f64,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("forms: ", err.why)
+        return
+    }
+    let mut app = App(
+        name     = String.with_cap(&mut session_memory, 24),
+        user     = String.with_cap(&mut session_memory, 24),
+        password = String.with_cap(&mut session_memory, 24),
+        plan     = 0,
+        filter   = String.with_cap(&mut session_memory, 24),
+        picked   = Array[bool].with_len(&mut session_memory, len(PACKAGES)),
+        list     = ListState.with_fields(sel = 0, top = 0),
+        table    = TableState(),
+        rows     = [
+            ["std/json", "212", "4100"],
+            ["std/tui", "96", "880"],
+            ["std/http", "140", "2400"],
+            ["vendor/sdl3", "1024", "310"],
+            ["std/regex", "75", "1950"],
+        ],
+        log    = Log(&mut session_memory, 200),
+        view   = LogState(),
+        asking = false,
+        ticks  = 0,
+        next   = os::now(),
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = some(0.25))
+        tick(&mut frame_memory, &mut app)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+// a line in the log every second
+fn tick(allocator: *mut mem::Allocator, app: *mut App) {
+    let now = os::now()
+    if now < app.next then return
+    set app.next = now + 1.0
+    set app.ticks += 1
+    mut app.log.push(fmt(mut allocator, "tick ", app.ticks, "  ", TICKS[app.ticks % len(TICKS)]))
+}
+
+fn valid(app: *App) -> bool { return (app.name.len() >= 3) and (app.user.len() >= 3) and (app.password.len() >= 8) }
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    // ctrl+c and esc, which none of the widgets take
+    if pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc) {
+        set app.asking = true
+    }
+    let area = inset(frame.area, 1)
+    let main = rows(mut allocator, area, [Size.Len(1), Size.Fill(1), Size.Len(1)])
+    let x    = tui::badge(
+        mut frame,
+        main[0].x,
+        main[0].y,
+        "Sign up",
+        style = Style().fg(theme::cream()).bg(theme::purple()).bold(),
+    )
+    tui::put(mut frame, x + 1, main[0].y, "a form in std/tui", style = theme::colored(theme::dim()))
+    let columns = cols(mut allocator, main[1], [Size.Len(36), Size.Fill(1)], gap = 1)
+    let left    = rows(mut allocator, columns[0], [Size.Len(14), Size.Fill(1)])
+    form(mut allocator, mut frame, left[0], mut app)
+    status(mut allocator, mut frame, left[1], app)
+    let right = rows(mut allocator, columns[1], [Size.Len(9), Size.Len(7), Size.Fill(1)])
+    packages(mut allocator, mut frame, right[0], mut app)
+    services(mut allocator, mut frame, right[1], mut app)
+    let inner = panel(mut frame, right[2], "log", next_focused(frame, right[2]))
+    log_view(mut frame, inner, &app.log, &mut app.view, style = theme::colored(theme::text()))
+    help(
+        mut frame,
+        main[2],
+        ["tab", "next", "space", "pick", "s", "sort", "esc", "quit"],
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+    // drawn last: it covers the rest and takes every key while it is up
+    if let yes = confirm(
+        mut frame,
+        mut allocator,
+        "Quit?",
+        "Leave the form? What you typed is lost.",
+        &mut app.asking,
+        style  = theme::colored(theme::pink()),
+        active = Style().fg(theme::cream()).bg(theme::purple()).bold(),
+    ) {
+        return yes
+    }
+    return false
+}
+
+// a rounded box with a title, pink while the widget in it has the focus: the inside, with a column of room each side
+fn panel(frame: *mut Frame, area: Rect, title: Str, focused: bool) -> Rect {
+    let inner = block(
+        mut frame,
+        area,
+        title  = title,
+        style  = theme::colored(if focused then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    return pad(inner, left = 1, right = 1)
+}
+
+fn label(frame: *mut Frame, area: Rect, text: Str, focused: bool) {
+    tui::put(
+        mut frame,
+        area.x,
+        area.y,
+        text,
+        style = if focused then theme::colored(theme::pink()).bold() else theme::colored(theme::dim()),
+    )
+}
+
+fn form(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let inner = panel(mut frame, area, "account", focused = false)
+    let rows  = rows(mut allocator, inner, [
+        Size.Len(3),
+        Size.Len(3),
+        Size.Len(3),
+        Size.Len(1),
+        Size.Len(1),
+        Size.Len(1),
+    ])
+    // a field is a label, the input and, under it, the message when it is not valid
+    let name = Rect(x = rows[0].x, y = rows[0].y + 1, w = rows[0].w, h = 1)
+    label(mut frame, rows[0], "Name", next_focused(frame, name))
+    let name_bad = if (app.name.len() > 0) and (app.name.len() < 3) then "3 letters or more" else ""
+    input(mut frame, mut allocator, name, &mut app.name, hint = "Your name", invalid = name_bad)
+    let user = Rect(x = rows[1].x, y = rows[1].y + 1, w = rows[1].w, h = 1)
+    label(mut frame, rows[1], "Username", next_focused(frame, user))
+    let user_bad = if (app.user.len() > 0) and (app.user.len() < 3) then "3 letters or more" else ""
+    input(mut frame, mut allocator, user, &mut app.user, hint = "po…", suggest = USERS, invalid = user_bad)
+    let password_area = Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1)
+    label(mut frame, rows[2], "Password", next_focused(frame, password_area))
+    let pw_bad = if (app.password.len() > 0) and (app.password.len() < 8) then "8 characters or more" else ""
+    input(
+        mut frame,
+        mut allocator,
+        password_area,
+        &mut app.password,
+        hint    = "a secret",
+        mask    = 0x2022,
+        invalid = pw_bad,
+    )
+    label(mut frame, rows[3], "Plan", next_focused(frame, rows[4]))
+    radio(mut frame, rows[4], PLANS, &mut app.plan, horizontal = true)
+    let submit = place(rows[5], 10, 1, horizontal = Align.Left)
+    if button(mut frame, submit, " Sign up ") {
+        sign_up(mut allocator, mut app)
+    }
+}
+
+fn sign_up(allocator: *mut mem::Allocator, app: *mut App) {
+    if not valid(app) {
+        mut app.log.push("fix the form first")
+        return
+    }
+    mut app.log.push(
+        fmt(mut allocator, "signed up ", app.name.as_str(), " (", app.user.as_str(), ") on ", PLANS[app.plan]),
+    )
+    mut app.name.clear()
+    mut app.user.clear()
+    mut app.password.clear()
+}
+
+// the state of the form, in styled text that wraps across the pieces
+fn status(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *App) {
+    let inner        = panel(mut frame, area, "you", focused = false)
+    let picked_count = {
+        let mut picked_count = 0
+        for chosen in app.picked {
+            if chosen {
+                set picked_count += 1
+            }
+        }
+        picked_count
+    }
+    let dim = theme::colored(theme::dim())
+    let who = if app.name.len() > 0 then app.name.as_str() else "stranger"
+    spans(mut frame, mut allocator, inner, [
+        span("Hello, ",           style = dim),
+        span(who,                 style = theme::colored(theme::pink()).bold()),
+        span("! You are on the ", style = dim),
+        span(PLANS[app.plan], style = theme::colored(theme::green()).bold()),
+        span(" plan with ", style = dim),
+        span(fmt(mut allocator, picked_count), style = theme::colored(theme::yellow()).bold()),
+        span(" packages picked.", style = dim),
+    ])
+}
+
+fn packages(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let inner = panel(mut frame, area, "packages", focused = false)
+    let rows  = rows(mut allocator, inner, [Size.Len(1), Size.Fill(1)])
+    label(mut frame, Rect(x = rows[0].x, y = rows[0].y, w = 2, h = 1), "/ ", focused = false)
+    let field = Rect(x = rows[0].x + 2, y = rows[0].y, w = rows[0].w - 2, h = 1)
+    input(mut frame, mut allocator, field, &mut app.filter, hint = "fuzzy filter")
+    checklist(
+        mut frame,
+        mut allocator,
+        rows[1],
+        PACKAGES,
+        &mut app.picked,
+        &mut app.list,
+        filter = app.filter.as_str(),
+        rank   = true,
+        hit    = theme::colored(theme::yellow()).bold(),
+    )
+}
+
+fn services(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let inner = panel(mut frame, area, "downloads", next_focused(frame, area))
+    table(
+        mut frame,
+        mut allocator,
+        inner,
+        HEADER,
+        app.rows,
+        [Size.Fill(1), Size.Len(6), Size.Len(7)],
+        &mut app.table,
+        sortable = true,
+    )
+}

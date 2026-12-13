@@ -1,0 +1,46 @@
+// A list written on one line stays on one line, at any width. A list written with a line break after
+// its opening bracket, after a comma or before its closing bracket gets one item a line. An operator
+// chain keeps its shape the same way: written with a line break at an operator, it breaks after each.
+struct Key { key: Str, label: Str }
+
+fn keys(allocator: *mut mem::Allocator) -> Array[Str] {
+    let hints: []Str = ["↵", "focus", "O", "pop out", "n", "new task", "l", "link task", "d", "delete agent", "a", "tree", "?", "keys"]
+    let short: []Str = [
+        "a",
+        "b",
+        "c",
+    ]
+    let pair = Key(
+        key   = "n",
+        label = "new task",
+    )
+    let one = Key(
+        key   = "a",
+        label = "tree",
+    )
+    // a line break inside an item does not break the list
+    let joined = Key(key = "a" +
+        "b" +
+        "c", label = "x")
+    // a chain on one line stays there, at any width; one written broken stays broken, even when it would fit
+    let both   = check(hints.len() > 3 and short.len() > 2 and pair.key == "n" and one.label == "tree" and joined.key == "abc")
+    let either = hints.len() > 3 or
+        short.len() > 2
+    // rows stay rows
+    let grid: []int = [
+         1,  2,  3,
+        40, 50, 60,
+    ]
+    // a one-line list inside a broken one keeps its line
+    configure(
+        [1, 2, 3],
+        ["a long string that is fairly long", "and another one that is long", "and a third one that is long too"],
+        7,
+    )
+    return Array[Str].with_cap(mut allocator, hints.len() + short.len() + grid.len())
+}
+
+fn configure(xs: []int, words: []Str, n: int) {}
+fn check(ok: bool) -> bool { return ok }
+
+fn main() {}

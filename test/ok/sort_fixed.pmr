@@ -1,0 +1,57 @@
+// sort and sort_by take []mut T, so a [N]T sorts in place like an Array or a Slice, in both call forms.
+struct Point { x: int, y: int }
+#impl(op::cmp) fn compare(a: Point, b: Point) -> Ordering { return Ordering.compare(a.x, b.x) }
+
+fn show(numbers: []int) {
+    for number in numbers { print(number, " ") }
+    println("|")
+}
+
+// a [N]T reached through a pointer, and a []mut T parameter it was passed as
+fn sort_through(nums: *mut [4]int) { mut nums.sort() }
+fn sort_view(mut values: []mut int) { mut values.sort_by({ left, right => left > right }) }
+
+struct Board { cells: [4]int }
+
+fn main() {
+    let mut nums: [5]int = [3, 1, 2, 0, 4]
+    mut nums.sort()
+    show(nums)
+    mut nums.sort_by({ left, right => left > right })
+    show(nums)
+    sort(&mut nums)
+    show(nums)
+    sort_by(&mut nums, { left, right => left > right })
+    show(nums)
+
+    let mut four: [4]int = [9, 7, 8, 6]
+    sort_through(&mut four)
+    show(four)
+    sort_view(&mut four)
+    show(four)
+
+    // a field, and a part of the array through a writable view
+    let mut board = Board(cells = [4, 3, 2, 1])
+    mut board.cells.sort()
+    show(board.cells)
+    let mut tail = mut nums.slice(2, 5)
+    mut tail.sort()
+    show(nums)
+
+    // elements with an op::cmp, Str and floats
+    let mut points: [3]Point = [Point(x = 3, y = 0), Point(x = 1, y = 1), Point(x = 2, y = 2)]
+    mut points.sort()
+    println(points[0].x, " ", points[1].x, " ", points[2].x)
+    mut points.sort_by({ left, right => left.y > right.y })
+    println(points[0].y, " ", points[1].y, " ", points[2].y)
+    let mut names: [3]Str = ["pear", "apple", "fig"]
+    mut names.sort()
+    println(names[0], " ", names[1], " ", names[2])
+    let mut ratios: [3]f64 = [2.5, -1.5, 0.25]
+    mut ratios.sort()
+    println(ratios[0], " ", ratios[1], " ", ratios[2])
+
+    let mut one: [1]int = [42]
+    mut one.sort()
+    show(one)
+}

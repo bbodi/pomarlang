@@ -1,0 +1,60 @@
+// x.slice(i, j) of a fixed array [N]T is an Array[T] view of its elements, bounds-checked against N.
+struct Event { text: [16]u8, text_len: int }
+
+#unsafe let mut keep = [8]u8(fill = 65)
+
+// the event arrives behind a pointer: the array is not this function's own memory
+fn label(event: *Event) -> Str { return Str.from_bytes(event.text.slice(0, event.text_len)) }
+
+// a static array lives for the whole program
+fn static_part(count: int) -> Str { return Str.from_bytes(keep.slice(0, count)) }
+
+// a view used and gone before the function returns: copy to leave
+fn owned(allocator: *mut mem::Allocator, event: Event) -> Str {
+    let view = Str.from_bytes(event.text.slice(1, event.text_len))
+    return clone(mut allocator, view)
+}
+
+fn total(bytes: []u8) -> int {
+    let mut sum = 0
+    for byte in bytes { set sum += int(byte) }
+    return sum
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut event = Event(text = [16]u8(fill = 0), text_len = 5)
+    for i in 0..5 { set event.text[i] = u8(104 + i) }
+    println(label(&event))
+    println(static_part(3))
+    println(owned(&mut memory, event))
+
+    // a local array, sliced, used inside the function
+    let mut local = [6]u8(fill = 1)
+    set local[3] = 10
+    let view     = local.slice(2, 5)
+    println(len(view), " ", total(view))
+    let head = Str.from_bytes(local.slice(0, 2))
+    println(len(head))
+    let whole = local.slice(0, 6)
+    println(total(whole))
+    let local_ptr = &local
+    println(total(local_ptr.slice(1, 3)))
+    let tmp      = local.slice(0, 3)
+    set local[2] = 7
+    println(view[0], " ", local.slice(2, 3)[0])
+
+    // an array of structs, an array of ints
+    let nums = [4]int[3, 4, 5, 6]
+    let mid  = nums.slice(1, 3)
+    println(mid[0], " ", mid[1])
+    let empty = nums.slice(4, 4)
+    println(len(empty))
+
+    // a view of the local, copied out
+    let mut kept = Array[u8].with_cap(&mut memory, 0)
+    set kept = clone(&mut memory, tmp)
+    println(len(kept))
+}

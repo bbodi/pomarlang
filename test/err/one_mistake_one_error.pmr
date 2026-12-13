@@ -1,0 +1,27 @@
+// One slip is one error, and the error shows the fix on the code as written. A write without set is
+// reported and taken as set, so the checker's errors come in the same run.
+struct Item { name: Str, qty: int }
+struct Inventory { items: Array[Item], total: int }
+fn add(inv: *mut Inventory, it: Item) { push(&mut inv.items, it); set inv.total += it.qty }
+fn total(inv: *Inventory) -> int { return inv.total }
+fn scale(it: Item, factor: int) -> Item { return Item(name = it.name, qty = it.qty * factor) }
+fn main() {
+    let mut inv = Inventory(items = Array[Item].with_cap(4), total = 0)
+    add(&inv, Item(name = "a", qty = 1))      // error: add takes *mut Inventory, write &mut inv
+    add(inv, Item(name = "a", qty = 1))       // error: add takes *mut Inventory, write add(&mut inv)
+    inv.total += 1                            // error: assignment needs set: write set inv.total += 1
+    let n = total(&mut inv)                   // error: total takes *Inventory, not *mut: write &inv
+    let s: Str = "x" + "y"                    // error: Str has no +: fmt(mut allocator, a, b) joins into a String, mut s.push_str(mut allocator, b) appends
+    inv.items.push(Item(name = "b", qty = 2)) // error: push takes *mut Array[Item], write mut inv.items.push(...)
+    let a = Item(nme = "a", qty = 1)          // error: Item has no field nme, did you mean name?
+    let c = scale(a, factr = 2)               // error: scale has no parameter factr, did you mean factor?
+    println(a.qtt)                            // error: Item has no field qtt, did you mean qty?
+    let m = scale(&mut a, 2)                  // error: scale takes Item by value, write a
+    let b: Str = 5                            // error: expected Str, found int
+}
+// no error: *T does not convert to *mut T
+// no error: nothing to mutate
+// no error: declare it let mut
+// no error: Item literal is missing name
+// no error: missing argument factor
+// no error: expected newline after statement

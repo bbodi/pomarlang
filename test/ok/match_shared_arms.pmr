@@ -1,0 +1,61 @@
+// One arm of if x as E.{ } may name several variants: A, B { }. The value is not narrowed there.
+enum State { Idle, Queued, Running, Done }
+enum Shape { Empty, Circle { radius: f64 }, Rect { width: f64, height: f64 } }
+own struct Conn { fd: int }
+own enum Link { Open { conn: own Conn }, Pending { conn: own Conn }, Gone }
+own enum Slot { Held { conn: own Conn }, Free, Lent }
+
+fn close(conn: own Conn) {
+    println("close ", conn.fd)
+    #unsafe forget(own conn)
+}
+
+fn word(state: State) -> Str {
+    return if state as State.{
+        Idle, Queued => "waiting"
+        Running      => "running"
+        Done         => "done"
+    }
+}
+
+fn describe(shape: Shape) {
+    if shape as Shape.{
+        Circle, Rect => println("has area, circle: ", shape as Shape.Circle)
+        Empty        => println("empty")
+    }
+}
+
+fn drop_link(link: own Link) {
+    if own link as Link.{
+        Open    => close(own link.conn)
+        Pending => close(own link.conn)
+        Gone    => {}
+    }
+}
+
+// no variant of the shared arm holds an own payload, so the whole Slot has nothing to release
+fn drop_slot(slot: own Slot) {
+    if own slot as Slot.{
+        Held       => close(own slot.conn)
+        Free, Lent => {}
+    }
+}
+
+fn main() {
+    println(word(State.Idle), " ", word(State.Queued), " ", word(State.Running), " ", word(State.Done))
+    describe(Shape.Circle(radius = 1.0))
+    describe(Shape.Rect(width = 1.0, height = 2.0))
+    describe(Shape.Empty)
+    let state = State.Done
+    if state as State.{
+        Idle                  => println("idle")
+        Queued, Running, Done => println("not idle")
+    }
+    let own link = Link.Pending(conn = Conn(fd = 3))
+    if own link as Link.{
+        Open, Pending => drop_link(own link)    // the binding is the whole Link
+        Gone          => {}
+    }
+    drop_slot(own Slot.Lent)
+    drop_slot(own Slot.Held(conn = Conn(fd = 4)))
+}

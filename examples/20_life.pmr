@@ -1,0 +1,123 @@
+// Conway's Game of Life on a torus. Two byte grids, one for the current
+// generation and one for the next, and a step function that reads one and
+// writes the other; the grids swap roles by swapping which one is passed
+// where, so no cell is ever copied. Wrapping at the edges adds the size
+// before the `%`, so a step left of column 0 lands on the last column. Prints
+// a few generations of a glider and a blinker, then runs a larger random
+// grid (seeded splitmix64) for a while and counts what is left.
+
+// splitmix64: one word of state, which is also the seed.
+struct Rng { state: u64 }
+
+fn rand_u64(rng: *mut Rng) -> u64 {
+    set rng.state = wrapping_add(rng.state, 11400714819323198485)
+    let mut z = rng.state
+    set z = wrapping_mul(z ^ (z >> 30), 13787848793156543929)
+    set z = wrapping_mul(z ^ (z >> 27), 10723151780598845931)
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n), n > 0; draws again while x is below 2^64 % n so every
+// result is equally likely.
+fn rand_int(rng: *mut Rng, bound: int) -> int {
+    let bound_u64: u64 = #cast(u64, bound)
+    let mut x = rand_u64(mut rng)
+    if x < bound_u64 {
+        let threshold = ((~bound_u64) + 1) % bound_u64
+        while x < threshold { set x = rand_u64(mut rng) }
+    }
+    return #cast(int, x % bound_u64)
+}
+
+fn neighbours(grid: []u8, w: int, h: int, x: int, y: int) -> int {
+    let mut count = 0
+    for dy in 0..3 {
+        for dx in 0..3 {
+            if (dx == 1) and (dy == 1) then continue
+            let column = ((x + dx) + (w - 1)) % w
+            let row    = ((y + dy) + (h - 1)) % h
+            set count += grid[(row * w) + column]
+        }
+    }
+    return count
+}
+
+// One generation: `src` is read, `dst` written, both w*h cells.
+fn step(src: []u8, mut dst: []mut u8, w: int, h: int) {
+    for y in 0..h {
+        for x in 0..w {
+            let count = neighbours(src, w, h, x, y)
+            let alive = src[(y * w) + x] == 1
+            if (count == 3) or (alive and (count == 2)) {
+                set dst[(y * w) + x] = 1
+            } else {
+                set dst[(y * w) + x] = 0
+            }
+        }
+    }
+}
+
+fn show(allocator: *mut mem::Allocator, grid: []u8, w: int, h: int) {
+    for y in 0..h {
+        let mut line = String.with_cap(mut allocator, 128)
+        for x in 0..w {
+            if grid[(y * w) + x] == 1 {
+                mut line.push(mut allocator, c'#')
+            } else {
+                mut line.push(mut allocator, c'.')
+            }
+        }
+        println(line)
+    }
+    println("")
+}
+
+fn population(grid: []u8) -> int {
+    let mut total = 0
+    for cell in grid { set total += cell }
+    return total
+}
+
+#alloc fn main() {
+    let mut board_memory_arena = #alloc mem::Arena.create(32 * mem::KB, name = "board_memory")
+    let mut board_memory       = mut board_memory_arena.allocator()
+
+    // A glider and a blinker on a small grid.
+    let w = 12
+    let h = 8
+    let mut front = Array[u8].with_len(&mut board_memory, w * h)
+    let mut back  = Array[u8].with_len(&mut board_memory, w * h)
+    set front[1]           = 1                      // glider
+    set front[(1 * w) + 2] = 1
+    set front[(2 * w) + 0] = 1
+    set front[(2 * w) + 1] = 1
+    set front[(2 * w) + 2] = 1
+    for x in 8..11 { set front[(5 * w) + x] = 1 }   // blinker
+    for round in 0..3 {
+        println("generation ", round * 2, ", population ", population(front))
+        show(&mut board_memory, front, w, h)
+        step(front, &mut back, w, h)   // front -> back
+        println("generation ", (round * 2) + 1, ", population ", population(back))
+        show(&mut board_memory, back, w, h)
+        step(back, &mut front, w, h)   // back -> front: the roles swap, nothing is copied
+    }
+
+    // A random 64x32 soup, 200 generations.
+    let WIDTH  = 64
+    let HEIGHT = 32
+    let mut rng  = Rng(state = 2024)
+    let mut cur  = Array[u8].with_len(&mut board_memory, WIDTH * HEIGHT)
+    let mut next = Array[u8].with_len(&mut board_memory, WIDTH * HEIGHT)
+    for i in 0..(WIDTH * HEIGHT) {
+        if rand_int(&mut rng, 4) == 0 {
+            set cur[i] = 1
+        }
+    }
+    println("soup: ", population(cur), " cells alive at start")
+    for _ in 0..100 {
+        step(cur, &mut next, WIDTH, HEIGHT)
+        step(next, &mut cur, WIDTH, HEIGHT)
+    }
+    println("soup: ", population(cur), " cells alive after 200 generations")
+    show(&mut board_memory, cur, WIDTH, HEIGHT)
+}

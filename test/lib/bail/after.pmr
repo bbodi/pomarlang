@@ -1,0 +1,20 @@
+// test/lib_bail.sh checks this after every check it stopped: each line's error or warning depends on something
+// the parser or the checker sets aside for a while, and puts back when it is not stopped
+#unsafe let mut total = 0
+
+// the parameter's name is too short: a warning, but not inside an extern fn
+fn bump(c: *mut int) {
+    println(c)
+}
+
+fn main() {
+    let place = #caller_location
+    bump(&mut total)
+    let mixed = if total == 0 {
+        1
+    } else {
+        "one"
+    }
+    let text = "total ${total}"
+    println(place.line, mixed, text)
+}

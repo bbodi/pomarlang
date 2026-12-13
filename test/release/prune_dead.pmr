@@ -1,0 +1,26 @@
+// --release leaves out what only dead code reaches: an if on a build constant, the text of log::debug, a block
+// an inline function only runs there, and one handed on through another inline function (prune_dead.nobin)
+import "std/build"
+import "std/log"
+
+fn debug_only() { println("pruned-debug-arm") }
+fn in_block() -> Str { return "pruned-block-arg" }
+fn passed_on() { println("pruned-passed-on") }
+fn kept() { println("kept-release-arm") }
+
+fn trace(body: #block()) {
+    if build::DEBUG {
+        body()
+    }
+}
+fn trace_twice(body: #block()) { trace(body) }
+
+fn main() {
+    if build::DEBUG {
+        debug_only()
+    } else {
+        kept()
+    }
+    log::debug("${in_block()}")
+    trace_twice({ passed_on() })
+}

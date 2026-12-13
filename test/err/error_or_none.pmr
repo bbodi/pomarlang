@@ -1,0 +1,79 @@
+// Nothing | E is what a function that only fails returns. It must be handled like any T | E, it has no value to
+// bind, and its success is the end or a bare return, never none. ?E is an ordinary optional.
+error Small { size: int }
+error Other
+error Big = Small | Other
+error Apart
+own error Leak { id: int }
+
+fn check(size: int) -> Nothing | Small {
+    if size > 9 then return Small(size = size)
+}
+fn find(size: int) -> ?int {
+    if size > 9 then return none
+    return size
+}
+fn leaky(id: int) -> Nothing | own Leak {
+    if id > 9 then return Leak(id = id)
+}
+fn drop_leak(err: own Leak) { #unsafe forget(own err) }
+
+fn dropped(size: int) {
+    check(size)   // error: this may fail and must be handled: orelse, or return it; use let _ = ... to discard it
+}
+fn unread(size: int) {
+    let forgotten = check(size)   // error: forgotten may be an error and is never handled: orelse, or return it
+}
+fn old_habit(size: int) -> Nothing | Big {
+    if let err = check(size) { return err }   // error: Nothing | Small has no value to bind: handle the error with orelse (... orelse return), or write if let _ = ... { ... } else err { ... }
+}
+fn mut_blank(size: int) {
+    if let mut _ = check(size) {} else err {}   // error: cannot mark _ as mut
+}
+fn blank_read(size: int) -> Nothing | Small {
+    if let _ = check(size) {
+        _
+    } else err {}   // error: _ has no value
+    if let _ = check(size) {
+        let copy = _
+    } else err {}   // error: _ has no value
+    if let _ = check(size) {
+        return _
+    } else err {}   // error: _ has no value
+}
+fn none_is_not_success(size: int) -> Nothing | Small {
+    if size == 0 then return none   // error: none is for ?T; to succeed in Nothing | Small, write a bare return or reach the end
+}
+fn no_value(size: int) {
+    let value = check(size) orelse return   // error: this expression has no value
+}
+fn none_handed_up(size: int) -> int | Big {
+    let found = find(size) orelse return   // error: orelse return hands an error up, and ?int has none: write orelse return ... with the error or the value
+    return found
+}
+fn not_in_the_set(size: int) -> Nothing | Small {
+    if size < 0 then return Apart   // error: Apart is not in Small
+    return check(size)
+}
+fn narrows(size: int) -> Nothing | Small {
+    let wide: Nothing | Big = check(size)
+    return wide   // error: expected Nothing | Small, found Nothing | Big
+}
+fn not_an_error(size: int) -> Nothing | Small {
+    return size   // error: expected Nothing | Small, found int
+}
+fn own_up(id: int) {
+    leaky(id) orelse return   // error: e not consumed, bind it: orelse e { ... }
+    leaky(id) orelse err { drop_leak(own err) }
+    for i in 0..3 {
+        leaky(i) orelse continue   // error: e not consumed, bind it: orelse e { ... }
+    }
+}
+fn optional_error(errors: *mut Array[Small]) -> ?Small {
+    let last = mut errors.pop() orelse return none   // no error: orelse would run when nothing failed
+    mut errors.pop()                                 // no error: a value that may be an error must be handled
+    return last
+}
+fn main() -> ?Small {   // error: main takes no parameters and returns no value: fn main() or fn main() -> Nothing | E
+    return none
+}

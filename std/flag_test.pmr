@@ -1,0 +1,396 @@
+import "std/heap"
+
+#alloc fn test_flag_defaults() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "prog")
+    let port  = mut fs.add_int(&mut memory, "port", 8080, "port")
+    let host  = mut fs.add_str(&mut memory, "host", "localhost", "host")
+    let debug = mut fs.add_bool(&mut memory, "debug", default = false, usage = "debug")
+    let wait  = mut fs.add_duration(&mut memory, "wait", time::Duration.from_ms(5), "wait")
+    let paths = mut fs.add_str_list(&mut memory, "I", "include")
+    assert((fs.name() == "prog") and not fs.parsed() and (fs.args().len() == 0))
+    mut fs.parse(&mut memory, []) orelse panic("parse failed")
+    assert(fs.parsed() and (fs.nflag() == 0) and (fs.narg() == 0) and (fs.arg(0) == none))
+    assert((port.get(fs) == 8080) and (host.get(fs) == "localhost") and not debug.get(fs))
+    assert((wait.get(fs) == time::Duration.from_ms(5)) and (paths.get(fs).len() == 0) and not port.is_set(fs))
+}
+
+#alloc fn test_flag_dashes_and_values() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    for args in [["-port", "90"], ["--port", "90"], ["-port=90"], ["--port=90"]] {
+        let mut fs = FlagSet(&mut memory, "")
+        let port = mut fs.add_int(&mut memory, "port", 1, "")
+        mut fs.parse(&mut memory, args) orelse panic("parse failed")
+        assert((port.get(fs) == 90) and port.is_set(fs) and (fs.narg() == 0))
+    }
+    for args in [["-host="], ["-host", ""]] {
+        let mut fs = FlagSet(&mut memory, "")
+        let host = mut fs.add_str(&mut memory, "host", "x", "")
+        mut fs.parse(&mut memory, args) orelse panic("parse failed")
+        assert((host.get(fs) == "") and host.is_set(fs))
+    }
+    let mut fs = FlagSet(&mut memory, "")
+    let count = mut fs.add_int(&mut memory, "n", 0, "")
+    mut fs.parse(&mut memory, ["-n", "-42"]) orelse panic("parse failed")
+    assert(count.get(fs) == -42)
+}
+
+#alloc fn test_flag_bool() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let cases: Array[BoolCase] = [
+        BoolCase(arg = "-v",       want = true),
+        BoolCase(arg = "--v",      want = true),
+        BoolCase(arg = "-v=true",  want = true),
+        BoolCase(arg = "-v=false", want = false),
+        BoolCase(arg = "-v=1",     want = true),
+        BoolCase(arg = "-v=0",     want = false),
+        BoolCase(arg = "-v=T",     want = true),
+        BoolCase(arg = "-v=F",     want = false),
+    ]
+    for case in cases {
+        let mut fs = FlagSet(&mut memory, "")
+        let verbose = mut fs.add_bool(&mut memory, "v", default = false, usage = "")
+        mut fs.parse(&mut memory, [case.arg]) orelse panic("parse failed")
+        assert(verbose.get(fs) == case.want, case.arg)
+    }
+    let mut fs = FlagSet(&mut memory, "")
+    let color = mut fs.add_bool(&mut memory, "color", default = true, usage = "")
+    mut fs.parse(&mut memory, ["-color=false"]) orelse panic("parse failed")
+    assert(not color.get(fs))
+
+    let mut files = FlagSet(&mut memory, "")
+    let verbose = mut files.add_bool(&mut memory, "v", default = false, usage = "")
+    mut files.parse(&mut memory, ["-v", "file.txt"]) orelse panic("parse failed")
+    assert(verbose.get(files) and (files.narg() == 1) and (files.arg(0) == some("file.txt")))
+
+    // a bool never takes the next argument, even one that reads as a bool
+    let mut spaced = FlagSet(&mut memory, "")
+    let quiet = mut spaced.add_bool(&mut memory, "q", default = false, usage = "")
+    mut spaced.parse(&mut memory, ["-q", "false"]) orelse panic("parse failed")
+    assert(quiet.get(spaced) and same(spaced.args(), ["false"]))
+    assert(failure(&mut spaced, &mut memory, ["-q="]) as InvalidValue)
+}
+
+struct BoolCase { arg: Str, want: bool }
+
+#alloc fn test_flag_int() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let cases: Array[IntCase] = [
+        IntCase(text = "12",     want = 12),
+        IntCase(text = "-12",    want = -12),
+        IntCase(text = "+7",     want = 7),
+        IntCase(text = "0x10",   want = 16),
+        IntCase(text = "0b1010", want = 10),
+        IntCase(text = "0o77",   want = 63),
+        IntCase(text = "0755",   want = 493),
+    ]
+    for case in cases {
+        let mut fs = FlagSet(&mut memory, "")
+        let number = mut fs.add_int(&mut memory, "n", 0, "")
+        mut fs.parse(&mut memory, ["-n", case.text]) orelse panic("parse failed")
+        assert(number.get(fs) == case.want, case.text)
+    }
+    let mut fs = FlagSet(&mut memory, "")
+    let _ = mut fs.add_int(&mut memory, "n", 0, "")
+    assert(failure(&mut fs, &mut memory, ["-n", "99999999999999999999999"]) as InvalidValue)
+}
+
+struct IntCase { text: Str, want: int }
+
+#alloc fn test_flag_uint_and_float() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let size  = mut fs.add_uint(&mut memory, "size", 0, "")
+    let ratio = mut fs.add_float(&mut memory, "r", 1.0, "")
+    mut fs.parse(&mut memory, ["-size", "42"]) orelse panic("parse failed")
+    assert(size.get(fs) == 42)
+    mut fs.parse(&mut memory, ["-size=0xff"]) orelse panic("parse failed")
+    assert(size.get(fs) == 255)
+    assert(failure(&mut fs, &mut memory, ["-size", "-1"]) as InvalidValue)
+    mut fs.parse(&mut memory, ["-r", "3.14"]) orelse panic("parse failed")
+    assert(ratio.get(fs) == 3.14)
+    mut fs.parse(&mut memory, ["-r=-0.5"]) orelse panic("parse failed")
+    assert(ratio.get(fs) == -0.5)
+    mut fs.parse(&mut memory, ["-r", "1e3"]) orelse panic("parse failed")
+    assert(ratio.get(fs) == 1000.0)
+    assert(failure(&mut fs, &mut memory, ["-r", "abc"]) as InvalidValue)
+}
+
+// the error parse gives for args, which must fail
+fn failure(fs: *mut FlagSet, allocator: *mut mem::Allocator, args: []Str) -> FlagError {
+    mut fs.parse(mut allocator, args) orelse err { return err }
+    panic("parse accepted ", args)
+}
+
+#alloc fn test_flag_str() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let text = mut fs.add_str(&mut memory, "s", "", "")
+    mut fs.parse(&mut memory, ["-s", "hello"]) orelse panic("parse failed")
+    assert(text.get(fs) == "hello")
+    mut fs.parse(&mut memory, ["-s", "--raw"]) orelse panic("parse failed")
+    assert((text.get(fs) == "--raw") and (fs.narg() == 0))
+}
+
+#alloc fn test_flag_duration() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let cases: Array[DurationCase] = [
+        DurationCase(text = "0",                         nanos = 0),
+        DurationCase(text = "+0",                        nanos = 0),
+        DurationCase(text = "-0",                        nanos = 0),
+        DurationCase(text = "500ns",                     nanos = 500),
+        DurationCase(text = "10us",                      nanos = 10000),
+        DurationCase(text = "10\xC2\xB5s",               nanos = 10000),
+        DurationCase(text = "10\xCE\xBCs",               nanos = 10000),
+        DurationCase(text = "250ms",                     nanos = 250000000),
+        DurationCase(text = "1.5s",                      nanos = 1500000000),
+        DurationCase(text = ".5s",                       nanos = 500000000),
+        DurationCase(text = "1.s",                       nanos = 1000000000),
+        DurationCase(text = "2h45m",                     nanos = 9900000000000),
+        DurationCase(text = "-1h30m15s",                 nanos = -5415000000000),
+        DurationCase(text = "1.0000000019s",             nanos = 1000000001),
+        DurationCase(text = "0.333333333333h",           nanos = 1199999999998),
+        DurationCase(text = "2562047h47m16.854775807s",  nanos = 9223372036854775807),
+        DurationCase(text = "-2562047h47m16.854775808s", nanos = -9223372036854775807 - 1),
+    ]
+    for case in cases {
+        let mut fs = FlagSet(&mut memory, "")
+        let wait = mut fs.add_duration(&mut memory, "wait", time::Duration.from_nanos(7), "")
+        mut fs.parse(&mut memory, ["-wait", case.text]) orelse panic("parse failed", case.text)
+        assert(wait.get(fs).nanos() == case.nanos, case.text)
+    }
+    let bad: Array[Str] = [
+        "",
+        "+",
+        "-",
+        "5",
+        "1x",
+        "1 s",
+        "1s ",
+        ".s",
+        "s",
+        "1.2.3s",
+        "999999999999h",
+        "2562047h47m16.854775808s",
+        "9223372036854775808ns",
+        "99999999999999999999999ns",
+    ]
+    for text in bad {
+        let mut fs = FlagSet(&mut memory, "")
+        let _ = mut fs.add_duration(&mut memory, "wait", time::Duration.from_nanos(0), "")
+        let err = failure(&mut fs, &mut memory, ["-wait", text])
+        assert((err as InvalidValue) and (fmt(&mut memory, "${err}").ends_with("expected duration")), text)
+    }
+}
+
+struct DurationCase { text: Str, nanos: int }
+
+#alloc fn test_flag_str_list() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let paths = mut fs.add_str_list(&mut memory, "I", "")
+    let other = mut fs.add_str_list(&mut memory, "L", "")
+    mut fs.parse(&mut memory, ["-I", "a", "--I=b", "-I", "c"]) orelse panic("parse failed")
+    assert(same(paths.get(fs), ["a", "b", "c"]) and paths.is_set(fs))
+    assert((other.get(fs).len() == 0) and not other.is_set(fs) and (fs.nflag() == 1))
+}
+
+fn same(got: []Str, want: []Str) -> bool {
+    if got.len() != want.len() then return false
+    for i, text in got {
+        if text != want[i] then return false
+    }
+    return true
+}
+
+#alloc fn test_flag_termination() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let verbose = mut fs.add_bool(&mut memory, "v", default = false, usage = "")
+    let port    = mut fs.add_int(&mut memory, "port", 1, "")
+    mut fs.parse(&mut memory, ["-v", "sub", "-port", "9"]) orelse panic("parse failed")
+    assert(verbose.get(fs) and (port.get(fs) == 1) and same(fs.args(), ["sub", "-port", "9"]))
+    mut fs.parse(&mut memory, ["-v", "-", "-port"]) orelse panic("parse failed")
+    assert(same(fs.args(), ["-", "-port"]))
+    mut fs.parse(&mut memory, ["-v", "--", "-port", "--help"]) orelse panic("parse failed")
+    assert(same(fs.args(), ["-port", "--help"]) and (fs.arg(1) == some("--help")) and (fs.arg(2) == none))
+    // an empty argument is not a flag, so it stops parsing too
+    mut fs.parse(&mut memory, ["", "-v"]) orelse panic("parse failed")
+    assert(same(fs.args(), ["", "-v"]))
+}
+
+#alloc fn test_flag_alias() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    for args in [["-v"], ["--verbose"], ["-v", "--verbose=false", "-v"]] {
+        let mut fs = FlagSet(&mut memory, "")
+        let verbose = mut fs.add_bool(&mut memory, "verbose", default = false, usage = "", alias = "v")
+        mut fs.parse(&mut memory, args) orelse panic("parse failed")
+        assert(verbose.get(fs) and verbose.is_set(fs) and (fs.nflag() == 1))
+        let by_alias = fs.lookup("v")       orelse panic("no alias")
+        let by_name  = fs.lookup("verbose") orelse panic("no name")
+        assert((by_alias.name == "verbose") and (by_name.alias == "v") and by_alias.is_set)
+    }
+}
+
+#alloc fn test_flag_repeated() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let port = mut fs.add_int(&mut memory, "port", 1, "")
+    mut fs.parse(&mut memory, ["-port", "2", "-port=3"]) orelse panic("parse failed")
+    assert((port.get(fs) == 3) and (fs.nflag() == 1))
+}
+
+#alloc fn test_flag_help() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    for arg in ["-h", "--h", "-help", "--help"] {
+        let mut fs = FlagSet(&mut memory, "")
+        assert(failure(&mut fs, &mut memory, [arg]) as HelpRequested, arg)
+    }
+    let mut with_value = FlagSet(&mut memory, "")
+    assert(failure(&mut with_value, &mut memory, ["-help=false"]) as HelpRequested)
+    let mut own_h = FlagSet(&mut memory, "")
+    let host = mut own_h.add_str(&mut memory, "h", "", "")
+    mut own_h.parse(&mut memory, ["-h", "example.org"]) orelse panic("parse failed")
+    assert(host.get(own_h) == "example.org")
+    assert(failure(&mut own_h, &mut memory, ["--help"]) as HelpRequested)
+
+    let mut own_help = FlagSet(&mut memory, "")
+    let topic = mut own_help.add_str(&mut memory, "help", "", "")
+    mut own_help.parse(&mut memory, ["-help=flags"]) orelse panic("parse failed")
+    assert(topic.get(own_help) == "flags")
+    assert(failure(&mut own_help, &mut memory, ["-h"]) as HelpRequested)
+}
+
+#alloc fn test_flag_errors() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let _ = mut fs.add_bool(&mut memory, "v", default = false, usage = "")
+    let _ = mut fs.add_int(&mut memory, "n", 0, "")
+    let _ = mut fs.add_uint(&mut memory, "u", 0, "")
+    let _ = mut fs.add_float(&mut memory, "f", 0.0, "")
+    let _ = mut fs.add_duration(&mut memory, "d", time::Duration.from_nanos(0), "")
+    for arg in ["---", "---x", "-=1", "--=1"] {
+        let err = failure(&mut fs, &mut memory, [arg])
+        assert((err as BadSyntax) and (fmt(&mut memory, "${err}") == fmt(&mut memory, "bad flag syntax: ${arg}")))
+    }
+    let cases: Array[ErrorCase] = [
+        ErrorCase(arg = "-x",       want = "unknown flag: -x"),
+        ErrorCase(arg = "-n",       want = "flag needs an argument: -n"),
+        ErrorCase(arg = "-h",       want = "help requested"),
+        ErrorCase(arg = "-v=maybe", want = "invalid value \"maybe\" for flag -v: expected bool"),
+        ErrorCase(arg = "-n=1.5",   want = "invalid value \"1.5\" for flag -n: expected int"),
+        ErrorCase(arg = "-u=-1",    want = "invalid value \"-1\" for flag -u: expected uint"),
+        ErrorCase(arg = "-f=abc",   want = "invalid value \"abc\" for flag -f: expected float"),
+        ErrorCase(arg = "--d=5",    want = "invalid value \"5\" for flag -d: expected duration"),
+    ]
+    for case in cases {
+        let err = failure(&mut fs, &mut memory, [case.arg])
+        assert(fmt(&mut memory, "${err}") == case.want)
+    }
+    assert(failure(&mut fs, &mut memory, ["-x"]) as UnknownFlag)
+    assert(failure(&mut fs, &mut memory, ["-v", "-n"]) as MissingValue)
+}
+
+struct ErrorCase { arg: Str, want: Str }
+
+#alloc fn test_flag_lookup_and_visit() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "")
+    let _ = mut fs.add_str(&mut memory, "zeta", "", "last")
+    let _ = mut fs.add_int(&mut memory, "alpha", 0, "first", alias = "a")
+    let _ = mut fs.add_str_list(&mut memory, "mid", "middle")
+    assert(fs.lookup("nope") == none)
+    let alpha = fs.lookup("a") orelse panic("no alpha")
+    assert((alpha.name == "alpha") and (alpha.usage == "first") and (alpha.kind == Kind.Int) and not alpha.is_set)
+    mut fs.parse(&mut memory, ["-mid", "x", "-zeta", "z"]) orelse panic("parse failed")
+    let set_names = {
+        let mut names = Array[Str].with_cap(&mut memory, 4)
+        for info in fs.visit() { mut names.push(&mut memory, info.name) }
+        names
+    }
+    let all_names = {
+        let mut names = Array[Str].with_cap(&mut memory, 4)
+        for info in fs.visit_all() { mut names.push(&mut memory, info.name) }
+        names
+    }
+    assert(same(set_names, ["zeta", "mid"]) and same(all_names, ["zeta", "alpha", "mid"]))
+}
+
+#alloc fn test_flag_usage() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "flag")
+    let mut memory = mut arena.allocator()
+    let mut fs     = FlagSet(&mut memory, "serve")
+    let _ = mut fs.add_int(&mut memory, "port", 8080, "port to listen on", alias = "p")
+    let _ = mut fs.add_bool(&mut memory, "v", default = false, usage = "verbose")
+    let _ = mut fs.add_bool(&mut memory, "color", default = true, usage = "")
+    let _ = mut fs.add_str(&mut memory, "config", "app.conf", "read config from `file`")
+    let _ = mut fs.add_str(&mut memory, "name", "", "the name\nshown in logs")
+    let _ = mut fs.add_float(&mut memory, "ratio", 0.0, "``a quiet ratio")
+    let _ = mut fs.add_float(&mut memory, "scale", 1.5, "")
+    let _ = mut fs.add_duration(&mut memory, "wait", time::Duration.from_ms(1500), "how long to wait")
+    let _ = mut fs.add_uint(&mut memory, "workers", 0, "")
+    let _ = mut fs.add_str_list(&mut memory, "I", "include `dir`")
+    let want = """
+        Usage of serve:
+          -I dir
+            include dir
+          -color
+            (default true)
+          -config file
+            read config from file (default "app.conf")
+          -name string
+            the name
+            shown in logs
+          -port, -p int
+            port to listen on (default 8080)
+          -ratio
+            a quiet ratio
+          -scale float
+            (default 1.5)
+          -v    verbose
+          -wait duration
+            how long to wait (default 1.5s)
+          -workers uint
+
+        """
+    let got = fs.usage(&mut memory)
+    assert(got == want, got)
+
+    let mut nameless = FlagSet(&mut memory, "")
+    let _ = mut nameless.add_bool(&mut memory, "q", default = false, usage = "")
+    assert(nameless.usage(&mut memory) == "  -q\n")
+}
+
+#alloc fn test_flag_heap_frees_everything() {
+    let mut store  = #alloc heap::Heap.create(1 << 20, name = "flag")
+    let mut memory = mut store.allocator()
+    let mut fs     = FlagSet(&mut memory, "app")
+    let _ = mut fs.add_bool(&mut memory, "v", default = false, usage = "verbose", alias = "verbose")
+    let _ = mut fs.add_int(&mut memory, "n", 3, "count")
+    let _ = mut fs.add_uint(&mut memory, "u", 1, "unsigned")
+    let _ = mut fs.add_float(&mut memory, "f", 0.5, "ratio")
+    let _ = mut fs.add_str(&mut memory, "s", "x", "text")
+    let _ = mut fs.add_duration(&mut memory, "d", time::Duration.from_ms(2), "wait")
+    let paths = mut fs.add_str_list(&mut memory, "I", "include `dir`")
+    let args  = ["-v", "-I", "a", "-I", "b", "-I", "c", "-I", "d", "-I", "e", "-n", "4", "rest"]
+    mut fs.parse(&mut memory, args) orelse panic("parse failed")
+    let text = fs.usage(&mut memory)
+    assert((paths.get(fs).len() == 5) and (text.len() > 0))
+    text.free(&mut memory)
+    fs.free(&mut memory)
+    assert(store.usage().used == 0)
+}

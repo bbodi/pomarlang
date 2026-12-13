@@ -1,0 +1,22 @@
+// A generic instantiated first inside an if arm a build constant rules out, then by a live call
+// with the same types: the live call reuses the instance, so the instance's callees must be emitted.
+import "std/build"
+
+struct Window { asked: int }
+
+fn poke(window: *mut Window) { set window.asked += 1 }
+
+fn press[W](window: *mut W) { mut window.poke() }
+
+fn only_on_other_os(window: *mut Window) {
+    if build::WINDOWS and build::LINUX {
+        press(mut window)
+    }
+}
+
+fn main() {
+    let mut window = Window(asked = 0)
+    only_on_other_os(&mut window)
+    press(&mut window)
+    println(window.asked)
+}

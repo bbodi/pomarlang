@@ -1,0 +1,12 @@
+// std/rand on windows: BCryptGenRandom with the system's preferred generator.
+
+#library("bcrypt")
+
+#link("BCryptGenRandom") extern fn c_bcrypt_gen_random(alg: ?*u8, buf: *mut u8, n: u32, flags: u32) -> i32
+
+let BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2
+
+// length bytes at bytes from the OS; false when it refused.
+fn fill_from_os(bytes: *mut u8, length: int) -> bool {
+    return (#unsafe c_bcrypt_gen_random(none, mut bytes, u32(length), BCRYPT_USE_SYSTEM_PREFERRED_RNG)) == 0
+}

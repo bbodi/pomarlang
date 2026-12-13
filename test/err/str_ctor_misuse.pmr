@@ -1,0 +1,19 @@
+// Str.from_ptr and Array[T].from_ptr need the mark, from_cstr and from_bytes must not have it,
+// and each takes the arguments its signature says.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut b = Array[u8].with_len(&mut memory, 4)
+    let a = Str.from_ptr(b.ptr(), 2)                  // error: Str.from_ptr is unsafe, write #unsafe Str.from_ptr(...)
+    let c = Array[u8].from_ptr(b.ptr(), 2)            // error: Array.from_ptr is unsafe, write #unsafe Array.from_ptr(...)
+    let d = #unsafe Str.from_cstr(b.ptr(), 2)         // error: #unsafe marks a call to an extern, an #unsafe fn, a *#unsafe fn, forget or an unsafe mem:: function
+    let e = Str.from_cstr("abc", 2)                   // error: expected ?*u8, found Str
+    let f = Str.from_cstr(b.ptr())                    // error: missing argument maxlen to Str.from_cstr
+    let g = Str.from_bytes(5)                         // error: expected Slice[u8]: an Array, a [N]T or a slice of u8, found int
+    let h = #unsafe Array[int].from_ptr(b.ptr(), 2)   // error: expected *int, found *u8
+    let i = #unsafe Array[u8].from_ptr(b.ptr())       // error: missing argument count to Array.from_ptr
+    let j = #unsafe Array[u8].make(b.ptr(), 2)        // error: Array has no function make in array
+    let k = #unsafe Array[u8].from_ptr(3, 2)          // error: expected *u8 or a u8, found int
+    let l = Str(ptr = b.ptr())                        // error: Str has private fields (ptr, len), build it with a function from its module
+}

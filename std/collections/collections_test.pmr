@@ -1,0 +1,295 @@
+#alloc fn test_set_growth_and_removal() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "set")
+    let mut memory = mut arena.allocator()
+    let values = {
+        let mut values = Set[int].with_cap(&mut memory, 0)
+        for i in 0..100 { assert(mut values.insert(&mut memory, i)) }
+        assert(not mut values.insert(&mut memory, 50))
+        assert(values.len() == 100)
+        assert(mut values.remove(50))
+        values
+    }
+    assert(not values.contains(50))
+    let mut sum = 0
+    for value in values { set sum += value }
+    assert(sum == 4900)
+    values.free(&mut memory)
+}
+
+#alloc fn test_deque_wrap_and_growth() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "deque")
+    let mut memory = mut arena.allocator()
+    let mut queue  = Deque[int].with_cap(&mut memory, 2)
+    mut queue.push_front(&mut memory, 2)
+    mut queue.push_back(&mut memory, 3)
+    mut queue.push_front(&mut memory, 1)
+    assert(mut queue.pop_back() == some(3))
+    assert(mut queue.pop_front() == some(1))
+    assert(mut queue.pop_front() == some(2))
+    assert(mut queue.pop_back() == none)
+    queue.free(&mut memory)
+}
+
+#alloc fn test_binary_heap_orders_duplicates() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "binary heap")
+    let mut memory = mut arena.allocator()
+    let mut heap   = BinaryHeap[int].with_cap(&mut memory, 0)
+    for value in [2, -4, 9, 3, 9, 6, 1] { mut heap.push(&mut memory, value) }
+    for value in [9, 9, 6, 3, 2, 1, -4] {
+        assert(heap.peek() == some(value))
+        assert(mut heap.pop() == some(value))
+    }
+    assert(mut heap.pop() == none)
+    heap.free(&mut memory)
+}
+
+enum Mod { Shift, Ctrl, Alt, Meta }
+
+fn test_bitset_builds() {
+    assert(BitSet[Mod].empty().is_empty())
+    assert(BitSet[Mod].empty().len() == 0)
+    let ctrl = BitSet.one(Mod.Ctrl)
+    assert(ctrl.has(Mod.Ctrl) and not ctrl.has(Mod.Shift))
+    assert(ctrl.bits() == 2)
+    let pair = BitSet.of([Mod.Ctrl, Mod.Shift, Mod.Ctrl])
+    assert(pair.len() == 2)
+    assert(pair.bits() == 3)
+    assert(BitSet[Mod].all().len() == 4)
+    assert(BitSet[Mod].all().bits() == 15)
+    assert(BitSet[Mod].from_bits(0xff) == BitSet[Mod].all())
+    assert(BitSet[Mod].from_bits(5) == BitSet.of([Mod.Shift, Mod.Alt]))
+    assert(pair.complement() == BitSet.of([Mod.Alt, Mod.Meta]))
+    assert(BitSet[Mod].empty().complement() == BitSet[Mod].all())
+}
+
+fn test_bitset_changes_in_place() {
+    let mut flags = BitSet[Mod].empty()
+    assert(mut flags.insert(Mod.Alt))
+    assert(not mut flags.insert(Mod.Alt))
+    assert(mut flags.remove(Mod.Alt))
+    assert(not mut flags.remove(Mod.Alt))
+    mut flags.toggle(Mod.Meta)
+    assert(flags == BitSet.one(Mod.Meta))
+    mut flags.toggle(Mod.Meta)
+    assert(flags.is_empty())
+    mut flags.toggle(Mod.Shift)
+    mut flags.clear()
+    assert(flags.is_empty())
+}
+
+fn test_bitset_algebra() {
+    let ab = BitSet.of([Mod.Shift, Mod.Ctrl])
+    let bc = BitSet.of([Mod.Ctrl, Mod.Alt])
+    assert(ab.union(bc) == BitSet.of([Mod.Shift, Mod.Ctrl, Mod.Alt]))
+    assert(ab.intersect(bc) == BitSet.one(Mod.Ctrl))
+    assert(ab.diff(bc) == BitSet.one(Mod.Shift))
+    assert(ab.sym_diff(bc) == BitSet.of([Mod.Shift, Mod.Alt]))
+    assert(ab.with(Mod.Meta).has(Mod.Meta) and not ab.has(Mod.Meta))
+    assert(ab.without(Mod.Shift) == BitSet.one(Mod.Ctrl))
+    assert(ab.has_all(BitSet.one(Mod.Shift)) and not ab.has_all(bc))
+    assert(ab.has_any(bc) and not ab.has_any(BitSet.one(Mod.Meta)))
+    assert(ab.has_all(BitSet[Mod].empty()) and not ab.has_any(BitSet[Mod].empty()))
+    assert(ab != bc)
+}
+
+enum Wide {
+    W0,
+    W1,
+    W2,
+    W3,
+    W4,
+    W5,
+    W6,
+    W7,
+    W8,
+    W9,
+    W10,
+    W11,
+    W12,
+    W13,
+    W14,
+    W15,
+    W16,
+    W17,
+    W18,
+    W19,
+    W20,
+    W21,
+    W22,
+    W23,
+    W24,
+    W25,
+    W26,
+    W27,
+    W28,
+    W29,
+    W30,
+    W31,
+    W32,
+    W33,
+    W34,
+    W35,
+    W36,
+    W37,
+    W38,
+    W39,
+    W40,
+    W41,
+    W42,
+    W43,
+    W44,
+    W45,
+    W46,
+    W47,
+    W48,
+    W49,
+    W50,
+    W51,
+    W52,
+    W53,
+    W54,
+    W55,
+    W56,
+    W57,
+    W58,
+    W59,
+    W60,
+    W61,
+    W62,
+    W63,
+}
+
+fn test_bitset_holds_64_variants() {
+    assert(BitSet[Wide].all().len() == 64)
+    assert(BitSet[Wide].all().bits() == ~u64(0))
+    assert(BitSet[Wide].from_bits(~u64(0)) == BitSet[Wide].all())
+    let last = BitSet.one(Wide.W63)
+    assert(last.bits() == (u64(1) << 63))
+    assert(last.complement().len() == 63)
+    assert(not last.complement().has(Wide.W63))
+    assert(BitSet.of([Wide.W0, Wide.W63]).iter().nth(1) == some(Wide.W63))
+}
+
+// enums at each edge of BitSet's four widths
+enum Bits8  { V0, V1, V2, V3, V4, V5, V6, V7 }
+enum Bits9  { V0, V1, V2, V3, V4, V5, V6, V7, V8 }
+enum Bits16 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15 }
+enum Bits17 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16 }
+enum Bits32 {
+    V0,
+    V1,
+    V2,
+    V3,
+    V4,
+    V5,
+    V6,
+    V7,
+    V8,
+    V9,
+    V10,
+    V11,
+    V12,
+    V13,
+    V14,
+    V15,
+    V16,
+    V17,
+    V18,
+    V19,
+    V20,
+    V21,
+    V22,
+    V23,
+    V24,
+    V25,
+    V26,
+    V27,
+    V28,
+    V29,
+    V30,
+    V31,
+}
+enum Bits33 {
+    V0,
+    V1,
+    V2,
+    V3,
+    V4,
+    V5,
+    V6,
+    V7,
+    V8,
+    V9,
+    V10,
+    V11,
+    V12,
+    V13,
+    V14,
+    V15,
+    V16,
+    V17,
+    V18,
+    V19,
+    V20,
+    V21,
+    V22,
+    V23,
+    V24,
+    V25,
+    V26,
+    V27,
+    V28,
+    V29,
+    V30,
+    V31,
+    V32,
+}
+
+// the set of E fits in bytes, and every whole-set operation stays within E's variants
+fn check_width[E](bytes: int) {
+    let count = #enum_count(E)
+    assert(#sizeof(BitSet[E]) == bytes)
+    assert(BitSet[E].all().len() == count)
+    assert(BitSet[E].from_bits(~u64(0)) == BitSet[E].all())
+    assert(BitSet[E].all().bits() == (if count == 64 then ~u64(0) else (u64(1) << u64(count)) - 1))
+    assert(BitSet[E].empty().complement() == BitSet[E].all())
+    assert(BitSet[E].all().complement().is_empty())
+    let last = BitSet.one(E(count - 1))
+    assert(last.complement().len() == count - 1)
+    assert(not last.complement().has(E(count - 1)))
+    assert(BitSet[E].all().iter().count() == count)
+    assert(BitSet.of([E(0), E(count - 1)]).iter().nth(1) == some(E(count - 1)))
+}
+
+fn test_bitset_takes_the_smallest_width() {
+    check_width[Mod](1)
+    check_width[Bits8](1)
+    check_width[Bits9](2)
+    check_width[Bits16](2)
+    check_width[Bits17](4)
+    check_width[Bits32](4)
+    check_width[Bits33](8)
+    check_width[Wide](8)
+}
+
+#alloc fn test_bitset_iterates_and_keys_a_map() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "bitset")
+    let mut memory = mut arena.allocator()
+    let flags = BitSet.of([Mod.Meta, Mod.Shift, Mod.Alt])
+    let order = {
+        let mut digits = 0
+        for flag in flags { set digits = digits * 10 + int(flag) + 1 }
+        digits
+    }
+    assert(order == 134)   // Shift (tag 0), then Alt (2), then Meta (3)
+    let tags: Array[int] = flags.iter().map_into_array(&mut memory, { flag => int(flag) })
+    assert(tags.len() == 3 and tags[0] == 0 and tags[1] == 2 and tags[2] == 3)
+    assert(flags.iter().count() == 3)
+    let mut names = Map[BitSet[Mod], Str].with_cap(&mut memory, 4)
+    mut names.put(&mut memory, BitSet.of([Mod.Ctrl, Mod.Shift]), "ctrl+shift")
+    mut names.put(&mut memory, BitSet.one(Mod.Ctrl), "ctrl")
+    assert(names.get(BitSet.of([Mod.Shift, Mod.Ctrl])) == some("ctrl+shift"))
+    assert(names.get(BitSet.one(Mod.Alt)) == none)
+    assert(fmt(&mut memory, "${flags}") == "{Shift, Alt, Meta}")
+    assert(fmt(&mut memory, "${BitSet[Mod].empty()}") == "{}")
+}

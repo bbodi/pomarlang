@@ -1,0 +1,18 @@
+// free gives the tables back; a Map of own values hands every value out first, in the loop form.
+own struct Conn { fd: int }
+fn close(c: own Conn) { #unsafe forget(own c) }
+fn call_form(allocator: *mut mem::Allocator) {
+    let own m = Map[Str, own Conn].with_cap(mut allocator, 2)
+    free(own m, mut allocator)   // error: Map[Str, own Conn] holds own values: hand them out as the tables go
+}
+fn plain_loop(allocator: *mut mem::Allocator) {
+    let m = Map[Str, int].with_cap(mut allocator, 2)
+    for k, v in free(own m, mut allocator) {}   // error: Map[Str, int] is plain, nothing to hand out
+}
+fn early(allocator: *mut mem::Allocator) {
+    let own m = Map[Str, own Conn].with_cap(mut allocator, 2)
+    for k, c in free(own m, mut allocator) {
+        close(own c)
+        break   // error: break would leave the remaining own values unconsumed
+    }
+}

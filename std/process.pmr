@@ -1,0 +1,397 @@
+// Starts other programs, talks to them through pipes and waits for them.
+//
+//     import "std/process"
+//     let git = process::Cmd(mut allocator, "git", ["status", "--porcelain"])
+//     let o = #alloc process::Output.capture(mut allocator, mut stderr_allocator, &git) orelse err { ... }
+//     if not o.status.success() then println(Str.from_bytes(o.stderr))
+//
+//     let mut c = process::Cmd.program(mut allocator, "clangd")
+//     set c.stdin = process::Stdio.Pipe
+//     set c.stdout = process::Stdio.Pipe
+//     let own child = process::Child.spawn(mut allocator, &c) orelse err { ... }
+//     let own to = process::take_stdin(&mut child)      // an os::File: os::write, os::close
+//     let own from = process::take_stdout(&mut child)   // os::read, os::lines; may go to a thread
+//     ...
+//     os::close(own to)                                 // the child reads the end of its input
+//     process::wait(own child)
+//
+// The program receives its arguments exactly as given. There is no shell, so nothing is split, quoted or
+// expanded. To use a shell, write Cmd(mut allocator, "sh", ["-c", line]) and quote line yourself.
+//
+// Windows gives a child one command line instead of an argument list. The line starts with the program's path
+// as path::clean writes it (with backslashes, so cmd.exe does not read "/Windows" as switches), followed
+// by each argument quoted the way the C runtime reads it back. A program that parses its line in its own way
+// (cmd /c with a script) needs command_line instead, which is used as given, program word included.
+//
+// A Child is own: call wait on every path, so no child is left behind as a zombie. Its pipes are os::File
+// values that you take out of it; wait closes the ones still in it. A program that exits with a code other
+// than 0 is not an error: its Status says so.
+//
+// On linux and macos, spawning with a pipe makes this program ignore SIGPIPE. Writing to a child that has
+// ended then gives WriteFailed instead of killing this program. The child itself gets the default back.
+// On windows, a program name without an extension is looked for as .exe and .com, so run a .bat or .cmd
+// through cmd /c. A wasm build has no processes, so there Child.spawn, Status.run and Output.capture give
+// SpawnFailed.
+//
+// With group set, the child leads a process group of its own (a job object on windows), so kill and
+// terminate also end the programs it started: a shell's commands, a build's compilers. Without group they
+// reach the child alone, as Go's Process.Kill and Rust's Child::kill do.
+//
+// What differs by OS is in process_unix.pmr (with process_linux.pmr and process_macos.pmr),
+// process_windows.pmr and process_wasm.pmr. Each declares start, reap, stop, release, find_exe and PATH_SEP.
+
+import "std/os"
+#link("rt_out_flush") extern fn rt_out_flush()
+
+// The program was not found: its name is not on PATH, or no file exists at the path given.
+pub error NoProgram { program: Str }
+
+// The OS could not start the program. reason is the OS's message.
+pub error SpawnFailed { program: Str, reason: Str }
+
+// What Child.spawn, Status.run and Output.capture return when the program does not start.
+pub error SpawnError = NoProgram | SpawnFailed
+
+// A failure to start the child or to read one of its output streams.
+pub error CaptureError = SpawnError | os::OpFailed
+
+// Where one of the child's streams goes: this program's own, a pipe, or nowhere.
+// With Pipe, the Child holds this program's end of the pipe: get it with take_stdin, take_stdout or
+// take_stderr. Null is /dev/null (NUL on windows). Stdout is for stderr only: it sends stderr to the same
+// place as stdout, in order with it, like a shell's 2>&1.
+pub enum Stdio { Inherit, Pipe, Null, Stdout }
+
+fn merged(stdio: Stdio) -> bool {
+    if stdio as Stdio.{
+        Stdout => return true
+        else   => return false
+    }
+}
+
+// A program to run, with its arguments, working folder, environment and streams.
+// Make one with Cmd(...) and set the fields that differ.
+pub struct Cmd {
+    pub program:      Str,          // a path, or a name looked up on this program's PATH
+    pub args:         Array[Str],   // the arguments, not counting the program name
+    pub dir:          ?Str,         // the child's working folder, or none for this program's. A relative program path is relative to it
+    pub command_line: ?Str,         // windows only: the whole command line, program word included, used instead of program and args
+    pub env:          Array[Str],   // NAME=value entries, set on top of this program's environment
+    pub clear_env:    bool,         // when true, the child gets env and nothing else
+    pub stdin:        Stdio,
+    pub stdout:       Stdio,
+    pub stderr:       Stdio,
+    pub group:        bool,         // when true, the child leads a process group of its own, so kill and terminate end what it started too
+}
+
+// How a program ended. code is its exit code, or -1 when a signal ended it (linux and macos only), and
+// signal is then the signal number.
+pub struct Status { pub code: int, pub signal: int }
+
+// What Output.capture collected: the Status, and the child's standard output and standard error.
+pub struct Output { pub status: Status, pub stdout: Array[u8], pub stderr: Array[u8] }
+
+// A running program.
+// Child is own: call wait on every path.
+pub own struct Child {
+    pid:    int,
+    handle: int,    // the process handle under windows, 0 elsewhere
+    group:  int,    // the group kill and terminate signal: the pid on linux and macos, the job object under windows, 0 for none
+    done:   bool,   // reaped already by poll; status holds the result
+    status: Status,
+    stdin:  ?own os::File,
+    stdout: ?own os::File,
+    stderr: ?own os::File,
+}
+
+// What start gives: pid, handle, group and the parent's end of each pipe, -1 where there is none.
+struct Started { pid: int, handle: int, group: int, fds: [3]int }
+
+// A Cmd for the program and its arguments, which are copied into allocator.
+// All three streams are Inherit, and the working folder and environment are not changed.
+pub fn Cmd(allocator: *mut mem::Allocator, program: Str, args: []Str) -> Cmd {
+    let mut a = Array[Str].with_cap(mut allocator, args.len())
+    for x in args { mut a.push(mut allocator, x) }
+    return Cmd.with_fields(
+        program      = program,
+        args         = a,
+        dir          = none,
+        command_line = none,
+        env          = Array[Str].with_cap(mut allocator, 0),
+        clear_env    = false,
+        stdin        = Stdio.Inherit,
+        stdout       = Stdio.Inherit,
+        stderr       = Stdio.Inherit,
+        group        = false,
+    )
+}
+
+// A Cmd for the program with no arguments.
+// Cmd(allocator, name, []) cannot be written instead, because the empty list [] does not say its element type.
+pub fn Cmd.program(allocator: *mut mem::Allocator, name: Str) -> Cmd {
+    let none_yet = Array[Str].with_cap(mut allocator, 0)
+    return Cmd(mut allocator, name, none_yet)
+}
+
+// Appends one argument to cmd.args, growing it through allocator.
+pub fn arg(cmd: *mut Cmd, allocator: *mut mem::Allocator, argument: Str) {
+    if cmd.args.len() == cmd.args.cap() {
+        mut cmd.args.grow(mut allocator, max(8, 2 * cmd.args.cap()))
+    }
+    mut cmd.args.push(mut allocator, argument)
+}
+
+// Adds the setting name=value to cmd.env, growing it through allocator, so the child gets that variable.
+pub fn set_env(cmd: *mut Cmd, allocator: *mut mem::Allocator, name: Str, value: Str) {
+    if cmd.env.len() == cmd.env.cap() {
+        mut cmd.env.grow(mut allocator, max(8, 2 * cmd.env.cap()))
+    }
+    mut cmd.env.push(mut allocator, fmt(mut allocator, name, "=", value))
+}
+
+// Starts the program and returns the running Child.
+// Each stream set to Stdio.Pipe is open in the Child: take it out before wait, which closes any still there.
+// Anything this program printed before is flushed first, so it appears before the child's output.
+pub fn Child.spawn(allocator: *mut mem::Allocator, cmd: *Cmd) -> own Child | SpawnError {
+    // what we printed before the child goes out first, else it would show up after the child's output
+    #unsafe rt_out_flush()
+    let started = Started.start(mut allocator, cmd) orelse return
+    return Child(
+        pid    = started.pid,
+        handle = started.handle,
+        group  = started.group,
+        done   = false,
+        status = Status(code = 0, signal = 0),
+        stdin  = pipe_file(mut allocator, started.fds[0], "stdin", cmd.program),
+        stdout = pipe_file(mut allocator, started.fds[1], "stdout", cmd.program),
+        stderr = pipe_file(mut allocator, started.fds[2], "stderr", cmd.program),
+    )
+}
+
+fn pipe_file(allocator: *mut mem::Allocator, fd: int, which: Str, program: Str) -> ?own os::File {
+    if fd < 0 then return none
+    return some(#unsafe os::File.from_handle(fd, fmt(mut allocator, which, " of ", program)))
+}
+
+// Takes the pipe to the child's standard input out of the Child.
+// The caller owns the file: close it to tell the child its input has ended.
+// panics: stdin was not Stdio.Pipe, or was taken already
+pub fn take_stdin(child: *mut Child) -> own os::File {
+    let own file = take_value(&mut child.stdin) orelse panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)")
+    return file
+}
+
+// Takes the pipe from the child's standard output out of the Child.
+// The caller owns the file and must close it.
+// panics: stdout was not Stdio.Pipe, or was taken already
+pub fn take_stdout(child: *mut Child) -> own os::File {
+    let own file = take_value(&mut child.stdout) orelse {
+        panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)")
+    }
+    return file
+}
+
+// Takes the pipe from the child's standard error out of the Child.
+// The caller owns the file and must close it.
+// panics: stderr was not Stdio.Pipe, or was taken already
+pub fn take_stderr(child: *mut Child) -> own os::File {
+    let own file = take_value(&mut child.stderr) orelse {
+        panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)")
+    }
+    return file
+}
+
+// The child's process id.
+pub fn pid(child: *Child) -> int { return child.pid }
+
+// Ends the child at once, with SIGKILL on linux and macos and TerminateProcess on windows.
+// With group set, everything in the child's group ends too. Does nothing if poll has already seen the child
+// end. Call wait afterwards.
+pub fn kill(child: *mut Child) {
+    if not child.done {
+        stop(child.pid, child.handle, child.group, hard = true)
+    }
+}
+
+// Asks the child to end, as closing its terminal would. On linux and macos this sends SIGTERM, which a
+// program may catch to clean up before it exits, so wait may take a moment, and kill is the step after.
+// Windows has no such request, so there it calls TerminateProcess, the same as kill.
+// With group set, everything in the child's group is asked. Does nothing if poll has already seen the child
+// end.
+pub fn terminate(child: *mut Child) {
+    if not child.done {
+        stop(child.pid, child.handle, child.group, hard = false)
+    }
+}
+
+// Returns the child's Status if it has ended, or none while it still runs.
+// Never blocks. Call wait afterwards even when it returns a Status: wait releases the Child.
+pub fn poll(child: *mut Child) -> ?Status {
+    if child.done then return some(child.status)
+    if let status = Status.reap(child.pid, child.handle, block = false) {
+        set child.done   = true
+        set child.status = status
+        return some(status)
+    }
+    return none
+}
+
+// Waits for the child to end, closes the pipes still in the Child, ends the Child and returns its Status.
+// panics: the OS lost the child
+pub fn wait(child: own Child) -> Status {
+    // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
+    if let file = take_value(&mut child.stdin) {
+        os::close(own file)
+    }
+    if let file = take_value(&mut child.stdout) {
+        os::close(own file)
+    }
+    if let file = take_value(&mut child.stderr) {
+        os::close(own file)
+    }
+    let mut result = child.status
+    if not child.done {
+        let reaped = Status.reap(child.pid, child.handle, block = true) orelse {
+            panic("process::wait: the OS lost the child")
+        }
+        set result = reaped
+    }
+    release(child.handle, child.group)
+    #unsafe forget(own child)
+    return result
+}
+
+// Runs the program with the streams cmd sets, waits for it to end, and returns its Status.
+pub fn Status.run(allocator: *mut mem::Allocator, cmd: *Cmd) -> Status | SpawnError {
+    let own child = Child.spawn(mut allocator, cmd) orelse return
+    return wait(own child)
+}
+
+// Runs the program, waits for it, and returns its Status with everything it wrote to standard output and
+// standard error. cmd.stdout is replaced by a pipe; stdin is as cmd says (Inherit unless set).
+// With cmd.stderr set to Stdout, both streams come back in stdout, in order, and stderr is empty.
+// Both pipes are read while the child runs, so a child that fills one of them does not block.
+// cost: stdout goes in allocator and stderr in stderr_allocator; a buffer is freed when it is replaced by a
+// larger one and when an error ends the call
+pub fn Output.capture(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cmd:              *Cmd,
+) -> Output | CaptureError {
+    let mut piped = *cmd
+    set piped.stdout = Stdio.Pipe
+    if not merged(cmd.stderr) {
+        set piped.stderr = Stdio.Pipe
+    }
+    let own child = Child.spawn(mut allocator, piped) orelse return
+    if merged(cmd.stderr) {
+        let own both = take_stdout(&mut child)
+        let out = os::read_all(&mut both, mut allocator) orelse err {
+            os::close(own both)
+            kill(&mut child)
+            wait(own child)
+            return err
+        }
+        os::close(own both)
+        let status = wait(own child)
+        return Output(status = status, stdout = out, stderr = Array[u8].with_len(mut stderr_allocator, 0))
+    }
+    let own outp = take_stdout(&mut child)
+    let own errp = take_stderr(&mut child)
+    let drained = Drained.drain_both(mut allocator, mut stderr_allocator, own outp, own errp) orelse err {
+        kill(&mut child)
+        wait(own child)
+        return err
+    }
+    let status = wait(own child)
+    return Output(status = status, stdout = drained.stdout, stderr = drained.stderr)
+}
+
+struct Drained { stdout: Array[u8], stderr: Array[u8] }
+
+// one pipe's bytes so far; open until its end
+struct Collect { bytes: Array[u8], filled: int, open: bool }
+
+// Both pipes must be drained while the child runs, even if it fills stderr first.
+fn Drained.drain_both(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    out:              own os::File,
+    errs:             own os::File,
+) -> Drained | os::OpFailed {
+    let mut stdout = Collect(bytes = Array[u8].with_len(mut allocator, 4096), filled = 0, open = true)
+    let mut stderr = Collect(bytes = Array[u8].with_len(mut stderr_allocator, 4096), filled = 0, open = true)
+    let result = drain_pipes(mut allocator, mut stderr_allocator, &mut stdout, &mut stderr, &mut out, &mut errs)
+    os::close(own out)
+    os::close(own errs)
+    result orelse err {
+        stdout.bytes.free(mut allocator)
+        stderr.bytes.free(mut stderr_allocator)
+        return err
+    }
+    mut stdout.bytes.resize(mut allocator, stdout.filled)
+    mut stderr.bytes.resize(mut stderr_allocator, stderr.filled)
+    return Drained(stdout = stdout.bytes, stderr = stderr.bytes)
+}
+
+fn drain_pipes(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    stdout:           *mut Collect,
+    stderr:           *mut Collect,
+    out:              *mut os::File,
+    errs:             *mut os::File,
+) -> Nothing | os::OpFailed {
+    while stdout.open or stderr.open {
+        let ready = ready_pipes(out, errs, stdout.open, stderr.open)
+        if ready < 0 then return os::OpFailed(op = "poll", path = "child output")
+        if (ready & 1) != 0 {
+            collect(mut allocator, mut stdout, mut out) orelse return
+        }
+        if (ready & 2) != 0 {
+            collect(mut stderr_allocator, mut stderr, mut errs) orelse return
+        }
+    }
+}
+
+// reads what file has now into pipe, doubling pipe's buffer when it is full
+fn collect(allocator: *mut mem::Allocator, pipe: *mut Collect, file: *mut os::File) -> Nothing | os::OpFailed {
+    if pipe.filled == pipe.bytes.len() {
+        let mut more = Array[u8].with_len(mut allocator, 2 * pipe.bytes.len())
+        #unsafe mem::copy(&mut more[0], pipe.bytes.ptr(), pipe.filled)
+        pipe.bytes.free(mut allocator)
+        set pipe.bytes = more
+    }
+    let mut room = mut pipe.bytes.slice(pipe.filled, pipe.bytes.len())
+    let got = os::read(mut file, &mut room) orelse return
+    if got == 0 {
+        set pipe.open = false
+    }
+    set pipe.filled += got
+}
+
+// Returns the path of the program as Child.spawn would find it, or none.
+// A name that contains a slash (or a backslash) is taken as it is, if a file is there. Any other name is
+// searched for in the PATH entries in order, and the first match wins. On linux and macos the file must be
+// executable. On windows a name without an extension is tried as .exe and .com.
+pub fn which(allocator: *mut mem::Allocator, program: Str) -> ?Str {
+    if program.len() == 0 then return none
+    for i in 0..program.len() {
+        if (program.as_bytes()[i] == c'/') or (program.as_bytes()[i] == c'\\') {
+            return find_exe(mut allocator, "", program)   // '/' or '\'
+        }
+    }
+    let path = os::getenv(mut allocator, "PATH") orelse return
+    let mut entry_start = 0
+    while entry_start <= path.len() {
+        let mut entry_end = entry_start
+        while (entry_end < path.len()) and (path.as_bytes()[entry_end] != PATH_SEP) { set entry_end += 1 }
+        if entry_end > entry_start {
+            if let found = find_exe(mut allocator, path.slice(entry_start, entry_end), program) { return some(found) }
+        }
+        set entry_start = entry_end + 1
+    }
+    return none
+}
+
+// Reports whether the program exited with code 0 and no signal. Call it as status.success().
+pub fn success(status: Status) -> bool { return (status.code == 0) and (status.signal == 0) }

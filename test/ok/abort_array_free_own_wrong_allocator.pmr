@@ -1,0 +1,18 @@
+// free of an Array of own elements panics when the allocator is not the one that made the buffer.
+import "std/heap"
+own struct Conn { fd: int }
+fn close(conn: own Conn) { #unsafe forget(own conn) }
+
+#alloc fn main() {
+    let mut owner_heap = #alloc heap::Heap.create(1 * mem::MB, name = "owner")
+    let mut owner      = mut owner_heap.allocator()
+    let mut other_heap = #alloc heap::Heap.create(1 * mem::MB, name = "other")
+    let mut other      = mut other_heap.allocator()
+
+    let own conns = Array[own Conn].with_cap(&mut owner, 2)
+    mut conns.push(&mut owner, own Conn(fd = 1))
+    for conn in free(own conns, &mut other) {
+        close(own conn)
+    }
+    println("unreachable")
+}

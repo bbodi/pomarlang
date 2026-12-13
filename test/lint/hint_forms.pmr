@@ -1,0 +1,55 @@
+// The fixes warnings print, each in the form that compiles
+struct Unit { health: int }
+#unsafe let mut rows: Array[int] = []
+
+// bit flags count up from 0 or 1 and go on with the next bit: no enum
+let BLOCK_OPENER = 0x01
+let BLOCK_CLOSER = 0x02
+let BLOCK_BOTH   = 0x03
+let MOD_NONE     = 0
+let MOD_CTRL     = 1
+let MOD_CMD      = 2
+let MOD_SHIFT    = 4
+
+// a family that goes on past a gap is a format's codes: no enum
+let TYPE_BOOL  = 1
+let TYPE_INT   = 2
+let TYPE_FLOAT = 3
+let TYPE_TIME  = 7
+
+fn heal(units: *mut Array[*mut Unit]) {
+    for i in 0..units.len() { set units[i].health = 10 }
+}
+
+// a constant tested by two ifs: both run, which a switch cannot say, so no warning
+fn flags(kind: int) -> int {
+    let mut out = 0
+    if (kind == 1) or (kind == 2) { set out += 1 }
+    if kind == 2 { set out += 2 }
+    if kind == 3 { set out += 4 }
+    return out
+}
+
+// the chain starts at an else if: the switch goes in its else
+fn rank(level: int, word: Str) -> int {
+    if level == 9 {
+        return 0
+    } else if word == "a" {
+        return 1
+    } else if word == "b" {
+        return 2
+    } else if word == "c" {
+        return 3
+    }
+    return 4
+}
+
+fn label() -> ?Str { return none }
+
+fn main() {
+    clear(#unsafe &mut rows)
+    println((label() orelse "?").equal("x"))
+    let absent = mem::null[u8]()
+    println(mem::is_null(absent), absent == mem::no_addr())
+    println(BLOCK_OPENER + BLOCK_CLOSER + BLOCK_BOTH + MOD_NONE + MOD_CTRL + MOD_CMD + MOD_SHIFT + TYPE_BOOL + TYPE_INT + TYPE_FLOAT + TYPE_TIME, heal, flags(1), rank(1, "a"))
+}

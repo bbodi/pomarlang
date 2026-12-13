@@ -1,0 +1,50 @@
+// Regression checks for call-site mutation visibility and read-only laundering.
+struct Band { target: *mut int }
+
+fn wreck_array(mut items: Array[int]) {
+    set items[0] = 99
+}
+
+fn write_band(mut band: Band) {
+    set *band.target = 7
+}
+
+fn launder_iflet(maybe: ?Band) {
+    if let mut band = maybe {   // error: read-only value cannot be stored as Band
+        set *band.target = 1
+    }
+}
+
+fn launder_get(bands: Array[Band]) -> Band {
+    return bands.get(0)   // error: read-only value cannot be stored as Band
+}
+
+fn launder_map_key(allocator: *mut mem::Allocator, table: *mut Map[Band, int], band: Band) {
+    mut table.put(mut allocator, band, 1)   // error: read-only value cannot be stored as Band
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "sound")
+    let mut memory = mut arena.allocator()
+
+    let ro_items = Array[int].with_len(&mut memory, 2)
+    wreck_array(ro_items)   // error: read-only
+
+    let mut mut_items = Array[int].with_len(&mut memory, 2)
+    set mut_items[0] = 1
+    wreck_array(mut_items)   // error: write wreck_array(mut mut_items)
+
+    let mut value = 1
+    let ro_band   = Band(target = &mut value)
+    write_band({ ro_band })   // error: read-only value cannot be passed to a mut parameter
+    write_band(if true then ro_band else ro_band)   // error: read-only value cannot be passed to a mut parameter
+
+    let mut mut_band = Band(target = &mut value)
+    write_band({ mut_band })   // error: write write_band(mut
+
+    let mut table = Map[Band, int].with_cap(&mut memory, 4)
+    launder_map_key(&mut memory, &mut table, ro_band)
+    launder_iflet(some(Band(target = &mut value)))
+    let bands = Array[Band].with_cap(&mut memory, 1)
+    let _     = launder_get(bands)
+}

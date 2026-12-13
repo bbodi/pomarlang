@@ -1,0 +1,247 @@
+import "std/utf8"
+
+// ---- scrolling ----
+
+// How far a viewport is scrolled: top is the first row shown.
+// Start with ScrollState().
+pub struct ScrollState { pub top: int }
+
+// A new viewport state, scrolled to the top.
+pub fn ScrollState() -> ScrollState { return ScrollState.with_fields(top = 0) }
+
+// A scrolling view of total rows in r, starting at row state.top. Returns the rect to draw the rows in:
+// row i goes at y = inner.y + (i - state.top).
+// When the viewport has the focus, up and down (k, j) scroll by a row, pgup and pgdown (b, space) by a page,
+// and home and end (g, G) go to the ends. The wheel scrolls three rows at a time when the pointer is over r.
+// When the rows do not fit in r, a scrollbar takes r's right column and the returned rect is one column narrower.
+pub fn viewport(frame: *mut Frame, r: Rect, total: int, state: *mut ScrollState) -> Rect {
+    let focused = focusable(mut frame, r)
+    let page    = max(r.h - 1, 1)
+    if focused {
+        if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+            set state.top -= 1
+        } else if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+            set state.top += 1
+        } else if pressed(mut frame, Key.PageUp) or pressed(mut frame, Key.B) {
+            set state.top -= page
+        } else if pressed(mut frame, Key.PageDown) or pressed(mut frame, Key.Space) {
+            set state.top += page
+        } else if pressed(mut frame, Key.Home) or pressed(mut frame, Key.G) {
+            set state.top = 0
+        } else if pressed(mut frame, Key.End) or pressed(mut frame, Key.G, shift = true) {
+            set state.top = total
+        }
+    }
+    set state.top += wheel(mut frame, r) * 3
+    set state.top = clamp(state.top, 0, max(total - r.h, 0))
+    if total <= r.h then return r
+    scrollbar(mut frame, r, state.top, total, r.h)
+    return Rect(x = r.x, y = r.y, w = max(r.w - 1, 0), h = r.h)
+}
+
+// Draws text wrapped to the width of r, in a viewport that scrolls: for help, a log, a preview.
+// When the text does not fit in r, the scrollbar's column is left out of the width it wraps to.
+// With ansi, the text's SGR sequences color it (see spans_from_ansi, with style as the base) and its other escape
+// sequences are dropped: for the output of a command.
+// cost: the wrapped lines in allocator, each frame; with ansi the spans and the laid out text of the whole text
+pub fn pager(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    text:      Str,
+    state:     *mut ScrollState,
+    style: Style = Style(),
+    ansi:  bool  = false,
+) {
+    if ansi {
+        ansi_pager(mut frame, mut allocator, r, text, mut state, style)
+        return
+    }
+    let mut lines = wrapped(mut allocator, text, r.w)
+    if len(lines) > r.h {
+        set lines = wrapped(mut allocator, text, r.w - 1)
+    }
+    let inner = viewport(mut frame, r, len(lines), mut state)
+    for i in state.top..min(state.top + inner.h, len(lines)) {
+        put_in(mut frame, inner.x, inner.y + (i - state.top), lines[i], style, inner)
+    }
+}
+
+// the pager over text with escape sequences: its SGR state runs on across lines, so it reads the whole text
+fn ansi_pager(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    text:      Str,
+    state:     *mut ScrollState,
+    style:     Style,
+) {
+    let items = spans_from_ansi(mut allocator, text, base = style)
+    let mut lay = Laid.lay_out(mut allocator, items, max(r.w, 1))
+    if len(lay.lines) > r.h {
+        set lay = Laid.lay_out(mut allocator, items, max(r.w - 1, 1))
+    }
+    let inner = viewport(mut frame, r, len(lay.lines), mut state)
+    for i in state.top..min(state.top + inner.h, len(lay.lines)) {
+        draw_line(mut frame, lay.glyphs, items, lay.lines[i], inner.x, inner.y + (i - state.top), inner)
+    }
+}
+
+fn wrapped(allocator: *mut mem::Allocator, text: Str, w: int) -> Array[Str] {
+    let mut row_count = 0
+    for _ in lines_of(text, max(w, 1)) { set row_count += 1 }
+    let mut lines = Array[Str].with_cap(mut allocator, row_count)
+    for line in lines_of(text, max(w, 1)) { mut lines.push(mut allocator, line) }
+    return lines
+}
+
+// Reads the mouse wheel over r: -1 for up, 1 for down, and 0 for anything else or when a widget already
+// took the event.
+// When it returns -1 or 1, it takes the event.
+pub fn wheel(frame: *mut Frame, r: Rect) -> int {
+    if frame.used then return 0
+    let input_event = frame.event orelse return 0
+    if input_event as Event.Mouse {
+        if not contains(r, input_event.x, input_event.y) then return 0
+        if input_event.kind == MouseKind.WheelUp {
+            set frame.used = true
+            return -1
+        }
+        if input_event.kind == MouseKind.WheelDown {
+            set frame.used = true
+            return 1
+        }
+    }
+    return 0
+}
+
+// ---- a log ----
+
+// The last lines of a log: at most cap lines, kept in one byte buffer that is made with the Log.
+// push copies each line in, so the line can come from any arena. When there are cap lines, or the bytes
+// are full, the oldest lines are dropped.
+// Make it with Log(...) where it lasts, in the program's state, and not in a frame's arena.
+pub struct Log {
+    cap: int,
+    // lines pushed ever, and the first one still kept: line k is in slot k % cap
+    total: int,
+    first: int,
+    // the kept lines, oldest first, in bytes[starts[first % cap]..used]
+    bytes:  Array[u8],
+    used:   int,
+    starts: Array[int],
+    lens:   Array[int],
+}
+
+// An empty log for the last cap lines (at least 1), with room bytes of text. A room of 0 means cap * 128 bytes.
+// cost: once, room bytes and two ints per line in allocator; scratch remains until the allocator is reset or freed
+pub fn Log(allocator: *mut mem::Allocator, cap: int, room: int = 0) -> Log {
+    let capacity = max(cap, 1)
+    return Log.with_fields(
+        cap    = capacity,
+        total  = 0,
+        first  = 0,
+        bytes  = Array[u8].with_len(mut allocator, if room > 0 then room else capacity * 128),
+        used   = 0,
+        starts = Array[int].with_len(mut allocator, capacity),
+        lens   = Array[int].with_len(mut allocator, capacity),
+    )
+}
+
+// Adds a copy of line at the end, dropping the oldest lines when the log is full.
+// A line longer than the log's bytes is cut to fit.
+// Do not push a line taken from the log itself with get, because pushing can move the bytes it points to:
+// clone it first.
+// cost: no allocation; when the line does not fit after the others, the kept bytes move to the front, O(room)
+pub fn push(log: *mut Log, line: Str) {
+    let room   = log.bytes.len()
+    let fitted = if line.len() > room then line.slice(0, utf8::floor_boundary(line, room)) else line
+    if (log.total - log.first) == log.cap {
+        set log.first += 1
+    }
+    if (log.used + fitted.len()) > room {
+        while (log.first < log.total) and (((log.used - log.starts[log.first % log.cap]) + fitted.len()) > room) {
+            set log.first += 1
+        }
+        let from = if log.first < log.total then log.starts[log.first % log.cap] else log.used
+        shift_down(&mut log.bytes, from, log.used - from)
+        set log.used -= from
+        for k in log.first..log.total { set log.starts[k % log.cap] -= from }
+    }
+    for i in 0..fitted.len() { set log.bytes[log.used + i] = fitted.as_bytes()[i] }
+    set log.starts[log.total % log.cap] = log.used
+    set log.lens[log.total % log.cap]   = fitted.len()
+    set log.used  += fitted.len()
+    set log.total += 1
+}
+
+// How many lines the log holds now.
+pub fn len(log: *Log) -> int { return log.total - log.first }
+
+// The line at index, where 0 is the oldest. It is a view into the log's bytes, not a copy,
+// and is valid until the log is pushed to or cleared.
+// panics: index is below 0 or not below log.len()
+pub fn get(log: *Log, index: int) -> Str {
+    if (index < 0) or (index >= log.len()) {
+        panic("Log get: index ", index, " out of range for ", log.len(), " lines")
+    }
+    let slot = (log.first + index) % log.cap
+    return Str.from_bytes(log.bytes.slice(log.starts[slot], log.starts[slot] + log.lens[slot]))
+}
+
+// Drops every line.
+pub fn clear(log: *mut Log) {
+    set log.total = 0
+    set log.first = 0
+    set log.used  = 0
+}
+
+// Where a log view is: top is the first line shown, and follow says whether the view sticks to the newest line.
+// Start with LogState().
+pub struct LogState { pub top: int, pub follow: bool, seen: int }
+
+// A new log view state: at the end, following new lines.
+pub fn LogState() -> LogState { return LogState.with_fields(top = 0, follow = true, seen = 0) }
+
+// Draws the log in r, one line per row, cut at r's right edge, inside a viewport.
+// It scrolls like viewport does: up and down, pgup, pgdown, home, end, the wheel, and a scrollbar.
+// While the view is at the end it follows new lines. Scrolling up stops that, and scrolling back to the end
+// starts it again.
+// With ansi, each line's SGR sequences color it (see spans_from_ansi, with style as the base) and its other
+// escape sequences are dropped. Each line starts again from style.
+// cost: no allocation; with ansi, the escape sequences of the lines shown are read each frame
+pub fn log_view(
+    frame: *mut Frame,
+    r:     Rect,
+    log:   *Log,
+    state: *mut LogState,
+    style: Style = Style(),
+    ansi:  bool  = false,
+) {
+    let line_count = log.len()
+    if not state.follow {
+        // lines dropped off the front since the last frame move the others up
+        set state.top = max(state.top - max(log.first - state.seen, 0), 0)
+    }
+    set state.seen = log.first
+    if state.follow {
+        set state.top = max(line_count - r.h, 0)
+    }
+    let mut scroll = ScrollState.with_fields(top = state.top)
+    let inner        = viewport(mut frame, r, line_count, &mut scroll)
+    set state.top    = scroll.top
+    set state.follow = scroll.top >= max(line_count - r.h, 0)
+    for i in state.top..min(state.top + inner.h, line_count) {
+        let y = inner.y + (i - state.top)
+        if not ansi {
+            put_in(mut frame, inner.x, y, log.get(i), style, inner)
+            continue
+        }
+        let mut reader = AnsiReader.over(log.get(i), style)
+        let mut x      = inner.x
+        loop {
+            let run = mut reader.next_run() orelse break
+            set x   = put_in(mut frame, x, y, run.text, run.style, inner)
+        }
+    }
+}

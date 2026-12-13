@@ -1,0 +1,88 @@
+// C shapes with a pomar form get a warning that names the form; test/run.sh compares with c_shapes.expected
+enum Kind { Mesh, Light, Camera, Empty }
+enum Shape { Dot, Circle: f64, Box { side: f64 } }
+let IDLE    = 0
+let RUNNING = 1
+let DONE    = 2
+let KB_SIZE = 1024
+let MB_SIZE = 1048576
+let FLAG_A  = 1
+let FLAG_B  = 2
+let FLAG_C  = 4
+
+fn word(state: int) -> Str {
+    if state == IDLE {
+        return "idle"
+    } else if state == RUNNING {
+        return "running"
+    } else if state == DONE {
+        return "done"
+    }
+    return "?"
+}
+fn code(name: Str) -> int {
+    if name == "idle" then return 0
+    if name == "running" then return 1
+    if name.equal("done") then return 2
+    return -1
+}
+fn label(kind: Kind) -> Str {
+    return if kind == Kind.Mesh then "mesh" else if kind == Kind.Light then "light" else if kind == Kind.Camera then "camera" else "-"
+}
+fn area(shape: Shape) -> f64 {
+    if shape as Shape.Dot {
+        return 0.0
+    } else if shape as Shape.Circle {
+        return shape.value * shape.value * 3.0
+    } else if shape as Shape.Box {
+        return shape.side * shape.side
+    }
+    return 0.0
+}
+fn quiet(state: int, name: Str) -> int {
+    let by_case = if state == {
+        IDLE => 0
+        RUNNING => 1
+        else => 2
+    }
+    if state == IDLE or state == DONE {
+        return by_case
+    } else if name == "x" {
+        return 1
+    }
+    return if name == { "a" => 1, "b" => 2, else => 3 }
+}
+fn draw(name: Str, bold: bool, wide: bool) -> int { return if bold and wide then name.len() else 0 }
+fn toggle(on: bool) -> bool { return not on }
+fn mark(on: bool, name: Str) -> int { return if on then name.len() else 0 }
+fn kept(mode: Str) -> bool { return mode.len() > 0 and mode != "direct" and mode != "systemd" and mode != "launchd" }
+fn done(key: Str) -> bool { return key == "q" or key == "esc" or key == "enter" }
+fn quit(key: Str) -> bool { return if key == { "q", "esc", "enter" => true, else => false } }
+struct Pen { width: int }
+fn thick(pen: Pen, on: bool) -> int { return if on then pen.width else 0 }
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut memory = mut arena.allocator()
+    let mut items = Array[int].with_cap(&mut memory, 8)
+    push(&mut items, &mut memory, 3)
+    mut items.push(&mut memory, 4)
+    clear(&mut items)
+    let mut text = String.with_cap(&mut memory, 16)
+    push_str(&mut text, &mut memory, "ab")
+    println(text.as_str() == "ab", " ", text == "ab", " ", equal("a", "b"))
+    println(draw("x", true, false), " ", draw("x", bold = true, wide = false), " ", toggle(true))
+    let other = "ab"
+    println(other == text.as_str(), " ", text.as_str() == text.as_str(), " ", mark(true, "x"), " ", kept("x"), " ", done("q"), " ", quit("q"))
+    let pen = Pen(width = 2)
+    println(pen.thick(true), " ", word(1), " ", code("done"), " ", label(Kind.Light), " ", area(Shape.Dot))
+    let count = 3
+    let ratio = #cast(f64, count)
+    let small = #cast(u8, count) + u8(#cast(f32, count)) + u8(#cast(f32, ratio))
+    let nothing: *u8 = #cast(*u8, 0)
+    println(ratio, " ", small, " ", mem::is_null(nothing), " ", quiet(0, "a"), " ", KB_SIZE + MB_SIZE + FLAG_A + FLAG_B + FLAG_C)
+    let mut rounds = 0
+    while true {
+        set rounds += 1
+        if rounds > 2 { break }
+    }
+}

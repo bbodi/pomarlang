@@ -1,0 +1,109 @@
+// raylib: a ring of bobbing cubes seen by an orbiting 3D camera, with a 2D overlay.
+// Left/right arrows (or A/D) change the orbit speed, space pauses, Escape or closing the window quits.
+//
+//   ./build/pomar run examples/vendor/raylib.pmr
+//   ./build/pomar run examples/vendor/raylib.pmr -- --frames 120   (quit after 120 frames)
+import "std/os"
+import "vendor/raylib"
+import "vendor/raylib/raymath"
+
+let CUBES    = 12
+let TAU: f32 = 6.2831853
+
+fn vector3(x: f32, y: f32, z: f32) -> raylib::Vector3 {
+    return raylib::Vector3(x = x, y = y, z = z)
+}
+
+#alloc fn main() {
+    let mut scene_memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "scene_memory")
+    let mut scene_memory       = mut scene_memory_arena.allocator()
+    // the overlay's text, freed at the start of each frame
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+
+    let argv             = os::args()
+    let max_frames: ?int = if (argv.len() >= 2) and (argv[0] == "--frames") then argv[1].parse_int() else none
+
+    #unsafe raylib::set_config_flags(raylib::FLAG_MSAA_4X_HINT | raylib::FLAG_VSYNC_HINT)
+    #alloc raylib::init_window(&mut scene_memory, 960, 600, "pomarlang + raylib")
+    #unsafe raylib::set_target_fps(60)
+
+    let mut cam = raylib::Camera3D(
+        position   = vector3(10.0, 6.0, 10.0),
+        target     = vector3(0.0, 1.0, 0.0),
+        up         = vector3(0.0, 1.0, 0.0),
+        fovy       = 45.0,
+        projection = raylib::CAMERA_PERSPECTIVE,
+    )
+    let mut angle: f32   = 0.0
+    let mut speed: f32   = 0.4
+    let mut paused       = false
+    let mut elapsed: f32 = 0.0
+    let mut frames       = 0
+
+    while (some(frames) != max_frames) and not #unsafe raylib::window_should_close() {
+        mut frame_memory_arena.free_all()
+        let mut frame_memory = mut frame_memory_arena.allocator()
+        let delta_time = #unsafe raylib::get_frame_time()
+        if #unsafe raylib::is_key_pressed(raylib::KEY_SPACE) {
+            set paused = not paused
+        }
+        if #unsafe raylib::is_key_down(raylib::KEY_RIGHT) or #unsafe raylib::is_key_down(raylib::KEY_D) {
+            set speed = speed + delta_time
+        }
+        if #unsafe raylib::is_key_down(raylib::KEY_LEFT) or #unsafe raylib::is_key_down(raylib::KEY_A) {
+            set speed = speed - delta_time
+        }
+        if not paused {
+            set angle   = angle + (speed * delta_time)
+            set elapsed = elapsed + delta_time
+        }
+        set cam.position = vector3(12.0 * cos(angle), 5.0 + (2.0 * sin(angle * 0.5)), 12.0 * sin(angle))
+
+        #unsafe raylib::begin_drawing()
+        #unsafe raylib::clear_background(raylib::RAYWHITE)
+
+        #unsafe raylib::begin_mode3d(cam)
+        #unsafe raylib::draw_grid(24, 1.0)
+        for i in 0..CUBES {
+            let angle = (TAU * f32(i)) / f32(CUBES)
+            let h     = 1.5 + sin((elapsed * 2.0) + angle)
+            let hue   = (360.0 * f32(i)) / f32(CUBES)
+            let col   = #unsafe raylib::color_from_hsv(hue, 0.7, 0.9)
+            let pos   = vector3(6.0 * cos(angle), h / 2.0, 6.0 * sin(angle))
+            #unsafe raylib::draw_cube(pos, 1.2, h, 1.2, col)
+            #unsafe raylib::draw_cube_wires(pos, 1.2, h, 1.2, raylib::DARKGRAY)
+        }
+        #unsafe raylib::draw_sphere(vector3(0.0, 1.0, 0.0), 1.0, raylib::MAROON)
+        #unsafe raylib::end_mode3d()
+
+        // the camera's distance from the origin, through raymath
+        let dist = #unsafe raymath::vector3_length(cam.position)
+        raylib::draw_text(
+            &mut frame_memory,
+            fmt(&mut frame_memory, "FPS ", #unsafe raylib::get_fps()),
+            12,
+            10,
+            24,
+            raylib::DARKGREEN,
+        )
+        raylib::draw_text(
+            &mut frame_memory,
+            fmt(&mut frame_memory, "orbit speed ", speed, "  distance ", dist),
+            12,
+            40,
+            18,
+            raylib::DARKGRAY,
+        )
+        raylib::draw_text(
+            &mut frame_memory,
+            if paused then "paused (space)" else "space pauses, arrows steer",
+            12,
+            66,
+            18,
+            raylib::GRAY,
+        )
+        #unsafe raylib::end_drawing()
+        set frames += 1
+    }
+    #unsafe raylib::close_window()
+}

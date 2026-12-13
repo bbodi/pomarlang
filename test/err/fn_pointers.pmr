@@ -1,0 +1,20 @@
+fn each2(xs: []int, body: #block(x: int)) { for x in xs { body(x) } }
+fn gen[T](x: T) -> T { return x }
+#unsafe fn raw(p: *u8) -> int { return int(*p) }
+#link("abs") extern fn c_abs(x: i32) -> i32
+fn id(x: int) -> int { return x }
+struct S { f: *fn(int) -> int }
+extern fn cb(f: *fn(int) -> int)   // error: can't cross to C, use *#unsafe fn(...)
+fn main() {
+    let a: *fn([]int, #block(x: int)) = each2   // error: a *fn cannot take a #block
+    let b = gen                                 // error: gen is generic
+    let c = raw
+    c(&[1]u8[7][0])                             // error: calling a *#unsafe fn requires #unsafe
+    let d = c_abs                               // error: c_abs is an extern
+    let e: *fn(int) -> int = id
+    e(1, 2)                                     // error: the function takes 1 argument, not 2
+    e(x = 1)                                    // error: positional arguments only
+    let f: *fn(Str) -> int = id                 // error: expected *fn(Str) -> int, found *fn(int) -> int
+    let n = 3
+    n(1)                                        // error: n is not a function
+}

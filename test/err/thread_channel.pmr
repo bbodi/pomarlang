@@ -1,0 +1,38 @@
+// Channel messages are bit copies; ownership and iterator shape remain checked. A channel of own messages
+// is own: it is not copied, a message goes in with own and comes out to be consumed, consume ends it.
+import "std/thread"
+
+own struct File { fd: int }
+fn close(file: own File) { #unsafe forget(own file) }
+struct Holder { files: thread::Channel[own File] }   // error: own field in plain struct, declare own struct Holder
+struct Msg { text: Str }
+struct Ptr { p: *int }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let a = thread::Channel[own File].make(&mut memory, 4)             // error: Channel[own File] is own, write let own a
+    let own dropped = thread::Channel[own File].make(&mut memory, 4)   // error: Channel[own File] is consumed by: for message in consume(own ...)
+    let own shared  = thread::Channel[own File].make(&mut memory, 4)
+    let own copy    = shared                                           // error: Channel[own File] is own, write own shared
+    let own file    = File(fd = 1)
+    shared.send(file)                                                  // error: File is own, write own file
+    shared.recv()                                                      // error: result not consumed
+    for message in shared { println(message.fd) }                      // error: message not consumed at end of scope
+    for message in consume(own shared) {
+        close(own message)
+        break   // error: break would leave the remaining own values unconsumed
+    }
+    shared.close()                                         // error: use of consumed
+    let plain = thread::Channel[int].make(&mut memory, 4)
+    for number in consume(own plain) { println(number) }   // error: Channel[int] is plain, nothing to consume
+    let b = thread::Channel[Msg].make(&mut memory, 4)
+    let c = thread::Channel[Msg].make(&mut memory, 4)
+    let d = thread::Channel[Ptr].make(&mut memory, 4)
+    let x = 5
+    d.send(Ptr(p = &x))                                    // error: this points into a local variable
+    c.each({ m => println(m.text) })                       // error: each hands out each element
+    let e = thread::Channel[int].make(&mut memory, 2)
+    for mut v in &mut e {}                                 // error: for mut cannot write into Channel[int]
+    for i, v in e {}                                       // error: for over a Channel gives one variable
+}

@@ -1,0 +1,47 @@
+// A Map filled to capacity, overwritten, partly removed and refilled; int and Str keys; get on missing keys.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut table        = Map[int, int].with_cap(&mut memory, 200)
+    for i in 0..200 { put(&mut table, &mut memory, i * 7, i) }
+    println("len ", table.len())
+    let mut ok = 0
+    for i in 0..200 {
+        if (table.get(i * 7) orelse -1) == i {
+            set ok += 1
+        }
+    }
+    println("all found ", ok)
+    println("missing ", table.has(1), " ", table.get(1399) orelse -1)
+    for i in 0..200 { put(&mut table, &mut memory, i * 7, i * 2) }
+    println("len after overwrite ", table.len(), " ", table.get(7 * 100) orelse -1)
+    for i in 0..100 { remove(&mut table, i * 7) }
+    println("len after remove ", table.len(), " gone ", table.has(0), " kept ", table.has(700))
+    for i in 1000..1100 { put(&mut table, &mut memory, i, i) }
+    println("len after refill ", table.len())
+    let mut sum = 0
+    for k, value in table { set sum += value }
+    println("sum ", sum)
+    let old = put(&mut table, &mut memory, 1000, 5) orelse -1
+    mut table.grow(&mut memory, 256)
+    let fresh = put(&mut table, &mut memory, 5000000, 5) orelse -1
+    println("old ", old, " fresh ", fresh)
+    let words = {
+        let mut words = Map[Str, int].with_cap(&mut memory, 8)
+        put(&mut words, &mut memory, "a",  1)
+        put(&mut words, &mut memory, "",   2)
+        put(&mut words, &mut memory, "aa", 3)
+        words
+    }
+    println(
+        words.get("a") orelse 0,
+        " ",
+        words.get("") orelse 0,
+        " ",
+        words.get("aa") orelse 0,
+        " ",
+        words.get("b") orelse 0,
+    )
+    let key = fmt(&mut memory, "a", "a")
+    println("built key ", words.get(key) orelse 0)
+}

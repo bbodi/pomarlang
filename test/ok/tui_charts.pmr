@@ -1,0 +1,197 @@
+// the canvas, charts and line gauge on a headless terminal: the braille canvas, bar and group charts, line and scatter charts, gauge
+import "std/tui"
+
+fn show(allocator: *mut mem::Allocator, terminal: *tui::Terminal, label: Str) {
+    println("== ", label)
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn canvases(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 6, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let mut canvas   = tui::Canvas(mut allocator, 8, 3)
+    println("dots ", canvas.dots_w, "x", canvas.dots_h)
+    tui::plot(&mut canvas,  0,  0)
+    tui::plot(&mut canvas,  1,  3)
+    tui::plot(&mut canvas, 99, 99)
+    tui::plot(&mut canvas, -1,  0)
+    println(
+        tui::plotted(&canvas, 0, 0),
+        " ",
+        tui::plotted(&canvas, 1, 0),
+        " ",
+        tui::plotted(&canvas, 1, 3),
+        " ",
+        tui::plotted(&canvas, 99, 99),
+    )
+    mut canvas.rect(2, 0, 8, 6)
+    mut canvas.line(10, 0, 15, 11, style = tui::Style().fg(tui::RED))
+    mut canvas.circle(12, 6, 4, style = tui::Style().fg(tui::CYAN))
+    tui::draw_canvas(&mut frame, tui::Rect(x = 1, y = 1, w = 8, h = 3), &canvas)
+    mut canvas.clear()
+    mut canvas.rect(0, 0, 3, 5, fill = true)
+    tui::draw_canvas(&mut frame, tui::Rect(x = 10, y = 1, w = 8, h = 3), &canvas)
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "canvas")
+    tui::close(own terminal)
+}
+
+fn bars(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 36, 9, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let items = [
+        tui::Bar(label = "mon", value = 3.0,  style = tui::Style().fg(tui::GREEN)),
+        tui::Bar(label = "tue", value = 8.0,  style = tui::Style().fg(tui::GREEN)),
+        tui::Bar(label = "wed", value = 5.5,  style = tui::Style()),
+        tui::Bar(label = "thu", value = 0.0,  style = tui::Style()),
+        tui::Bar(label = "fri", value = 10.0, style = tui::Style().fg(tui::RED)),
+    ]
+    tui::bar_chart(&mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 24, h = 9), items)
+    // narrower than the bars: the last ones are left out
+    tui::bar_chart(
+        &mut frame,
+        mut allocator,
+        tui::Rect(x = 24, y = 0, w = 12, h = 9),
+        items,
+        bar_w     = 2,
+        max_value = 20.0,
+    )
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "bars")
+    tui::close(own terminal)
+}
+
+fn groups(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 34, 10, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let group_data = [
+        tui::BarGroup(
+            label = "Q1",
+            bars  = clone(mut allocator, [
+                tui::Bar(label = "a", value = 4.0, style = tui::Style().fg(tui::BLUE)),
+                tui::Bar(label = "b", value = 7.0, style = tui::Style().fg(tui::MAGENTA)),
+            ]),
+        ),
+        tui::BarGroup(
+            label = "Q2",
+            bars  = clone(mut allocator, [
+                tui::Bar(label = "a", value = 9.0, style = tui::Style().fg(tui::BLUE)),
+                tui::Bar(label = "b", value = 2.5, style = tui::Style().fg(tui::MAGENTA)),
+            ]),
+        ),
+        tui::BarGroup(
+            label = "Q3",
+            bars  = clone(mut allocator, [
+                tui::Bar(label = "a", value = 6.0, style = tui::Style().fg(tui::BLUE)),
+                tui::Bar(label = "b", value = 1.0, style = tui::Style().fg(tui::MAGENTA)),
+            ]),
+        ),
+    ]
+    tui::group_chart(&mut frame, mut allocator, frame.area, group_data, bar_w = 3)
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "groups")
+    tui::close(own terminal)
+}
+
+fn lines(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 44, 14, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let up_points = {
+        let mut up_buf = Array[tui::Point].with_cap(mut allocator, 8)
+        for i in 0..8 { push(&mut up_buf, mut allocator, tui::Point(x = f64(i), y = f64(i) * 1.5)) }
+        up_buf
+    }
+    let mut wave = Array[tui::Point].with_cap(mut allocator, 40)
+    let mut dots = Array[tui::Point].with_cap(mut allocator, 8)
+    for i in 0..40 {
+        push(&mut wave, mut allocator, tui::Point(x = f64(i) * 0.175, y = 5.0 + (4.0 * sin(f64(i) * 0.4))))
+    }
+    for i in 0..5 { push(&mut dots, mut allocator, tui::Point(x = f64(i) + 1.5, y = 11.0 - f64(i))) }
+    let data = [
+        tui::Dataset(
+            name   = "rise",
+            points = up_points,
+            style  = tui::Style().fg(tui::YELLOW),
+            kind   = tui::ChartKind.Line,
+        ),
+        tui::Dataset(name = "wave", points = wave, style = tui::Style().fg(tui::CYAN), kind = tui::ChartKind.Line),
+        tui::Dataset(name = "dots", points = dots, style = tui::Style().fg(tui::RED), kind = tui::ChartKind.Scatter),
+    ]
+    let mut x = tui::Axis(mut allocator, 0.0, 7.0)
+    set x.title = "time (s)"
+    let mut y = tui::Axis(mut allocator, 0.0, 12.0)
+    set y.title  = "load"
+    set y.labels = ["0", "4", "8", "12"]
+    tui::line_chart(&mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 44, h = 14), data, &x, &y)
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "line chart")
+    // no titles, no names, a plot too small to draw
+    let mut g = tui::Frame(mut allocator, &mut terminal)
+    let plain = [tui::Dataset(name = "", points = up_points, style = tui::Style(), kind = tui::ChartKind.Scatter)]
+    tui::line_chart(
+        &mut g,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 20, h = 6),
+        plain,
+        &tui::Axis(mut allocator, 0.0, 7.0),
+        &tui::Axis(mut allocator, 0.0, 10.5),
+    )
+    tui::line_chart(
+        &mut g,
+        mut allocator,
+        tui::Rect(x = 24, y = 0, w = 6, h = 3),
+        plain,
+        &tui::Axis(mut allocator, 0.0, 7.0),
+        &tui::Axis(mut allocator, 0.0, 10.5),
+    )
+    tui::show(&mut g)
+    show(mut allocator, &terminal, "plain chart")
+    tui::close(own terminal)
+}
+
+fn row_at(y: int, w: int) -> tui::Rect { return tui::Rect(x = 0, y = y, w = w, h = 1) }
+
+fn gauges(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 5, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    tui::line_gauge(&mut frame, row_at(0, 30), 0.0, label = "disk")
+    tui::line_gauge(&mut frame, row_at(1, 30), 0.42, label = "cpu 42%")
+    tui::line_gauge(&mut frame, row_at(2, 30), 1.0)
+    tui::line_gauge(&mut frame, row_at(3, 10), 0.5, label = "a longer label")
+    tui::show(&mut frame)
+    show(mut allocator, &terminal, "line gauge")
+    tui::close(own terminal)
+}
+
+// a dot, a bar and a dataset take their own style over the one the chart is drawn in
+fn styles(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 8, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let mine = tui::Style().fg(tui::rgb(1, 2, 3))
+    let base = tui::Style().fg(tui::rgb(9, 8, 7))
+    let mut canvas = tui::Canvas(mut allocator, 4, 1)
+    tui::plot(&mut canvas, 0, 0, style = mine)
+    tui::plot(&mut canvas, 4, 0)
+    tui::draw_canvas(&mut frame, tui::Rect(x = 0, y = 0, w = 4, h = 1), &canvas, style = base)
+    tui::show(&mut frame)
+    let out = tui::output(&terminal)
+    println("dots: own style ", out.count_matches("38;2;1;2;3"), ", chart style ", out.count_matches("38;2;9;8;7"))
+    let mut g = tui::Frame(mut allocator, &mut terminal)
+    let bar = tui::Bar(label = "a", value = 1.0, style = mine)
+    tui::bar_chart(&mut g, mut allocator, tui::Rect(x = 0, y = 0, w = 10, h = 8), [bar], style = base)
+    tui::show(&mut g)
+    println("bar in its own style: ", tui::output(&terminal).count_matches("38;2;1;2;3") > 0)
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    canvases(&mut memory)
+    bars(&mut memory)
+    groups(&mut memory)
+    lines(&mut memory)
+    gauges(&mut memory)
+    styles(&mut memory)
+}

@@ -1,0 +1,119 @@
+struct Pair   { first: int, second: int }
+struct Holder { pointer: *int, number: int }
+
+// Gives touches_global a second way to reach mutable storage.
+#unsafe let mut g: int = 5
+let source: []int      = [17]
+let global_pointer     = source.ptr()
+
+fn main() {
+    let mut x = 1
+    let y = 2
+    single_mut(&mut x, 3)
+    println(x)
+    let write: *fn(*mut int, int) = single_fnaddr
+    write(&mut x, 4)
+    println(x)
+
+    let mut pair = Pair(first = 5, second = 6)
+    copy_disjoint(&y, &mut x)
+    copy_disjoint(&pair.first, &mut pair.second)
+    println(x, " ", pair.second)
+    add_two(&mut x, &y, &y)
+    println(x)
+    with_temp(&mut x, Pair(first = 3, second = 4))
+    println(x)
+    let mut result: f32 = 0.0
+    let input: f64 = 8.0
+    scale_disjoint(&mut result, &input)
+    println(int(result))
+    println(read_only_pair(&x, &y))
+
+    aliased_call(&mut x, &x)
+    println(x)
+    let mut pointer = &mut x
+    via_ptr_var(mut pointer, &y)
+    println(x)
+    let mut arr = [2]int[8, 9]
+    via_index(&mut arr[0], &arr[1])
+    println(arr[0])
+    touches_global(&mut x, 10)
+    println(x)
+    has_slice(&mut x, [11])
+    println(x)
+    let mut holder = Holder(pointer = &y, number = 0)
+    holds_ptr(&mut holder, 12)
+    println(holder.number)
+    let bits: u32 = 0
+    uses_cast(&mut x, &bits)
+    println(x)
+
+    escaped_pair(&mut x, &y)
+    let copy: *fn(*mut int, *int) = escaped_pair
+    copy(&mut x, &x)
+    println(x)
+    called_in_inline(&mut x, &y)
+    println(x)
+    inside_inline({ value => println(value) })
+
+    block_temp(&mut pair, { pair })
+    println(pair.second)
+    reads_global_pointer(&mut x)
+    println(x)
+    with_sqrt(&mut x, 81.0)
+    println(x)
+    println(optional_bitcast(&mut x, #cast(int, &x)))
+}
+
+fn single_mut(dst: *mut int, v: int) { set *dst = v }
+fn single_fnaddr(dst: *mut int, v: int) { set *dst = v }
+fn copy_disjoint(src: *int, dst: *mut int) { set *dst = *src }
+fn add_two(dst: *mut int, a: *int, b: *int) { set *dst = *a + *b }
+fn with_temp(dst: *mut int, src: *Pair) { set *dst = src.first + src.second }
+fn scale_disjoint(dst: *mut f32, src: *f64) { set *dst = f32((*src + 2.0) * 3.0 / 2.0 - 1.0) }
+fn read_only_pair(a: *int, b: *int) -> int { return *a + *b }
+
+fn aliased_call(a: *mut int, b: *int) {
+    set *a = 20
+    set *a = *b + 1
+}
+
+fn via_ptr_var(a: *mut int, b: *int) { set *a = *b }
+fn via_index(a: *mut int, b: *int) { set *a = *b }
+fn touches_global(dst: *mut int, v: int) { set *dst = g + v }
+fn has_slice(dst: *mut int, xs: []int) { set *dst = xs[0] }
+fn holds_ptr(dst: *mut Holder, v: int) { set dst.number = v }
+
+fn uses_cast(dst: *mut int, src: *u32) {
+    set *dst = if #cast(*int, src) == dst then 0 else 13
+}
+
+fn escaped_pair(a: *mut int, b: *int) {
+    set *a = 14
+    set *a = *b + 1
+}
+
+fn called_in_inline(a: *mut int, b: *int) {
+    set *a = 15
+    set *a = *b + 1
+}
+
+fn inside_inline(body: #block(value: int)) {
+    let mut z = 0
+    called_in_inline(&mut z, &z)
+    body(z)
+}
+
+fn block_temp(dst: *mut Pair, src: *Pair) {
+    set dst.first  = 18
+    set dst.second = src.first
+}
+
+fn reads_global_pointer(dst: *mut int) { set *dst = *global_pointer }
+fn with_sqrt(dst: *mut int, value: f64) { set *dst = int(sqrt(value)) }
+
+fn optional_bitcast(dst: *mut int, address: int) -> int {
+    let pointer = #bitcast(?*int, address) orelse return 0
+    set *dst    = 18
+    return *pointer
+}

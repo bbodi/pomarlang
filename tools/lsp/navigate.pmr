@@ -1,0 +1,277 @@
+// Questions about the name at a place: hover, definition, type definition, references and highlights, rename.
+import "../pomarc/pomarc"
+import "std/json"
+import "std/slashpath"
+
+fn hover(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    let token   = h.file.token_at(h.off)
+    let node    = h.file.node_at(h.off)
+    let decl    = h.file.decl_at(h.off)
+    let variant = h.file.variant_at(h.off)
+    let module  = h.file.module_at(h.off)
+    let named   = h.file.named_at(h.off)
+    let info    = {
+        let mut head: Str = ""
+        let mut doc: Str  = ""
+        if let word = h.file.own_word(h.off) {
+            set head = fmt(mut allocator, word).as_str()
+        } else if let variant_span = variant {
+            if let text = h.file.variant_text(h.off) {
+                set head = fmt(mut allocator, text).as_str()
+            }
+            if starts_line(variant_span.file, variant_span.off) {
+                set doc = fmt(mut allocator, variant_span.file.doc_above(variant_span.off)).as_str()
+            }
+        } else if let named_span = named {
+            if let text = h.file.named_text(h.off) {
+                set head = fmt(mut allocator, text).as_str()
+            }
+            if starts_line(named_span.file, named_span.off) {
+                set doc = fmt(mut allocator, named_span.file.doc_above(named_span.off)).as_str()
+            }
+        } else if let found = decl {
+            set head = fmt(mut allocator, found.signature()).as_str()
+            set doc  = fmt(mut allocator, found.doc()).as_str()
+        } else if let prelude = module {
+            // a prelude module: an import's name is a declaration
+            let module_file = prelude.file()
+            set head        = fmt(mut allocator, "module ", token_text(h.file, token)).as_str()
+            set doc         = fmt(mut allocator, module_file.doc_above(after_top_comment(module_file.text()))).as_str()
+        } else if let found = node {
+            if let type = found.type() {
+                set head = fmt(mut allocator, token_text(h.file, token), ": ", type.text()).as_str()
+                // a field's doc: the lines above it, when it has a line of its own
+                if let def = found.def() and starts_line(def.file, def.off) {
+                    set doc = fmt(mut allocator, def.file.doc_above(def.off)).as_str()
+                }
+            }
+        }
+        struct(head = head, doc = doc)
+    }
+    if info.head.len() == 0 {
+        json::null(mut w)
+        return
+    }
+    let range = token orelse pomarc::Span(file = h.file, off = 0, len = 0)   // no token: empty, at the start
+    json::object(mut w, {
+        json::key(mut w, "contents")
+        json::object(mut w, {
+            json::field(mut w, "kind", "markdown")
+            if info.doc.len() > 0 {
+                json::field(mut w, "value", fmt(mut allocator, "```pomar\n", info.head, "\n```\n\n", info.doc))
+            } else {
+                json::field(mut w, "value", fmt(mut allocator, "```pomar\n", info.head, "\n```"))
+            }
+        })
+        json::key(mut w, "range")
+        put_range(mut w, &h.lines, range.off, range.len)
+    })
+}
+
+fn token_text(file: pomarc::File, token: ?pomarc::Span) -> Str {
+    let span = token orelse return ""
+    return file.text().slice(span.off, span.off + span.len)
+}
+
+// Is the name at off the first thing on its line, but for a field's pub or a parameter's own or mut?
+fn starts_line(file: pomarc::File, off: int) -> bool {
+    let text = file.text()
+    let mut cursor = off
+    while (cursor > 0) and ((text.as_bytes()[cursor - 1] == c' ') or (text.as_bytes()[cursor - 1] == c'\t')) {
+        set cursor -= 1
+    }
+    for word in ["pub", "own", "mut"] {
+        if text.slice(0, cursor).ends_with(word) {
+            set cursor -= word.len()
+            while (cursor > 0) and ((text.as_bytes()[cursor - 1] == c' ') or (text.as_bytes()[cursor - 1] == c'\t')) {
+                set cursor -= 1
+            }
+            break
+        }
+    }
+    return (cursor == 0) or (text.as_bytes()[cursor - 1] == c'\n')
+}
+
+// The offset just after the comment lines a file starts with: doc_above there reads a module's doc.
+fn after_top_comment(text: Str) -> int {
+    let bytes = text.as_bytes()
+    let mut off = 0
+    while off < bytes.len() {
+        let mut cursor = off
+        while (cursor < bytes.len()) and ((bytes[cursor] == c' ') or (bytes[cursor] == c'\t')) { set cursor += 1 }
+        if ((cursor + 1) >= bytes.len()) or (bytes[cursor] != c'/') or (bytes[cursor + 1] != c'/') then return off
+        while (cursor < bytes.len()) and (bytes[cursor] != c'\n') { set cursor += 1 }
+        set off = min(cursor + 1, bytes.len())
+    }
+    return off
+}
+
+fn definition(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, utf8: bool) {
+    let node    = h.file.node_at(h.off)
+    let decl    = h.file.decl_at(h.off)
+    let variant = h.file.variant_at(h.off)
+    let prelude = h.file.module_at(h.off)
+    let named   = h.file.named_at(h.off)
+    let span    = {
+        let mut span = if let found = node then found.def() else none
+        if h.file.own_word(h.off) != none {
+            // the parser's or the compiler's own word: nothing declares it
+            set span = none
+        } else if variant != none {
+            set span = variant
+        } else if named != none {
+            set span = named
+        } else if let found = decl and (found.kind() == pomarc::DeclKind.Import) {
+            // a module's name goes to the module
+            if let module = found.imported() {
+                set span = some(pomarc::Span(file = module.file(), off = 0, len = 0))
+            }
+        } else if let found = decl and (span == none) {
+            set span = found.span()
+        } else if let module = prelude and (span == none) {
+            set span = some(pomarc::Span(file = module.file(), off = 0, len = 0))
+        }
+        span
+    }
+    let place = span orelse {
+        json::null(mut w)
+        return
+    }
+    let mut cache = LineCache(file = none, lines = Lines.from_text(mut allocator, "", utf8), utf8 = utf8)
+    put_span(mut allocator, mut w, &mut cache, place)
+}
+
+// Where the type of what is at h is declared, through pointers, ?T, arrays and results.
+fn type_definition(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, utf8: bool) {
+    let type_id = {
+        let node = h.file.node_at(h.off)
+        let mut type_id = if let found = node then found.type() else none
+        if type_id == none {
+            if let decl = h.file.decl_at(h.off) {
+                set type_id = decl.type()
+            }
+        }
+        for _ in 0..8 {
+            let current = type_id orelse break
+            if current.decl() != none then break
+            set type_id = current.inner()
+        }
+        type_id
+    }
+    let found = type_id orelse {
+        json::null(mut w)
+        return
+    }
+    let span = {
+        let decl = found.decl() orelse {
+            json::null(mut w)
+            return
+        }
+        decl.span() orelse {
+            json::null(mut w)
+            return
+        }
+    }
+    let mut cache = LineCache(file = none, lines = Lines.from_text(mut allocator, "", utf8), utf8 = utf8)
+    put_span(mut allocator, mut w, &mut cache, span)
+}
+
+// every place that names what is at h; only those in h's file for a highlight
+fn references(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, utf8: bool, mine: bool, local: bool) {
+    let places = refs_at(mut allocator, h)
+    if places.len() == 0 {
+        json::null(mut w)
+        return
+    }
+    let mut cache = LineCache(file = none, lines = Lines.from_text(mut allocator, "", utf8), utf8 = utf8)
+    json::array(mut w, {
+        for i, place in places {
+            if (i == 0) and not mine then continue
+            if local {
+                if place.file != h.file then continue
+                json::object(mut w, {
+                    json::key(mut w, "range")
+                    put_range(mut w, &h.lines, place.off, place.len)
+                    json::field(mut w, "kind", 1)
+                })
+            } else {
+                put_span(mut allocator, mut w, &mut cache, place)
+            }
+        }
+    })
+}
+
+// every place that names what is at h, its own name first: a declaration, or a variant, field or parameter that has none
+fn refs_at(allocator: *mut mem::Allocator, h: *Here) -> Array[pomarc::Span] {
+    if let decl = h.file.decl_at(h.off) then return decl.refs(mut allocator)
+    if let key = h.file.name_key(h.off) then return key.refs(mut allocator)
+    return Array[pomarc::Span].with_cap(mut allocator, 0)
+}
+
+// Is what is at h safe to rename: named right there, not std's, not a module?
+fn renamable(allocator: *mut mem::Allocator, server: *Server, h: *Here) -> bool {
+    let mut span: ?pomarc::Span = none
+    let mut name: Str           = ""
+    if let found = h.file.decl_at(h.off) {
+        let decl = found.root()
+        if decl.kind() == pomarc::DeclKind.Import then return false
+        set span = decl.span()
+        set name = decl.name()
+        if let decl_span = span and
+            (decl_span.file.text().slice(decl_span.off, decl_span.off + decl_span.len) != name) {
+            return false
+        }
+    } else {
+        let key   = h.file.name_key(h.off) orelse return false
+        let first = key.refs(mut allocator)[0]
+        set span  = some(first)
+        set name  = first.file.text().slice(first.off, first.off + first.len)
+    }
+    if token_text(h.file, h.file.token_at(h.off)) != name then return false
+    let place = span orelse return false
+    if server.in_std(mut allocator, place.file.path()) then return false
+    return true
+}
+
+// A file no project's main reaches, a test file, a part a script joins or another OS's file, is checked with its imports
+// alone: others may use what it shares with them, and an edit outside the file could break them.
+fn sees_too_little(allocator: *mut mem::Allocator, server: *Server, h: *Here) -> bool {
+    let path       = h.file.path()
+    let open_index = server.open.index_of_where({ open => open.path == path }) orelse return false
+    if (server.open[open_index].root.dir == none) and
+        os_here(os_of(mut allocator, slashpath::stem(path).trim_suffix("_test"))) {
+        return false
+    }
+    for place in refs_at(mut allocator, h) { if place.file != h.file then return true }
+    return false
+}
+
+fn is_name(x: Str) -> bool {
+    if (x.len() == 0) or is_digit(x.as_bytes()[0]) then return false
+    for byte in x.as_bytes() { if not is_ident(byte) then return false }
+    return true
+}
+
+fn rename(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, name: Str, utf8: bool) {
+    let places = refs_at(mut allocator, h)
+    json::object(mut w, {
+        json::key(mut w, "changes")
+        json::object(mut w, {
+            for file in pomarc::each_file() {
+                if not places.contains_where({ place => place.file == file }) then continue
+                let lines = Lines.from_text(mut allocator, file.text(), utf8)
+                json::key(mut w, file_uri(mut allocator, file.path()))
+                json::array(mut w, {
+                    for place in places {
+                        if place.file != file then continue
+                        json::object(mut w, {
+                            json::key(mut w, "range")
+                            put_range(mut w, &lines, place.off, place.len)
+                            json::field(mut w, "newText", name)
+                        })
+                    }
+                })
+            }
+        })
+    })
+}

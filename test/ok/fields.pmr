@@ -1,0 +1,110 @@
+// Optional and T | E values stored in structs, in both spellings of the optional.
+error NotFound { key: Str }
+error Empty
+error LookupError = NotFound | Empty
+
+own struct File { fd: int }
+fn close(file: own File) { #unsafe forget(own file) }
+
+struct Settings {
+    width:  ?int,
+    height: Maybe[int],   // the same type as ?int
+    title:  Maybe[Str],
+    scale:  ?f64,
+}
+
+// A T | E as a field; the own File makes the struct own.
+own struct Lookup {
+    key:   Str,
+    found: int | LookupError,
+    file:  Maybe[own File],
+}
+
+fn same_type(a: ?int) -> Maybe[int] { return a }
+
+// Nested optionals: the outer none and the inner none are different values.
+struct Cache {
+    hit:  ??int,               // none: never looked up; some(none): looked up, nothing there
+    also: Maybe[Maybe[int]],   // the same type, spelled out
+}
+
+fn show(allocator: *mut mem::Allocator, looked_up: ??int) -> Str {
+    if let inner = looked_up {
+        if let value = inner { return fmt(mut allocator, "value ", value) }
+        return "looked up, empty"
+    }
+    return "never looked up"
+}
+
+fn describe(settings: *Settings) {
+    let w     = settings.width  orelse -1
+    let h     = settings.height orelse -1
+    let title = settings.title  orelse "untitled"
+    println(w, "x", h, " ", title, " scale ", settings.scale orelse 1.0)
+}
+
+fn lookup(key: Str) -> int | LookupError {
+    if key.len() == 0 then return Empty
+    if key == "answer" then return 42
+    return NotFound(key = key)
+}
+
+fn report(query: own Lookup) {
+    if let found = query.found {
+        println(query.key, ": found ", found)
+    } else failure {
+        if failure as LookupError.{
+            NotFound => println(query.key, ": no key ", failure.key)
+            Empty    => println(query.key, ": empty key")
+        }
+    }
+    if let file = own query.file {
+        println(query.key, ": closing fd ", file.fd)
+        close(own file)
+    } else {
+        println(query.key, ": no file")
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a = Settings(width = some(640), height = some(480), title = none, scale = some(2.5))
+    let b = Settings(width = none, height = none, title = some("demo"), scale = none)
+    describe(&a)
+    describe(&b)
+
+    let mut settings = Settings(width = none, height = none, title = none, scale = none)
+    set settings.width  = some(10)
+    set settings.height = same_type(settings.width)
+    if let h = settings.height {
+        println("height copied: ", h)
+    }
+
+    // a Maybe[int] and a ?int are interchangeable everywhere
+    let x: Maybe[int] = some(7)
+    let y: ?int       = x
+    let mut list = Array[?int].with_cap(&mut memory, 3)
+    push(&mut list, &mut memory, y)
+    push(&mut list, &mut memory, none)
+    let z: Maybe[int] = list[0]
+    println("x ", x orelse 0, " y ", y orelse 0, " z ", z orelse 0, " list[1] ", list[1] orelse 0)
+
+    let never: ??int            = none
+    let empty: ??int            = some(none)
+    let five                    = 5
+    let full: Maybe[Maybe[int]] = five   // lifts through both levels
+    println(show(&mut memory, never), " | ", show(&mut memory, empty), " | ", show(&mut memory, full))
+    let mut cache = Cache(hit = none, also = some(some(9)))
+    println(show(&mut memory, cache.hit), " | ", show(&mut memory, cache.also))
+    set cache.hit  = some(none)
+    set cache.also = cache.hit           // ??int and Maybe[Maybe[int]] are one type
+    println(show(&mut memory, cache.hit), " | ", show(&mut memory, cache.also))
+    let flat = cache.also orelse some(1) orelse 2
+    println("flat ", flat)
+
+    report(own Lookup(key = "answer", found = lookup("answer"), file = some(File(fd = 3))))
+    report(own Lookup(key = "missing", found = lookup("missing"), file = none))
+    report(own Lookup(key = "", found = lookup(""), file = none))
+}

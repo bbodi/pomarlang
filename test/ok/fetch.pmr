@@ -1,0 +1,137 @@
+// std/fetch natively: requests started in main, finished from web::run's frames as a browser program
+// does it, against a std/http server on a thread. A request copies what it sends, so the url and
+// body may be freed before finish.
+import "std/fetch"
+import "std/http"
+import "std/net"
+import "std/os"
+import "std/thread"
+import "std/web"
+
+#alloc fn main() {
+    let mut setup_arena   = #alloc mem::Arena.create(1 * mem::MB, name = "setup")
+    let mut setup         = mut setup_arena.allocator()
+    let mut frame_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame")
+    let mut scratch_arena = #alloc mem::Arena.create(64 * 1024, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+
+    let own listener = net::Listener.listen(&mut setup, "127.0.0.1", 0) orelse err { panic("listen") }
+    let greeting = "{\"jobs\":3}"
+    let own server = #alloc http::start_worker(#alloc http::worker(&listener, &greeting, handle))
+    let base = fmt(&mut setup, "http://127.0.0.1:", net::port(&listener))
+
+    let own poller = Poller(
+        requests = Array[own fetch::Request].with_cap(&mut setup, 16),
+        labels   = Array[Str].with_cap(&mut setup, 16),
+        finished = 0,
+    )
+    // url, headers and body in scratch, freed before any finish
+    let echo    = fmt(&mut scratch, base, "/echo")
+    let command = fmt(&mut scratch, "{\"stop\":\"job-7\"}")
+    let token   = [http::Header(name = "X-Token", value = clone(&mut scratch, "secret"))]
+    mut poller.start(&mut setup, "get",      own fetch::Request.get(fmt(&mut scratch, base, "/state")))
+    mut poller.start(&mut setup, "post",     own fetch::Request.post(echo, "application/json", command))
+    mut poller.start(&mut setup, "send",     own fetch::Request.send("PUT", echo, token, "put body"))
+    mut poller.start(&mut setup, "big",      own fetch::Request.get(fmt(&mut scratch, base, "/big")))
+    mut poller.start(&mut setup, "redirect", own fetch::Request.get(fmt(&mut scratch, base, "/moved")))
+    mut poller.start(&mut setup, "404",      own fetch::Request.get(fmt(&mut scratch, base, "/nope")))
+    mut poller.start(&mut setup, "relative", own fetch::Request.get("/state"))
+    mut poller.start(&mut setup, "refused",  own fetch::Request.get("http://127.0.0.1:1/state"))
+    fetch::abort(own fetch::Request.get(fmt(&mut scratch, base, "/state")))
+    mut scratch_arena.free_all()
+
+    #alloc web::run(&mut poller, &mut frame_arena, frame)
+    println(poller.finished, " finished")
+    for left in consume(own poller.requests) { fetch::abort(own left) }
+
+    // the server runs forever: end here
+    os::exit(0)
+    thread::join(own server)
+    net::close(own listener)
+}
+
+fn handle(state: *Str, request: *http::Request, allocator: *mut mem::Allocator) -> http::Response {
+    if request.path == {
+        "/state" => return http::Response.bytes(mut allocator, 200, "application/json", *state)
+        "/echo"  => {
+            let mut resp = http::Response.bytes(mut allocator, 200, "text/plain", request.body)
+            http::add_header(&mut resp, mut allocator, "X-Method", request.method)
+            http::add_header(
+                &mut resp,
+                mut allocator,
+                "X-Type",
+                http::header(request.headers, "content-type") orelse "-",
+            )
+            http::add_header(&mut resp, mut allocator, "X-Token", http::header(request.headers, "x-token") orelse "-")
+            return resp
+        }
+        "/big" => {
+            let mut body = Array[u8].with_len(mut allocator, 300000)
+            for i, mut byte in &mut body { set *byte = u8(int(c'a') + i % 26) }
+            return http::Response.bytes(mut allocator, 200, "application/octet-stream", body)
+        }
+        "/moved" => {
+            let mut resp = http::Response.text(mut allocator, 302, "moved")
+            http::add_header(&mut resp, mut allocator, "Location", "/state")
+            return resp
+        }
+        else => return http::Response.text(mut allocator, 404, "no page")
+    }
+}
+
+// the requests in flight, each with the label it prints under
+own struct Poller { requests: Array[own fetch::Request], labels: Array[Str], finished: int }
+
+fn start(poller: *mut Poller, allocator: *mut mem::Allocator, label: Str, request: own fetch::Request) {
+    mut poller.requests.push(mut allocator, own request)
+    mut poller.labels.push(mut allocator, label)
+}
+
+fn frame(poller: *mut Poller, allocator: *mut mem::Allocator, delta: f64) -> bool {
+    let mut index = 0
+    while index < poller.requests.len() {
+        if not poller.requests[index].done() {
+            set index += 1
+            continue
+        }
+        let own request = mut poller.requests.remove_at(index)
+        let label = mut poller.labels.remove_at(index)
+        show(mut allocator, label, fetch::finish(own request, mut allocator))
+        set poller.finished += 1
+    }
+    return poller.requests.len() > 0
+}
+
+fn show(allocator: *mut mem::Allocator, label: Str, got: http::Response | http::HttpError) {
+    if let resp = got {
+        let body = if resp.body.len() > 40 {
+            fmt(mut allocator, resp.body.len(), " bytes")
+        } else {
+            Str.from_bytes(resp.body)
+        }
+        println(
+            label,
+            ": ",
+            resp.status,
+            " type=",
+            http::header(resp.headers, "content-type") orelse "-",
+            " method=",
+            http::header(resp.headers, "x-method") orelse "-",
+            " sent-type=",
+            http::header(resp.headers, "x-type") orelse "-",
+            " token=",
+            http::header(resp.headers, "x-token") orelse "-",
+            " [",
+            body,
+            "]",
+        )
+    } else failure {
+        if failure as http::HttpError.{
+            BadUrl        => println(label, ": bad url ", failure.url, ": ", failure.why)
+            BadMessage    => println(label, ": bad message: ", failure.why)
+            ConnectFailed => println(label, ": no answer from ", failure.addr)
+            TimedOut      => println(label, ": timed out")
+            else          => println(label, ": other error")
+        }
+    }
+}

@@ -1,0 +1,28 @@
+import "std/json"
+
+// Private fields participate in the default, even when the caller is another module.
+pub struct Hidden { value: int }
+pub fn Hidden(value: int) -> Hidden { return Hidden.with_fields(value = value) }
+pub fn value (h: Hidden)  -> int    { return h.value }
+
+pub struct Renamed { pub x: int }
+pub #impl(json::to_json) fn write_json(renamed: Renamed, w: *mut json::Writer) {
+    json::object(mut w, { json::field(mut w, "horizontal", renamed.x) })
+}
+pub #impl(json::from_json) fn read_renamed(
+    value:     *json::Value,
+    allocator: *mut mem::Allocator,
+) -> Renamed | json::Mismatch {
+    let x = json::read[int](value, mut allocator, "horizontal") orelse return
+    return Renamed(x = x)
+}
+
+pub struct Wrapped[T] { pub value: T }
+pub #impl(json::to_json) fn write_json[T](wrapped: Wrapped[T], w: *mut json::Writer) { json::write(mut w, wrapped.value) }
+pub #impl(json::from_json) fn read_wrapped[T](
+    value:     *json::Value,
+    allocator: *mut mem::Allocator,
+) -> Wrapped[T] | json::Mismatch {
+    let x = json::from_value[T](value, mut allocator) orelse return
+    return Wrapped(value = x)
+}

@@ -1,0 +1,38 @@
+// if let k = x as V: the binding is the if's own, narrowed only where the variant is known, and own when the value is.
+enum Kind { Empty, Mesh: int, Light { power: f64 } }
+own enum Job { Idle, Run { id: int } }
+fn Job.next(id: int) -> own Job { return if id > 0 then Job.Run(id = id) else Job.Idle }
+fn finish(job: own Job) { #unsafe forget(own job) }
+fn Kind.poll(turn: int) -> Kind { return if turn > 0 then Kind.Mesh(turn) else Kind.Empty }
+fn maybe    (turn: int) -> ?int { return some(turn) }
+
+fn gone_after_the_if(turn: int) -> int {
+    if let mesh = Kind.poll(turn) as Kind.Mesh {
+        return mesh.value
+    }
+    return mesh.value   // error: unknown name mesh
+}
+fn every_variant(turn: int) -> int {
+    return if let kind = Kind.poll(turn) as Kind.{   // error: Kind.Light not handled
+        Empty => 0
+        Mesh  => kind.value
+    }
+}
+fn not_narrowed_in_the_else(turn: int) -> int {
+    if let mesh = Kind.poll(turn) as Kind.Mesh {
+        return mesh.value
+    } else {
+        return mesh.value   // error: Kind is an enum; match it with if x as Kind.{ ... } first
+    }
+}
+fn own_not_said(turn: int) {
+    if let job = Job.next(turn) as Job.Run {   // error: Job is own, write let own job
+        finish(own job)
+    } else {
+        finish(own job)
+    }
+}
+fn main() {
+    println(gone_after_the_if(1), every_variant(1), not_narrowed_in_the_else(1))
+    own_not_said(1)
+}

@@ -1,0 +1,122 @@
+// A Map key is compared by its content, part by part: text by its bytes, a payload by its variant, never padding;
+// a part with an op::eq through it and its op::hash.
+struct Place    { file: int, name: Str }
+struct Inner    { name: Str }
+struct Nested   { id: int, inner: Inner }
+struct Named    { name: String }
+struct Optional { name: ?Str }
+struct Glyph    { font: u8, size: f32, codepoint: i32, reach: u8 }
+struct Point    { x: f64 }
+struct Spelled  { name: Str }
+enum Tag        { Plain, Named { name: Str } }
+
+// Map compares and hashes a Spelled through these: by its length alone.
+#impl(op::eq) fn equals(a: Spelled, b: Spelled) -> bool { return a.name.len() == b.name.len() }
+#impl(op::hash) fn hash(spelled: Spelled) -> u64 { return u64(spelled.name.len()) }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut source_arena = #alloc mem::Arena.create(64 * mem::KB, name = "source")
+    let mut memory       = mut memory_arena.allocator()
+    by_content(&mut memory)
+    cloned(&mut memory, &mut source_arena)
+    grown(&mut memory)
+}
+
+fn by_content(memory: *mut mem::Allocator) {
+    let built = fmt(mut memory, "al${"pha"}").as_str()
+
+    let mut places = Map[Place, int].with_cap(mut memory, 4)
+    set places[Place(file = 1, name = "alpha")] = 1
+    println(
+        "struct with Str: ",
+        places.has(Place(file = 1, name = built)),
+        " ",
+        places.has(Place(file = 2, name = built)),
+    )
+
+    let mut nested = Map[Nested, int].with_cap(mut memory, 4)
+    set nested[Nested(id = 1, inner = Inner(name = "alpha"))] = 1
+    println("nested: ", nested.has(Nested(id = 1, inner = Inner(name = built))))
+
+    let mut named = Map[Named, int].with_cap(mut memory, 4)
+    set named[Named(name = fmt(mut memory, "alpha"))] = 1
+    println("String field: ", named.has(Named(name = fmt(mut memory, "alpha"))))
+
+    let mut maybes = Map[Optional, int].with_cap(mut memory, 4)
+    set maybes[Optional(name = some("alpha"))] = 1
+    set maybes[Optional(name = none)]          = 2
+    println(
+        "?Str field: ",
+        maybes.has(Optional(name = some(built))),
+        " ",
+        maybes[Optional(name = none)],
+        " ",
+        maybes.has(Optional(name = some("beta"))),
+    )
+
+    let mut tags = Map[Tag, int].with_cap(mut memory, 4)
+    set tags[Tag.Named(name = "alpha")] = 1
+    set tags[Tag.Plain]                 = 2
+    println(
+        "enum payload: ",
+        tags.has(Tag.Named(name = built)),
+        " ",
+        tags[Tag.Plain],
+        " ",
+        tags.has(Tag.Named(name = "beta")),
+    )
+
+    let glyphs = {
+        let mut made = Map[Glyph, int].with_cap(mut memory, 4)
+        set made[Glyph(font = 1, size = 12.0, codepoint = 65, reach = 2)] = 1
+        made
+    }
+    let mut slots = Array[Glyph].with_len(mut memory, 1)
+    set slots[0].font      = 1
+    set slots[0].size      = 12.0
+    set slots[0].codepoint = 65
+    set slots[0].reach     = 2
+    println("padded: ", glyphs.has(slots[0]))
+
+    let mut spelled = Map[Spelled, int].with_cap(mut memory, 4)
+    set spelled[Spelled(name = "alpha")] = 1
+    println("op::eq and op::hash: ", spelled.has(Spelled(name = "omega")), " ", spelled.has(Spelled(name = "beta")))
+
+    // floats compare by their bytes: -0.0 is another key, and NaN never finds itself
+    let mut points = Map[Point, int].with_cap(mut memory, 4)
+    set points[Point(x = 0.0)] = 1
+    println("f64 -0.0: ", points.has(Point(x = -0.0)), " 0.0: ", points.has(Point(x = 0.0)))
+}
+
+// A clone owns its keys' text: the source arena can go.
+fn cloned(memory: *mut mem::Allocator, source_arena: *mut mem::Arena) {
+    let mut source = mut source_arena.allocator()
+    let mut places = Map[Place, int].with_cap(&mut source, 4)
+    set places[Place(file = 1, name = fmt(&mut source, "alpha").as_str())] = 7
+    let mut names = Map[String, int].with_cap(&mut source, 4)
+    set names[fmt(&mut source, "beta")] = 8
+    let kept_places = clone(mut memory, places)
+    let kept_names  = clone(mut memory, names)
+    mut source_arena.free_all()
+    let mut junk = mut source_arena.allocator()
+    let _ = fmt(&mut junk, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+    println("cloned: ", kept_places[Place(file = 1, name = "alpha")], " ", kept_names[fmt(mut memory, "beta")])
+}
+
+// Growing rehashes by content.
+fn grown(memory: *mut mem::Allocator) {
+    let places = {
+        let mut made = Map[Place, int].with_cap(mut memory, 2)
+        mut made.grow(mut memory, 64)
+        for i in 0..40 { set made[Place(file = i, name = fmt(mut memory, "f${i}").as_str())] = i }
+        made
+    }
+    let mut found = 0
+    for i in 0..40 {
+        if places.get(Place(file = i, name = fmt(mut memory, "f${i}").as_str())) == some(i) {
+            set found += 1
+        }
+    }
+    println("grown: ", found, " of ", places.len())
+}

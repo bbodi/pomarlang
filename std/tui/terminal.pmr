@@ -1,0 +1,1341 @@
+import "std/base64"
+import "std/os"
+import "std/utf8"
+
+// ---- the terminal ----
+
+// One cell of the screen. code_point is a code point, WIDE_REST for the right half of a wide one, or CLUSTER and
+// where a character of several code points (an emoji sequence, a letter and its marks) is in the grid's pool.
+// link indexes the terminal's links, 0 for none.
+struct Cell {
+    code_point:      u32,
+    fg:              u32,
+    bg:              u32,
+    underline_color: u32,
+    attrs:           collections::BitSet[Attr],
+    underline:       UnderlineStyle,
+    link:            u8,
+    // The last cursor trail to paint this cell in the back grid; ignored by show.
+    trail_stamp: u8,
+}
+
+let BLANK = Cell(
+    code_point      = c' ',
+    fg              = 0,
+    bg              = 0,
+    underline_color = 0,
+    attrs           = collections::BitSet[Attr].empty(),
+    underline       = UnderlineStyle.Single,
+    link            = 0,
+    trail_stamp     = 0,
+)
+
+let WIDE_REST: u32 = 0xFFFFFFFF
+let CLUSTER: u32   = 0x80000000
+// each grid's pool of characters of several code points: a byte of length, a byte of width, then the bytes
+let CLUSTER_CAP = 65536
+let OUT_CAP     = 65536
+let SYNC_BEGIN  = "\x1b[?2026h"
+let IN_CAP      = 65536
+// the most frames in a row whose show catch_up skips, so a flood of input still shows on the way
+let SKIP_MAX = 8
+// the hyperlinks a terminal keeps: ids 1 to LINK_MAX, their urls in LINK_BYTES bytes
+let LINK_MAX   = 255
+let LINK_BYTES = 16384
+
+// An overflow only needs an immediate retry when older frames may be occupying slots.
+enum LinkTable { Fresh, Reused, Full }
+
+struct Size2 { w: int, h: int }
+
+// What Terminal.open turns on. The bits go to c/tui.c, which numbers them the same.
+enum TermMode { Mouse, Hover, Focus, Kitty, Inline, HeldKeys }
+
+// What a program changed that giving the terminal back must also put back. The bits go to c/tui.c.
+enum Touched { CursorShape, Title }
+
+// An inline UI: rows lines drawn in place below the shell's prompt, not on the alternate screen. Moves are
+// relative to the row the terminal's cursor is on, as the viewport's place on the screen is not known
+// until the terminal answers where its cursor is.
+struct Inline {
+    rows: int,
+    // the rows are reserved: the newlines that make room for them went out
+    reserved: bool,
+    // the viewport's row the terminal's cursor is on
+    row: int,
+    // the screen row of the viewport's top, from the terminal's cursor report; mouse rows are relative to it
+    top: ?int,
+    // a cursor report was asked for and has not come yet
+    asked: bool,
+}
+
+// The size of one cell in pixels, as the terminal reports it.
+pub struct CellSize { pub w: int, pub h: int }
+
+// The screen and its input, real or headless (see Terminal.open and Terminal.headless).
+// Terminal is own: call close on every path, which gives the terminal back as it was.
+pub own struct Terminal {
+    real:  bool,
+    max_w: int,
+    max_h: int,
+    w:     int,
+    h:     int,
+    // drawn in place below the prompt, h rows high, instead of on the alternate screen
+    inline: ?Inline,
+    // what the screen shows, and the frame being drawn, each with its pool of characters of several code points
+    // (Cell): front_text[..front_text_n] and back_text[..back_text_n], swapped with the cells
+    front:        Array[Cell],
+    back:         Array[Cell],
+    front_text:   Array[u8],
+    back_text:    Array[u8],
+    front_text_n: int,
+    back_text_n:  int,
+    // the rows of the back grid that may hold a character of several code points
+    back_clusters: Array[bool],
+    // Numbers the trails drawn since the back grid was blanked.
+    trail_stamp: u8,
+    // bytes for the screen, written out when full and at the end of show
+    out:   Array[u8],
+    out_n: int,
+    // input bytes not yet made into events: in[in_at..in_end]
+    input:  Array[u8],
+    in_at:  int,
+    in_end: int,
+    // inside a bracketed paste that came in more than one piece: the input is text up to its end marker
+    pasting: bool,
+    // show wrote part of this frame out already: the buffer no longer starts with the frame's start
+    flushed: bool,
+    colors:  Colors,
+    theme:   Theme,
+    started: bool,
+    // the screen's content is unknown: show writes every cell
+    redraw: bool,
+    // again was called: the next frame comes at once
+    again: bool,
+    // os::now() when the terminal was made, and a headless terminal's own clock, which advance moves
+    opened_at: f64,
+    clock:     f64,
+    // when the last frame began, in seconds since the terminal was made
+    last_time: f64,
+    // the frames a second the last frame shown asked for with animate (0 for none), and when the next one is due
+    pace: int,
+    due:  ?f64,
+    // show skips writing while more input waits, and mouse moves in a row come as the last one; skipped counts the
+    // frames in a row it skipped
+    catch_up:  bool,
+    skipped:   int,
+    cursor_on: bool,
+    // the cursor's DECSCUSR shape as the terminal has it: 0 its own
+    shape_code: int,
+    // the window title: a hash of the one set last, and whether the terminal's own was saved (to its title stack)
+    title_hash:   u64,
+    title_pushed: bool,
+    // the hyperlinks cells point at: link id i's url is link_bytes[link_ends[i - 1]..link_ends[i]]; when full, the
+    // next frame starts them over
+    link_ends:  Array[int],
+    link_bytes: Array[u8],
+    link_table: LinkTable,
+    // the focused widget, and how many could take focus last frame
+    focus:      int,
+    focusables: int,
+    // the name of the focused widget, given with name_next: it keeps the focus where it moves in the order
+    focus_key: ?u64,
+    // the slider that took the current left-button press, in focus order
+    slider_drag: ?int,
+    // the focused input: its id, the cursor's byte, the first byte shown
+    edit_id:   int,
+    edit_at:   int,
+    edit_from: int,
+    // a text area's column for up and down, -1 for the cursor's own
+    edit_goal: int,
+    // the popups open, each with its highlighted item and first item shown
+    popups: Array[Popup],
+    // the popup drawn last at the last show: the next frame's event is held for it
+    top_popup: ?PopupKey,
+    // a focused input showed a suggestion: tab is its to accept, not the focus's to move; and which match it shows
+    keep_tab: bool,
+    edit_sug: int,
+    // the focused text area's undo history: its edits (hist_at of hist_n can be undone, the rest redone), the bytes
+    // they hold in order in hist_bytes[hist[0].history_offset..hist_used], and a sum of the text as the area left it, to see
+    // another hand in it
+    hist:       Array[Edit],
+    hist_n:     int,
+    hist_at:    int,
+    hist_bytes: Array[u8],
+    hist_used:  int,
+    hist_sum:   int,
+    // held keys are followed (held_keys), the keys down with when each last came, and whether the terminal was seen
+    // to report repeats or releases, which makes a release, not a timeout, end a key's hold
+    held_keys:    bool,
+    keys_down:    Array[KeyDown],
+    kitty_events: bool,
+    // the image protocol use_image_protocol asked for, the one the terminal has, and whether its device attributes,
+    // which say whether it has sixel, are awaited
+    image_choice:     ImageProtocol,
+    image_found:      ImageProtocol,
+    attributes_asked: bool,
+    // where kitty's graphics query stands; its answer counts only before the device attributes' answer
+    kitty_probe: KittyProbe,
+    // the query about images that the first draw_image sends
+    image_ask: ImageAsk,
+    // inside tmux: kitty's escape sequences go out wrapped in tmux's passthrough (tmux needs allow-passthrough on)
+    tmux_passthrough: bool,
+    // the images that went out in the kitty graphics protocol, which the terminal holds
+    images: Array[SentImage],
+    // the iTerm2 and Sixel images the screen shows
+    painted_shown: Array[PaintKey],
+    // the placements of the images, a tick for each placement drawn (to find the least recent), and the last
+    // placement id given out
+    placements:      Array[Placement],
+    placement_clock: u64,
+    placement_next:  u32,
+    // a cell's size in pixels, from the window's pixel size or the answer to CSI 16 t; none until one is known
+    cell_size: ?CellSize,
+}
+
+// A key that is down: its code as code_of gives it, when its press or last repeat came, and whether it repeated.
+struct KeyDown { code: u32, at: f64, repeated: bool }
+
+let KEYS_DOWN_MAX = 32
+
+// One edit of a text area: at pos, cut bytes became put bytes. hist_bytes[at..] holds the cut text, then the put text.
+// run: it is typing, which the next characters typed join.
+struct Edit { pos: int, cut: int, put: int, history_offset: int, before: int, after: int, run: bool }
+
+let HIST_MAX   = 128
+let HIST_BYTES = 262144
+
+// One frame: draw into it with the widgets, then show it.
+// event is what woke the frame. It is none on the first frame, when the wait ran out, and after again.
+pub struct Frame {
+    terminal: *mut Terminal,
+    // the whole screen
+    pub area: Rect,
+    // the styles the widgets draw with; it starts as the terminal's theme
+    pub theme: Theme,
+    // where drawing lands: the screen, or inside clipped, its rect
+    clip:      Rect,
+    pub event: ?Event,
+    // a widget took the event
+    used: bool,
+    // the next widget's id: they count up in drawing order; and the name name_next gave it
+    ids:      int,
+    next_key: ?u64,
+    cursor_x: int,
+    cursor_y: int,
+    // the cursor's look this frame
+    shape: CursorShape,
+    blink: bool,
+    // with a popup up: the event, kept from the widgets drawn before it
+    held: ?Event,
+    // the boxes of the overlays drawn so far, which cover what a lower layer draws after them, and the layer
+    // drawing now: 0 below every overlay
+    covers: Array[Cover],
+    layer:  int,
+    // the iTerm2 and Sixel images drawn, which show paints over the cells
+    painted: Array[PaintedImage],
+    // the kitty placements drawn that the terminal does not hold, which show makes, and the terminal's
+    // placement_clock when the frame began: a placement used after it is drawn this frame
+    new_placements: Array[NewPlacement],
+    placed_since:   u64,
+    // the popup drawn last, which takes the next frame's event
+    top: ?PopupKey,
+    // menus and dialogs drawn so far this frame: each has its own key
+    menus:   int,
+    dialogs: int,
+    // when the frame began, in seconds since the terminal was made, and the seconds since the frame before it
+    // while an animation runs (see Frame)
+    pub time: f64,
+    pub dt:   f64,
+    // the most frames a second animate asked for so far, 0 for none
+    fps: int,
+    // the text rect of the widget that put the cursor (see caret)
+    caret_in: Rect,
+}
+
+// Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and the mouse if mouse
+// is true.
+// hover also reports the mouse moving with no button down (Event.Mouse with MouseKind.Move), and focus_events
+// reports the window gaining and losing the focus (Event.Focus). Terminals that lack them send nothing.
+// kitty_keys asks for the kitty keyboard protocol's disambiguated keys, where the terminal has it (kitty, foot,
+// ghostty, wezterm, alacritty, iTerm2): then shift+enter, ctrl+i (not tab), ctrl+m (not enter), ctrl+shift+z and
+// the keypad's keys come as keys of their own, and esc comes at once, with no wait to tell it from alt.
+// held_keys follows which keys are down, for held: on terminals with the kitty keyboard protocol from their
+// presses and releases, and elsewhere from presses and repeats (see held). It asks for kitty's every-key mode and
+// turns on focus reports as focus_events does, since a window that loses the focus loses its keys' releases.
+// With inline_height, the UI is that many rows drawn in place below the shell's prompt instead, and the
+// alternate screen is left alone: what was on the screen stays in the scrollback, and after close the shell
+// goes on below the last frame.
+// Fails with NoTerminal when stdin or stdout is not a terminal. Under wasm the terminal is the host's (in a
+// browser, web.mjs's terminal() over xterm.js); without one, it fails.
+// The screen is at most max_width by max_height cells, whatever the real window size.
+// Make the terminal in an arena that lasts, in main or the program's state, because its buffers stay there.
+// cost: in allocator, two cell buffers of max_width * max_height cells (2.5 MB each by default), 128 KB for
+// characters of several code points, 128 KB of I/O buffers, 18 KB of links and 256 KB of undo history; scratch
+// remains until the allocator is reset or freed
+pub fn Terminal.open(
+    allocator: *mut mem::Allocator,
+    mouse:         bool = true,
+    max_width:     int  = 512,
+    max_height:    int  = 256,
+    inline_height: ?int = none,
+    hover:         bool = false,
+    focus_events:  bool = false,
+    kitty_keys:    bool = false,
+    catch_up:      bool = true,
+    held_keys:     bool = false,
+) -> own Terminal | NoTerminal {
+    let modes = {
+        let mut modes = collections::BitSet[TermMode].empty()
+        if mouse {
+            set modes = modes.with(TermMode.Mouse)
+        }
+        if inline_height != none {
+            set modes = modes.with(TermMode.Inline)
+        }
+        if hover {
+            set modes = modes.with(TermMode.Hover)
+        }
+        if focus_events {
+            set modes = modes.with(TermMode.Focus)
+        }
+        if kitty_keys {
+            set modes = modes.with(TermMode.Kitty)
+        }
+        if held_keys {
+            set modes = modes.with(TermMode.HeldKeys)
+        }
+        modes
+    }
+    if let why = sys_open(modes) { return NoTerminal(why = why) }
+    let screen_size = Size2.sys_size()
+    let own terminal = Terminal(
+        mut allocator,
+        min(screen_size.w, max_width),
+        min(screen_size.h, max_height),
+        real  = true,
+        max_w = max_width,
+        max_h = max_height,
+    )
+    set terminal.colors    = Colors.guess(mut allocator)
+    set terminal.catch_up  = catch_up
+    set terminal.held_keys = held_keys
+    learn_cell_size(&mut terminal, screen_size)
+    set terminal.image_found      = ImageProtocol.found(mut allocator)
+    set terminal.tmux_passthrough = os::getenv(mut allocator, "TMUX") != none
+    // TERM's guess holds until the answers confirm it, or find kitty behind tmux
+    let confirm_kitty = (terminal.image_found == ImageProtocol.Kitty) or
+        (terminal.tmux_passthrough and kitty_behind_tmux(mut allocator))
+    if confirm_kitty or (terminal.image_found == ImageProtocol.HalfBlocks) {
+        set terminal.image_ask = ImageAsk.Pending(kitty = confirm_kitty)
+    }
+    if let rows = inline_height {
+        go_inline(mut allocator, &mut terminal, rows, screen_size.h)
+    }
+    return own terminal
+}
+
+// A real terminal's cell size from its window of window cells: the window's pixels over its cells where the
+// terminal gives them, else asked for with CSI 16 t, whose answer Event.next takes.
+fn learn_cell_size(terminal: *mut Terminal, window: Size2) {
+    let pixels = Size2.sys_pixels()
+    if (pixels.w > 0) and (pixels.h > 0) and (window.w > 0) and (window.h > 0) {
+        let cell = CellSize(w = pixels.w / window.w, h = pixels.h / window.h)
+        if (cell.w > 0) and (cell.h > 0) {
+            set terminal.cell_size = some(cell)
+            return
+        }
+    }
+    // between frames the buffer is empty: show flushed it
+    emit(mut terminal, "\x1b[16t")
+    flush(mut terminal)
+}
+
+// A cell's size in pixels, as the terminal reported it; none while it has not. image_box and draw_image go by it.
+pub fn cell_size(terminal: *Terminal) -> ?CellSize { return terminal.cell_size }
+
+// A terminal with no screen, for tests: w by h cells (at least 1 by 1, at most max_width by max_height).
+// Frames never wait, and input comes from feed. inline_height makes it an inline UI as Terminal.open does, on
+// a screen h rows high. catch_up is off, so every show writes, unless a test turns it on. held_keys follows the
+// keys fed, as Terminal.open's does. graphics makes it a terminal with the kitty graphics protocol; others are taken
+// on with use_image_protocol.
+// cost: in allocator, two cell buffers of max_width * max_height cells (2.5 MB each by default), 128 KB for
+// characters of several code points, 128 KB of I/O buffers, 18 KB of links and 256 KB of undo history; scratch
+// remains until the allocator is reset or freed
+pub fn Terminal.headless(
+    allocator: *mut mem::Allocator,
+    w:         int,
+    h:         int,
+    max_width:     int  = 512,
+    max_height:    int  = 256,
+    inline_height: ?int = none,
+    catch_up:      bool = false,
+    held_keys:     bool = false,
+    graphics:      bool = false,
+) -> own Terminal {
+    let own terminal = Terminal(
+        mut allocator,
+        min(max(w, 1), max_width),
+        min(max(h, 1), max_height),
+        real  = false,
+        max_w = max_width,
+        max_h = max_height,
+    )
+    set terminal.catch_up    = catch_up
+    set terminal.held_keys   = held_keys
+    set terminal.image_found = if graphics then ImageProtocol.Kitty else ImageProtocol.HalfBlocks
+    if let rows = inline_height {
+        go_inline(mut allocator, &mut terminal, rows, h)
+    }
+    return own terminal
+}
+
+// a terminal made for the whole screen made an inline one of rows rows, on a screen screen_h high
+fn go_inline(allocator: *mut mem::Allocator, terminal: *mut Terminal, rows: int, screen_h: int) {
+    set terminal.inline = some(Inline(rows = max(rows, 1), reserved = false, row = 0, top = none, asked = false))
+    resize(mut allocator, mut terminal, terminal.w, view_height(terminal, screen_h))
+}
+
+// the rows a frame has on a screen screen_h high: all of them, or an inline UI's rows where they fit
+fn view_height(terminal: *Terminal, screen_h: int) -> int {
+    if let view = terminal.inline then return min(view.rows, screen_h)
+    return screen_h
+}
+
+// Gives the terminal back to the shell: the screen as it was, the cursor shown, normal line input, and
+// the stderr text held while the UI was up printed. Images drawn with the kitty graphics protocol are deleted. An inline UI stays on the screen, and the cursor goes to the
+// line below it.
+// The terminal's memory stays in the arena it was made in.
+pub fn close(terminal: own Terminal) {
+    if terminal.real and (terminal.images.len() > 0) {
+        set terminal.out_n = 0
+        forget_images(&mut terminal)
+        flush(&mut terminal)
+    }
+    park(&mut terminal)
+    if terminal.real {
+        sys_close()
+    }
+    #unsafe forget(own terminal)
+}
+
+// an inline UI's cursor moved to the start of the line below it, so what comes next is not drawn over it
+fn park(terminal: *mut Terminal) {
+    let view = terminal.inline orelse return
+    if not view.reserved then return
+    set terminal.out_n = 0
+    move_rows(mut terminal, terminal.h - 1)
+    emit(mut terminal, "\r\n")
+    flush(mut terminal)
+    if terminal.real {
+        // done here, so the C side has nothing to step over
+        sys_rows_below(-1)
+    }
+}
+
+fn Terminal(allocator: *mut mem::Allocator, w: int, h: int, real: bool, max_w: int, max_h: int) -> own Terminal {
+    assert((max_w > 0) and (max_h > 0), "terminal maximum size must be positive")
+    let front = {
+        let mut front = cells(mut allocator, max_w * max_h)
+        mut front.resize(mut allocator, w * h)
+        front
+    }
+    let back = {
+        let mut back = cells(mut allocator, max_w * max_h)
+        mut back.resize(mut allocator, w * h)
+        back
+    }
+    return Terminal.with_fields(
+        max_w            = max_w,
+        max_h            = max_h,
+        real             = real,
+        w                = w,
+        h                = h,
+        inline           = none,
+        front            = front,
+        back             = back,
+        front_text       = Array[u8].with_len(mut allocator, CLUSTER_CAP),
+        back_text        = Array[u8].with_len(mut allocator, CLUSTER_CAP),
+        front_text_n     = 0,
+        back_text_n      = 0,
+        back_clusters    = Array[bool].with_len(mut allocator, max_h),
+        trail_stamp      = 0,
+        out              = Array[u8].with_len(mut allocator, OUT_CAP),
+        out_n            = 0,
+        input            = Array[u8].with_len(mut allocator, IN_CAP),
+        in_at            = 0,
+        in_end           = 0,
+        pasting          = false,
+        flushed          = false,
+        colors           = Colors.Rgb,
+        theme            = Theme(),
+        started          = false,
+        redraw           = true,
+        again            = false,
+        opened_at        = os::now(),
+        clock            = 0.0,
+        last_time        = 0.0,
+        pace             = 0,
+        due              = none,
+        catch_up         = false,
+        skipped          = 0,
+        cursor_on        = false,
+        shape_code       = 0,
+        title_hash       = 0,
+        title_pushed     = false,
+        link_ends        = Array[int].with_cap(mut allocator, LINK_MAX + 1),
+        link_bytes       = Array[u8].with_cap(mut allocator, LINK_BYTES),
+        link_table       = LinkTable.Fresh,
+        focus            = 0,
+        focusables       = 0,
+        focus_key        = none,
+        slider_drag      = none,
+        edit_id          = -1,
+        edit_at          = 0,
+        edit_from        = 0,
+        edit_goal        = -1,
+        popups           = Array[Popup].with_cap(mut allocator, POPUPS_MAX),
+        top_popup        = none,
+        keep_tab         = false,
+        edit_sug         = 0,
+        hist             = Array[Edit].with_len(mut allocator, HIST_MAX),
+        hist_n           = 0,
+        hist_at          = 0,
+        hist_bytes       = Array[u8].with_len(mut allocator, HIST_BYTES),
+        hist_used        = 0,
+        hist_sum         = 0,
+        held_keys        = false,
+        keys_down        = Array[KeyDown].with_cap(mut allocator, KEYS_DOWN_MAX),
+        kitty_events     = false,
+        image_choice     = ImageProtocol.Auto,
+        image_found      = ImageProtocol.HalfBlocks,
+        attributes_asked = false,
+        kitty_probe      = KittyProbe.Idle,
+        image_ask        = ImageAsk.Done,
+        tmux_passthrough = false,
+        images           = Array[SentImage].with_cap(mut allocator, IMAGES_MAX),
+        painted_shown    = Array[PaintKey].with_cap(mut allocator, PAINTED_MAX),
+        placements       = Array[Placement].with_cap(mut allocator, PLACEMENTS_MAX),
+        placement_clock  = 0,
+        placement_next   = 0,
+        cell_size        = none,
+    )
+}
+
+// n blank cells in allocator; scratch remains until the allocator is reset or freed
+fn cells(allocator: *mut mem::Allocator, count: int) -> Array[Cell] {
+    let mut a = Array[Cell].with_len(mut allocator, count)
+    for mut cell in &mut a { set *cell = BLANK }
+    return a
+}
+
+// a's elements from..from+n moved to the front, in place
+fn shift_down(a: *mut Array[u8], from: int, count: int) {
+    for i in 0..count { set a[i] = a[from + i] }
+}
+
+// The color depth the terminal shows: what open guessed, or what use_colors set.
+pub fn colors(terminal: *Terminal) -> Colors { return terminal.colors }
+
+// Sets the color depth the terminal shows, from the next show on. Use it for a program's --color flag, or in tests.
+pub fn use_colors(terminal: *mut Terminal, colors: Colors) {
+    set terminal.colors = colors
+    set terminal.redraw = true
+}
+
+// The theme every frame starts with, from the next frame on. Theme() is the one a terminal starts with.
+pub fn set_theme(terminal: *mut Terminal, theme: Theme) { set terminal.theme = theme }
+
+// The theme every frame starts with.
+pub fn theme(terminal: *Terminal) -> Theme { return terminal.theme }
+
+fn Colors.guess(allocator: *mut mem::Allocator) -> Colors {
+    if let value = os::getenv(mut allocator, "NO_COLOR") {
+        if value.len() > 0 then return Colors.Mono
+    }
+    if let value = os::getenv(mut allocator, "COLORTERM") {
+        if (value == "truecolor") or (value == "24bit") then return Colors.Rgb
+    }
+    let term = os::getenv(mut allocator, "TERM") orelse ""
+    if term == "dumb" then return Colors.Mono
+    // terminals known for 24-bit color that do not always say so in COLORTERM
+    for name in ["kitty", "ghostty", "wezterm", "alacritty", "foot", "direct", "truecolor", "24bit"] {
+        if term.contains(name) then return Colors.Rgb
+    }
+    for name in ["WT_SESSION", "KITTY_WINDOW_ID", "WEZTERM_PANE", "ITERM_SESSION_ID"] {
+        if let _ = os::getenv(mut allocator, name) { return Colors.Rgb }
+    }
+    if term.contains("256") then return Colors.Ansi256
+    if term.len() == 0 then return Colors.sys()
+    return Colors.Ansi16
+}
+
+// Resizes a headless terminal as a window resize would, so the next frame has the new size.
+// The size is clamped to 1 by 1 up to the terminal's maximum. A real terminal follows its window and needs no call.
+// cost: O(w * h) to blank both buffers; no allocation, since the buffers already hold the maximum size
+pub fn set_size(terminal: *mut Terminal, allocator: *mut mem::Allocator, w: int, h: int) {
+    resize(mut allocator, mut terminal, w, view_height(terminal, h))
+}
+
+fn resize(allocator: *mut mem::Allocator, terminal: *mut Terminal, w: int, h: int) {
+    set terminal.w = clamp(w, 1, terminal.max_w)
+    set terminal.h = clamp(h, 1, terminal.max_h)
+    regrid(mut allocator, &mut terminal.front, terminal.w * terminal.h)
+    regrid(mut allocator, &mut terminal.back, terminal.w * terminal.h)
+    set terminal.front_text_n = 0
+    set terminal.back_text_n  = 0
+    set terminal.redraw       = true
+}
+
+// cells to n blank ones, in place while they fit, else in a buffer twice as big where the old one is
+fn regrid(allocator: *mut mem::Allocator, grid: *mut Array[Cell], count: int) {
+    mut grid.resize(mut allocator, count)
+    for i in 0..count {
+        set grid[i] = BLANK
+    }
+}
+
+// The next frame: a blank screen, with the event that woke it.
+// The first frame comes at once. Later frames wait for input: indefinitely by default, or for wait seconds
+// (0 to poll). A negative wait also waits indefinitely. After a frame that called animate, the frame comes on
+// that pace's next tick, or at the first input before it.
+// frame.time is when the frame began, in seconds since the terminal was made. frame.dt is the seconds since the
+// frame before, at most 0.1, while an animation runs; after a frame that did not call animate it is 0, so
+// motion that starts after a pause starts where it is.
+// The frame moves the focus on tab and shift+tab, before the widgets are drawn.
+pub fn Frame(allocator: *mut mem::Allocator, terminal: *mut Terminal, wait: ?f64 = none) -> Frame {
+    let event: ?Event = if terminal.again {
+        set terminal.again = false
+        none
+    } else if terminal.started {
+        // Older callers passed a negative wait for an unlimited frame.
+        let asked: ?f64 = if let seconds = wait and seconds >= 0.0 then some(seconds) else none
+        let event       = Event.next(mut allocator, mut terminal, sooner(asked, pace_wait(mut terminal)))
+        if let due = terminal.due and terminal.now() >= due {
+            set terminal.due = some(due + (1.0 / f64(terminal.pace)))
+        }
+        event
+    } else {
+        set terminal.started = true
+        none
+    }
+    if let input = event {
+        if input as Event.Mouse {
+            if (input.kind == MouseKind.Down) or (input.kind == MouseKind.Up) {
+                set terminal.slider_drag = none
+            }
+        } else if (input as Event.Focus) and not input.value {
+            set terminal.slider_drag = none
+            // the releases of keys let go of elsewhere never come
+            mut terminal.keys_down.clear()
+        }
+    }
+    let time               = terminal.now()
+    let dt                 = if terminal.pace > 0 then clamp(time - terminal.last_time, 0.0, MAX_DT) else 0.0
+    set terminal.last_time = time
+    for mut cell in &mut terminal.back { set *cell = BLANK }
+    for mut row in &mut terminal.back_clusters { set *row = false }
+    set terminal.trail_stamp = 0
+    // what the last show wrote is gone, so the title, bell and clipboard calls of this frame go out with its show
+    set terminal.out_n = 0
+    if terminal.link_table == LinkTable.Full {
+        mut terminal.link_ends.clear()
+        mut terminal.link_bytes.clear()
+        set terminal.redraw = true
+    }
+    set terminal.link_table  = if terminal.link_ends.len() == 0 then LinkTable.Fresh else LinkTable.Reused
+    set terminal.back_text_n = 0
+    let mut frame = Frame.with_fields(
+        terminal = terminal,
+        area     = Rect(x = 0, y = 0, w = terminal.w, h = terminal.h),
+        theme    = terminal.theme,
+        clip     = Rect(x = 0, y = 0, w = terminal.w, h = terminal.h),
+        event    = event,
+        used     = false,
+        ids      = 0,
+        next_key = none,
+        cursor_x = -1,
+        cursor_y = -1,
+        shape    = CursorShape.Default,
+        blink    = false,
+        held     = none,
+        covers   = Array[Cover].with_cap(mut allocator, COVERS_MAX),
+        layer    = 0,
+        // both grown by draw_image, in its allocator, so a frame with no image allocates nothing for them
+        painted        = Array[PaintedImage].with_cap(mut allocator, 0),
+        new_placements = Array[NewPlacement].with_cap(mut allocator, 0),
+        placed_since   = terminal.placement_clock,
+        top            = none,
+        menus          = 0,
+        dialogs        = 0,
+        time           = time,
+        dt             = dt,
+        fps            = 0,
+        caret_in       = Rect(x = 0, y = 0, w = 0, h = 0),
+    )
+    if terminal.top_popup != none {
+        set frame.held  = event
+        set frame.event = none
+    }
+    let keep              = terminal.keep_tab
+    set terminal.keep_tab = false
+    if terminal.focusables > 0 {
+        if (not keep) and pressed(&mut frame, Key.Tab) {
+            move_focus(mut terminal, 1)
+        } else if pressed(&mut frame, Key.Tab, shift = true) {
+            move_focus(mut terminal, -1)
+        }
+    }
+    return frame
+}
+
+// Puts the frame on the screen: it writes only the cells that differ from what the screen shows, and puts
+// the cursor where an input asked for it.
+// On a terminal with catch_up, a frame shown while more input waits is not written, and the screen keeps the
+// frame before it: the next frame, which takes that input, draws over it. Title, bell and clipboard still go out.
+pub fn show(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    set terminal.focusables = frame.ids
+    if terminal.focus >= frame.ids {
+        set terminal.focus = max(frame.ids - 1, 0)
+    }
+    set terminal.pace      = frame.fps
+    set terminal.top_popup = frame.top
+    close_unseen(mut terminal)
+    // a frame that redraws the whole screen is never skipped: the screen behind it is blank or stale
+    if (not terminal.redraw) and terminal.catch_up and (terminal.skipped < SKIP_MAX) and pending(mut frame) {
+        set terminal.skipped += 1
+        flush(mut terminal)
+        return
+    }
+    set terminal.skipped = 0
+    // the title, bell and clipboard calls of this frame are already in out
+    let start = terminal.out_n
+    // the terminal paints the frame at once when it is all there, not while it comes in (DEC mode 2026; others
+    // ignore it)
+    set terminal.flushed = false
+    emit(mut terminal, SYNC_BEGIN)
+    if terminal.redraw {
+        clear_screen(mut terminal)
+    }
+    send_placements(mut frame)
+    settle_painted(mut frame)
+    let mut cursor_col = -1
+    let mut cursor_row = -1
+    let mut cur        = BLANK
+    let mut styled     = false
+    let mut link: u8   = 0
+    for y in 0..terminal.h {
+        if (not terminal.redraw) and row_unchanged(terminal, y) then continue
+        for x in 0..terminal.w {
+            let index = (y * terminal.w) + x
+            // through pointers: a Cell copied here first made the loop slower
+            if terminal.back[index].code_point == WIDE_REST then continue
+            if (not terminal.redraw) and same(terminal, &terminal.back[index], &terminal.front[index]) then continue
+            let cell = terminal.back[index]
+            if (cursor_row != y) or (cursor_col != x) {
+                move_to(mut terminal, x, y)
+                set cursor_row = y
+            }
+            if not styled {
+                sgr(mut terminal, cell)
+                set cur    = cell
+                set styled = true
+            } else if not same_style(cell, cur) {
+                sgr_change(mut terminal, cur, cell)
+                set cur    = cell
+                set styled = true
+            }
+            if cell.link != link {
+                start_link(mut terminal, cell.link)
+                set link = cell.link
+            }
+            if cell.code_point < CLUSTER {
+                put_cp(mut terminal, cell.code_point)
+                set cursor_col = x + width(cell.code_point)
+            } else {
+                let cluster = cluster_text(&terminal.back_text, cell.code_point)
+                for byte in cluster.as_bytes() { emit_byte(mut terminal, byte) }
+                // where the terminal leaves its cursor after one is its own guess: the next cell moves there
+                set cursor_col = -1
+            }
+        }
+    }
+    if link != 0 {
+        start_link(mut terminal, 0)
+    }
+    if styled {
+        emit(mut terminal, "\x1b[0m")
+    }
+    paint_images(mut frame)
+    set_shape(mut terminal, shape_code(frame.shape, frame.blink))
+    if frame.cursor_x >= 0 {
+        move_to(mut terminal, frame.cursor_x, frame.cursor_y)
+        if not terminal.cursor_on {
+            emit(mut terminal, "\x1b[?25h")
+        }
+        set terminal.cursor_on = true
+    } else if terminal.cursor_on {
+        emit(mut terminal, "\x1b[?25l")
+        set terminal.cursor_on = false
+    }
+    // after the cells, so an image taken out shows until its cells are written over
+    delete_dropped(mut frame)
+    sync_end(mut terminal, start)
+    flush(mut terminal)
+    let shown                 = terminal.back
+    set terminal.back         = terminal.front
+    set terminal.front        = shown
+    let shown_text            = terminal.back_text
+    set terminal.back_text    = terminal.front_text
+    set terminal.front_text   = shown_text
+    set terminal.front_text_n = terminal.back_text_n
+    set terminal.redraw       = false
+    if terminal.real {
+        if let view = terminal.inline {
+            sys_rows_below(terminal.h - 1 - view.row)
+        }
+    }
+}
+
+// the longest frame.dt: a frame that comes late does not move an animation further than this
+let MAX_DT = 0.1
+
+// seconds since the terminal was made: the system's clock, or a headless terminal's own
+fn now(terminal: *Terminal) -> f64 { return if terminal.real then os::now() - terminal.opened_at else terminal.clock }
+
+// the shorter of two waits, where none waits for ever
+fn sooner(a: ?f64, b: ?f64) -> ?f64 {
+    let first  = a orelse return b
+    let second = b orelse return a
+    return some(min(first, second))
+}
+
+// how long until the frame that animate asked for is due, none when the last frame did not ask
+fn pace_wait(terminal: *mut Terminal) -> ?f64 {
+    if terminal.pace == 0 {
+        set terminal.due = none
+        return none
+    }
+    let period = 1.0 / f64(terminal.pace)
+    let now    = terminal.now()
+    // a tick a period after the last one keeps the pace without drift; more than a period late, it starts again
+    // from now rather than catch up in a burst
+    let mut due = terminal.due orelse (terminal.last_time + period)
+    if due < (now - period) {
+        set due = now
+    }
+    set terminal.due = some(due)
+    return some(max(due - now, 0.0))
+}
+
+// DECSCUSR's number for a cursor look: 0 the terminal's own, then blinking and steady block, underline and bar
+fn shape_code(shape: CursorShape, blink: bool) -> int {
+    let steady = if shape as CursorShape.{
+        Default   => return 0
+        Block     => 2
+        Underline => 4
+        Bar       => 6
+    }
+    return if blink then steady - 1 else steady
+}
+
+// the cursor's look, written only when it changes; close puts the terminal's own back
+fn set_shape(terminal: *mut Terminal, code: int) {
+    if code == terminal.shape_code then return
+    emit(mut terminal, "\x1b[")
+    emit_int(mut terminal, code)
+    emit(mut terminal, " q")
+    set terminal.shape_code = code
+    if terminal.real {
+        sys_touched(collections::BitSet.one(Touched.CursorShape))
+    }
+}
+
+// Blanks what the frame covers before every cell is written: the whole screen, or an inline UI's rows. The first
+// time, an inline UI makes room for its rows with newlines, which scroll the screen up where they must, and asks
+// where the cursor is, to place the mouse.
+fn clear_screen(terminal: *mut Terminal) {
+    emit(mut terminal, "\x1b[0m")
+    let view = terminal.inline orelse {
+        emit(mut terminal, "\x1b[2J")
+        return
+    }
+    if not view.reserved {
+        emit_byte(mut terminal, c'\r')
+        for _ in 1..terminal.h { emit_byte(mut terminal, c'\n') }
+        if let mut placed = &mut terminal.inline {
+            set placed.reserved = true
+            set placed.row      = terminal.h - 1
+        }
+    }
+    move_to(mut terminal, 0, 0)
+    emit(mut terminal, "\x1b[J\x1b[6n")
+    if let mut asking = &mut terminal.inline {
+        set asking.asked = true
+    }
+}
+
+// Whether more input already waits for the frames after this one: keys, mouse events or a paste that came while
+// this frame was drawn. A program with frames that cost much can skip work on the frames that will not be shown
+// (see Terminal.open's catch_up). It never waits.
+pub fn pending(frame: *mut Frame) -> bool {
+    let mut terminal = frame.terminal
+    if terminal.in_at < terminal.in_end then return true
+    return terminal.real and ((read_more(mut terminal, 0)) > 0)
+}
+
+// ends the synchronized update, or takes back its start (at start in out) when the frame wrote nothing new
+fn sync_end(terminal: *mut Terminal, start: int) {
+    if (not terminal.flushed) and (terminal.out_n == (start + SYNC_BEGIN.len())) {
+        set terminal.out_n = start
+    } else {
+        emit(mut terminal, "\x1b[?2026l")
+    }
+}
+
+// Makes the next frame come at once, with no event.
+// Use it when a state change comes too late for this frame, such as a key that opens a panel
+// above the place where the key is read.
+pub fn again(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    set terminal.again = true
+}
+
+// Makes the next show write every cell again. Use it when something else has written on the screen.
+pub fn redraw(terminal: *mut Terminal) { set terminal.redraw = true }
+
+// Whether row y of the back grid is what the screen shows, as one compare of its bytes: equal bytes are equal
+// cells, except that two pools can hold different text at the same place. So a row that may hold a character of
+// several code points is never unchanged here, and show compares it cell by cell.
+fn row_unchanged(terminal: *Terminal, y: int) -> bool {
+    if terminal.back_clusters[y] then return false
+    return row_bytes(&terminal.back, y, terminal.w) == row_bytes(&terminal.front, y, terminal.w)
+}
+
+// row y of grid as its raw bytes; Cell has no padding bytes (#sizeof(Cell) == 20, pinned in a test)
+fn row_bytes(grid: *Array[Cell], y: int, w: int) -> Str {
+    let first = #unsafe mem::at(grid.ptr(), y * w)
+    return #unsafe Str.from_ptr(#cast(*u8, first), w * #sizeof(Cell))
+}
+
+// a cell of the back grid and one of the front: the same character in the same look
+fn same(terminal: *Terminal, a: *Cell, b: *Cell) -> bool {
+    if (a.link != b.link) or (not same_style(*a, *b)) then return false
+    if (a.code_point == b.code_point) and (a.code_point < CLUSTER) then return true
+    // a place in one pool says nothing of the other: the text is compared
+    return is_cluster(a.code_point) and
+        is_cluster(b.code_point) and
+        (cluster_text(&terminal.back_text, a.code_point) == cluster_text(&terminal.front_text, b.code_point))
+}
+
+fn same_style(a: Cell, b: Cell) -> bool {
+    return (a.fg == b.fg) and
+        (a.bg == b.bg) and
+        (a.attrs == b.attrs) and
+        (a.underline == b.underline) and
+        (a.underline_color == b.underline_color)
+}
+
+fn is_cluster(code_point: u32) -> bool { return (code_point != WIDE_REST) and ((code_point & CLUSTER) != 0) }
+
+// the bytes of the character of several code points that code point names in pool
+fn cluster_text(pool: *Array[u8], code_point: u32) -> Str {
+    let at = int(code_point & (CLUSTER - 1))
+    return Str.from_bytes(pool.slice(at + 2, at + 2 + int(pool[at])))
+}
+
+// how many cells a cell's character takes, its pool being pool
+fn cell_width(pool: *Array[u8], code_point: u32) -> int {
+    if is_cluster(code_point) then return int(pool[int(code_point & (CLUSTER - 1)) + 1])
+    return width(code_point)
+}
+
+// cluster put in the back grid's pool as a cell's code point, or none when the pool is full
+fn store_cluster(terminal: *mut Terminal, cluster: Str, w: int) -> ?u32 {
+    let at = terminal.back_text_n
+    if (cluster.len() > 255) or ((at + 2 + cluster.len()) > CLUSTER_CAP) then return none
+    set terminal.back_text[at]     = u8(cluster.len())
+    set terminal.back_text[at + 1] = u8(w)
+    for i, byte in cluster.as_bytes() { set terminal.back_text[at + 2 + i] = byte }
+    set terminal.back_text_n = at + 2 + cluster.len()
+    return some(CLUSTER | u32(at))
+}
+
+fn move_to(terminal: *mut Terminal, x: int, y: int) {
+    if terminal.inline != none {
+        move_rows(mut terminal, y)
+        emit(mut terminal, "\x1b[")
+        emit_int(mut terminal, x + 1)
+        emit_byte(mut terminal, c'G')
+        return
+    }
+    emit(mut terminal, "\x1b[")
+    emit_int(mut terminal, y + 1)
+    emit_byte(mut terminal, c';')
+    emit_int(mut terminal, x + 1)
+    emit_byte(mut terminal, c'H')
+}
+
+// an inline UI's cursor up or down to its row y, the column kept
+fn move_rows(terminal: *mut Terminal, y: int) {
+    let rows = {
+        let mut rows = 0
+        if let mut view = &mut terminal.inline {
+            set rows     = y - view.row
+            set view.row = y
+        }
+        rows
+    }
+    if rows == 0 then return
+    emit(mut terminal, "\x1b[")
+    emit_int(mut terminal, abs(rows))
+    emit_byte(mut terminal, if rows < 0 then c'A' else c'B')
+}
+
+// the SGR code that turns on each Attr, in declaration order
+let SGR_CODES: [#enum_count(Attr)]int = [1, 2, 3, 4, 7, 9]
+
+fn sgr(terminal: *mut Terminal, cell: Cell) {
+    emit(mut terminal, "\x1b[0")
+    for attr in cell.attrs {
+        emit_byte(mut terminal, c';')
+        attr_codes(mut terminal, attr, cell)
+    }
+    if terminal.colors != Colors.Mono {
+        sgr_color(mut terminal, cell.fg, 30)
+        sgr_color(mut terminal, cell.bg, 40)
+    }
+    if (cell.underline_color != 0) and (cell.underline_color != RESET) and underline_colored(terminal) {
+        emit_byte(mut terminal, c';')
+        underline_color_codes(mut terminal, cell.underline_color)
+    }
+    emit_byte(mut terminal, c'm')
+}
+
+// the code that turns attr on: SGR_CODES's, and for an underline that is not one straight line 4:n
+fn attr_codes(terminal: *mut Terminal, attr: Attr, cell: Cell) {
+    emit_int(mut terminal, SGR_CODES[int(attr)])
+    if (attr == Attr.Underline) and (cell.underline != UnderlineStyle.Single) {
+        emit_byte(mut terminal, c':')
+        emit_int(mut terminal, int(cell.underline) + 1)
+    }
+}
+
+// from was's style to cell's: only what changed, unless an attribute went off, which takes a reset
+fn sgr_change(terminal: *mut Terminal, was: Cell, cell: Cell) {
+    if not cell.attrs.has_all(was.attrs) {
+        sgr(mut terminal, cell)
+        return
+    }
+    let added = cell.attrs.diff(was.attrs)
+    // an underline that stays on but changes its kind is written again
+    let restyled = cell.attrs.has(Attr.Underline) and
+        (cell.underline != was.underline) and
+        not added.has(Attr.Underline)
+    let colored    = terminal.colors != Colors.Mono
+    let fg_changed = colored and (not same_color(was.fg, cell.fg))
+    let bg_changed = colored and (not same_color(was.bg, cell.bg))
+    let ul_changed = underline_colored(terminal) and (not same_color(was.underline_color, cell.underline_color))
+    if added.is_empty() and (not restyled) and (not fg_changed) and (not bg_changed) and (not ul_changed) then return
+    emit(mut terminal, "\x1b[")
+    let mut first = true
+    for attr in added {
+        separate(mut terminal, &mut first)
+        attr_codes(mut terminal, attr, cell)
+    }
+    if restyled {
+        separate(mut terminal, &mut first)
+        attr_codes(mut terminal, Attr.Underline, cell)
+    }
+    if fg_changed {
+        separate(mut terminal, &mut first)
+        color_codes(mut terminal, cell.fg, 30)
+    }
+    if bg_changed {
+        separate(mut terminal, &mut first)
+        color_codes(mut terminal, cell.bg, 40)
+    }
+    if ul_changed {
+        separate(mut terminal, &mut first)
+        underline_color_codes(mut terminal, cell.underline_color)
+    }
+    emit_byte(mut terminal, c'm')
+}
+
+// a ; before every SGR code but the first
+fn separate(terminal: *mut Terminal, first: *mut bool) {
+    if not *first {
+        emit_byte(mut terminal, c';')
+    }
+    set *first = false
+}
+
+// underline colors need the 256-color palette at least: there is no 16-color form
+fn underline_colored(terminal: *Terminal) -> bool {
+    return (terminal.colors == Colors.Ansi256) or (terminal.colors == Colors.Rgb)
+}
+
+// 58 and the underline's color as 256-color index or 24-bit, or 59 for the text's own
+fn underline_color_codes(terminal: *mut Terminal, color: u32) {
+    if (color == 0) or (color == RESET) {
+        emit_int(mut terminal, 59)
+        return
+    }
+    if ((color & RGB) != 0) and (terminal.colors == Colors.Rgb) {
+        emit(mut terminal, "58:2::")
+        emit_int(mut terminal, int((color >> 16) & 255))
+        emit_byte(mut terminal, c':')
+        emit_int(mut terminal, int((color >> 8) & 255))
+        emit_byte(mut terminal, c':')
+        emit_int(mut terminal, int(color & 255))
+        return
+    }
+    emit(mut terminal, "58:5:")
+    emit_int(mut terminal, if (color & RGB) != 0 then to_256(color) else int(color) - 1)
+}
+
+// 0 and RESET both leave the terminal's own color
+fn same_color(a: u32, b: u32) -> bool {
+    return (a == b) or (((a == 0) or (a == RESET)) and ((b == 0) or (b == RESET)))
+}
+
+// ; and the color, nothing for the terminal's own; base 30 for the foreground, 40 for the background
+fn sgr_color(terminal: *mut Terminal, color: u32, base: int) {
+    if (color == 0) or (color == RESET) then return
+    emit_byte(mut terminal, c';')
+    color_codes(mut terminal, color, base)
+}
+
+// the codes of one color, 39 or 49 for the terminal's own
+fn color_codes(terminal: *mut Terminal, color: u32, base: int) {
+    if (color == 0) or (color == RESET) {
+        emit_int(mut terminal, base + 9)
+        return
+    }
+    if terminal.colors != Colors.Rgb {
+        let mut palette_index = if (color & RGB) != 0 then -1 else int(color) - 1
+        if terminal.colors == Colors.Ansi256 {
+            if palette_index < 0 {
+                set palette_index = to_256(color)
+            }
+        } else if palette_index >= 16 {
+            set palette_index = to_16(palette_rgb(palette_index))
+        } else if palette_index < 0 {
+            set palette_index = to_16(color)
+        }
+        palette_sgr(mut terminal, palette_index, base)
+        return
+    }
+    if (color & RGB) != 0 {
+        emit_int(mut terminal, base + 8)
+        emit(mut terminal, ";2;")
+        emit_int(mut terminal, int((color >> 16) & 255))
+        emit_byte(mut terminal, c';')
+        emit_int(mut terminal, int((color >> 8) & 255))
+        emit_byte(mut terminal, c';')
+        emit_int(mut terminal, int(color & 255))
+        return
+    }
+    palette_sgr(mut terminal, int(color) - 1, base)
+}
+
+fn palette_sgr(terminal: *mut Terminal, palette_index: int, base: int) {
+    if palette_index < 8 {
+        emit_int(mut terminal, base + palette_index)
+    } else if palette_index < 16 {
+        emit_int(mut terminal, base + 60 + (palette_index - 8))
+    } else {
+        emit_int(mut terminal, base + 8)
+        emit(mut terminal, ";5;")
+        emit_int(mut terminal, palette_index)
+    }
+}
+
+// xterm's default 16 colors, which most terminals keep close to
+let ANSI: Array[int] = [
+    0x000000, 0xCD0000, 0x00CD00, 0xCDCD00, 0x0000EE, 0xCD00CD, 0x00CDCD, 0xE5E5E5,
+    0x7F7F7F, 0xFF0000, 0x00FF00, 0xFFFF00, 0x5C5CFF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+]
+
+// the 6 levels of each channel in the palette's 6×6×6 cube, from 16 on
+let CUBE: Array[int] = [0, 95, 135, 175, 215, 255]
+
+// palette color n as a 24-bit color
+fn palette_rgb(palette_index: int) -> u32 {
+    if palette_index < 16 then return hex_rgb(ANSI[palette_index])
+    if palette_index >= 232 {
+        let gray = 8 + ((palette_index - 232) * 10)
+        return rgb(gray, gray, gray)
+    }
+    let cube_index = palette_index - 16
+    return rgb(CUBE[cube_index / 36], CUBE[(cube_index / 6) % 6], CUBE[cube_index % 6])
+}
+
+// the nearest of the 256 colors: the cube's or the gray ramp's, whichever is closer (the first 16 vary too much
+// between terminals to aim at)
+fn to_256(color: u32) -> int {
+    let r    = int((color >> 16) & 255)
+    let g    = int((color >> 8) & 255)
+    let b    = int(color & 255)
+    let cube = 16 + (36 * level(r)) + (6 * level(g)) + level(b)
+    let avg  = (r + g + b) / 3
+    let gray = 232 + clamp((avg - 3) / 10, 0, 23)
+    return if distance(color, palette_rgb(gray)) < distance(color, palette_rgb(cube)) then gray else cube
+}
+
+// the cube level nearest v
+fn level(channel: int) -> int {
+    if channel < 48 then return 0
+    if channel < 115 then return 1
+    return (channel - 35) / 40
+}
+
+fn to_16(color: u32) -> int {
+    let mut best = 0
+    for i in 1..16 {
+        if distance(color, hex_rgb(ANSI[i])) < distance(color, hex_rgb(ANSI[best])) {
+            set best = i
+        }
+    }
+    return best
+}
+
+// how far apart two colors look: the "redmean" weighting, red and blue counting by how red the pair is
+fn distance(a: u32, b: u32) -> int {
+    let red_a       = int((a >> 16) & 255)
+    let red_b       = int((b >> 16) & 255)
+    let mean        = (red_a + red_b) / 2
+    let delta_red   = red_a - red_b
+    let delta_green = int((a >> 8) & 255) - int((b >> 8) & 255)
+    let delta_blue  = int(a & 255) - int(b & 255)
+    return ((((512 + mean) * delta_red) * delta_red) >> 8) +
+        ((4 * delta_green) * delta_green) +
+        ((((767 - mean) * delta_blue) * delta_blue) >> 8)
+}
+
+fn put_cp(terminal: *mut Terminal, code_point: u32) {
+    if terminal.out_n > (OUT_CAP - 8) {
+        flush(mut terminal)
+    }
+    set terminal.out_n += utf8::encode_at(&mut terminal.out, terminal.out_n, code_point)
+}
+
+fn emit(terminal: *mut Terminal, text: Str) { for byte in text.as_bytes() { emit_byte(mut terminal, byte) } }
+
+fn emit_byte(terminal: *mut Terminal, b: u8) {
+    if terminal.out_n == OUT_CAP {
+        flush(mut terminal)
+    }
+    set terminal.out[terminal.out_n] = b
+    set terminal.out_n += 1
+}
+
+fn emit_int(terminal: *mut Terminal, number: int) {
+    if number >= 10 {
+        emit_int(mut terminal, number / 10)
+    }
+    emit_byte(mut terminal, u8(c'0' + (number % 10)))
+}
+
+// A real terminal gets the bytes; a headless one keeps them for output, until show starts again.
+fn flush(terminal: *mut Terminal) {
+    if not terminal.real {
+        if terminal.out_n == OUT_CAP {
+            set terminal.out_n   = 0
+            set terminal.flushed = true
+        }
+        return
+    }
+    if terminal.out_n > 0 {
+        sys_write(terminal.out.ptr(), terminal.out_n)
+        set terminal.flushed = true
+    }
+    set terminal.out_n = 0
+}
+
+// ---- links, title, bell, clipboard ----
+
+// OSC 8: the cells written from here on link to link id's url, or to nothing for 0
+fn start_link(terminal: *mut Terminal, link: u8) {
+    emit(mut terminal, "\x1b]8;;")
+    if link != 0 {
+        let index = int(link)
+        let from  = if index == 1 then 0 else terminal.link_ends[index - 2]
+        emit_text(mut terminal, Str.from_bytes(terminal.link_bytes.slice(from, terminal.link_ends[index - 1])))
+    }
+    emit(mut terminal, "\x1b\\")
+}
+
+// the id of url in the terminal's links, added when new; 0 when the table is full, which the next frame empties
+fn link_id(terminal: *mut Terminal, url: Str) -> u8 {
+    if url.len() > LINK_BYTES then return 0
+    let mut from = 0
+    for i, end in terminal.link_ends {
+        if Str.from_bytes(terminal.link_bytes.slice(from, end)) == url then return u8(i + 1)
+        set from = end
+    }
+    if (terminal.link_ends.len() == LINK_MAX) or ((terminal.link_bytes.len() + url.len()) > LINK_BYTES) {
+        if terminal.link_table == LinkTable.Reused {
+            set terminal.again = true
+        }
+        set terminal.link_table = LinkTable.Full
+        return 0
+    }
+    for byte in url.as_bytes() { mut terminal.link_bytes.try_push(byte) }
+    mut terminal.link_ends.try_push(terminal.link_bytes.len())
+    return u8(terminal.link_ends.len())
+}
+
+// Sets the terminal window's title (OSC 2). Call it every frame or once: it goes out with show, only when it
+// differs from the title set last. The first one saves the terminal's own title, and close puts that back where
+// the terminal keeps a title stack (xterm, kitty, foot, wezterm and most others).
+// Control characters in text are left out.
+// cost: no allocation
+pub fn set_title(frame: *mut Frame, text: Str) {
+    let mut terminal = frame.terminal
+    let hash = {
+        let mut hash: u64 = 0xcbf29ce484222325   // FNV-1a
+        for byte in text.as_bytes() { set hash = wrapping_mul(hash ^ u64(byte), 0x100000001b3) }
+        hash
+    }
+    if terminal.title_pushed and (hash == terminal.title_hash) then return
+    set terminal.title_hash = hash
+    if not terminal.title_pushed {
+        emit(mut terminal, "\x1b[22;2t")
+        set terminal.title_pushed = true
+        if terminal.real {
+            sys_touched(collections::BitSet.one(Touched.Title))
+        }
+    }
+    emit(mut terminal, "\x1b]2;")
+    emit_text(mut terminal, text)
+    emit(mut terminal, "\x1b\\")
+}
+
+// Rings the terminal's bell (BEL) when the frame is shown: a sound, or a flash or a mark on the tab, as the
+// terminal is set up.
+pub fn bell(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    emit_byte(mut terminal, 0x07)
+}
+
+// Puts text on the system clipboard through the terminal (OSC 52), when the frame is shown. It works over ssh too,
+// where the terminal allows it: kitty, foot, wezterm, alacritty, iTerm2 and tmux with set-clipboard on; others
+// ignore it, and nothing says which happened.
+// cost: the Base64 of text in allocator, 4/3 its size; scratch remains until the allocator is reset or freed
+pub fn set_clipboard(frame: *mut Frame, allocator: *mut mem::Allocator, text: Str) {
+    let mut terminal = frame.terminal
+    emit(mut terminal, "\x1b]52;c;")
+    emit(mut terminal, base64::encode(text.as_bytes(), mut allocator))
+    emit(mut terminal, "\x1b\\")
+}
+
+// text without its control characters, which would end the sequence it is in
+fn emit_text(terminal: *mut Terminal, text: Str) {
+    for byte in text.as_bytes() {
+        if (byte >= c' ') and (byte != 0x7F) {
+            emit_byte(mut terminal, byte)
+        }
+    }
+}

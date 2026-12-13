@@ -1,0 +1,16 @@
+// Explicit String growth keeps its contents; push and push_str consume existing room.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut text         = String.with_cap(&mut memory, 2)
+    mut text.grow(&mut memory, 8)
+    push_str(&mut text, &mut memory, "hello")
+    println(text.len(), " cap ", text.cap(), " ", text.as_str())
+    push(&mut text, &mut memory, c'!')
+    mut text.grow(&mut memory, 48)
+    push_str(&mut text, &mut memory, " world, this is longer than twice the room")
+    println(text.len(), " cap ", text.cap(), " ", text.as_str())
+    mut text.grow(&mut memory, 96)
+    resize(&mut text, &mut memory, 60)
+    println(text.len(), " cap ", text.cap())
+}

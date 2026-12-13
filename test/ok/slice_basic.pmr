@@ -1,0 +1,64 @@
+// Slice[T]: a view { ptr, len } made by a.slice(i, j); []T reads it, []mut T writes it.
+fn total(numbers: []int) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+
+fn double_all(mut numbers: []mut int) {
+    for mut item in mut numbers { set *item = *item * 2 }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = clone(&mut memory, [1, 2, 3, 4, 5])
+    let middle = a.slice(1, 3)   // Slice[int] [2, 3]
+    println(total(middle))
+    println(len(middle), " ", middle.len(), " ", middle.len, " ", middle[1])
+    let mut w = mut a.slice(1, 3)
+    set w[0] = 7                 // a is now [1, 7, 3, 4, 5]
+    println(a[0], " ", a[1], " ", a[2])
+    println(total(a), " ", total(w))
+
+    // every kind of loop
+    for x in w { print(x, " ") }
+    println("")
+    for i, x in w { print(i, ":", x, " ") }
+    println("")
+    for item in &w { print(*item, " ") }
+    println("")
+    for mut item in &mut w { set *item += 100 }
+    println(a[1], " ", a[2])
+
+    // a slice through a pointer parameter
+    double_all(&mut w)
+    println(a[1], " ", a[2])
+    double_all(&mut a)
+    println(a[0], " ", a[1], " ", a[3])
+
+    // copy gives an Array of its own
+    let mut copy = clone(&mut memory, w)
+    set copy[0] = -1
+    println(copy.len(), " ", copy[0], " ", w[0])
+
+    // sort, with and without a block, through a view
+    let mut b   = clone(&mut memory, [5, 3, 9, 1, 7, 2])
+    let mut mid = mut b.slice(1, 5)
+    sort(&mut mid)
+    println(b[0], " ", b[1], " ", b[2], " ", b[3], " ", b[4], " ", b[5])
+    sort_by(&mut mid, { x, y => x > y })
+    println(b[0], " ", b[1], " ", b[2], " ", b[3], " ", b[4], " ", b[5])
+
+    // bytes
+    let mut bytes = clone(&mut memory, "hello world".as_bytes())
+    let hello = mut bytes.slice(0, 5)
+    println(hello.byte_size(), " ", as_str(hello))
+    let wide = [4]u32(fill = 1)
+    println(wide.slice(1, 3).byte_size())
+    println(*hello.as_bytes())
+    let second = &hello[1]
+    println(*second)
+    println(hello.get(4), " ", hello.last() orelse 0)
+}

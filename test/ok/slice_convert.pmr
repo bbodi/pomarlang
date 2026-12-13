@@ -1,0 +1,101 @@
+// What passes to []T and []mut T: an Array, a [N]T, a Str and a String (bytes), a slice. Each gets a header of its own.
+fn total(numbers: []int) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+
+fn bytes_sum(bytes: []u8) -> int {
+    let mut sum = 0
+    for x in bytes { set sum += int(x) }
+    return sum
+}
+
+fn bump(mut numbers: []mut int) {
+    for mut item in mut numbers { set *item += 1 }
+}
+
+// writes the slice's own header: the source must not notice
+fn shrink(mut numbers: []mut int) -> int {
+    set numbers.len = 1
+    set numbers.ptr = #cast(*mut int, #unsafe mem::at(numbers.ptr, 1))
+    return numbers[0]
+}
+
+fn upper(mut bytes: []mut u8) {
+    for mut byte in mut bytes {
+        if (*byte >= 97) and (*byte <= 122) {
+            set *byte = *byte - 32
+        }
+    }
+}
+
+fn first_len(numbers: []int) -> int { return numbers.len }
+
+let LEVELS = [4]int[10, 20, 30, 40]
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = clone(&mut memory, [1, 2, 3, 4])
+    println(total(a), " ", total(a))
+    let array_ptr = &a
+    println(total(array_ptr))
+    bump(&mut a)
+    println(a[0], " ", a[1], " ", a[2], " ", a[3])
+    let mut array_mut_ptr = &mut a
+    bump(mut array_mut_ptr)
+    println(a[0], " ", a[3])
+
+    // a fixed array, read and written in place
+    let mut fixed = [3]int[1, 2, 3]
+    println(total(fixed))
+    bump(&mut fixed)
+    println(fixed[0], " ", fixed[1], " ", fixed[2])
+    println(total(LEVELS), " ", first_len(LEVELS))
+
+    // the callee's header writes stay with its header: a keeps its length and its buffer
+    println(shrink(&mut a))
+    println(a.len(), " ", a[0], " ", first_len(a))
+    println(shrink(&mut fixed))
+    println(len(fixed), " ", fixed[0])
+
+    // Str and String are bytes
+    println(bytes_sum("abc"))
+    let mut text = String.with_cap(&mut memory, 8)
+    push_str(&mut text, &mut memory, "hey")
+    println(bytes_sum(text))
+    upper(&mut text)
+    println(text.as_str())
+    let raw = clone(&mut memory, "xyz".as_bytes())
+    println(bytes_sum(raw))
+    let mut buf = Array[u8].with_len(&mut memory, 3)
+    for i in 0..3 { set buf[i] = u8(97 + i) }
+    upper(&mut buf)
+    println(Str.from_bytes(buf))
+
+    // slices of slices share the one buffer
+    let mut b     = clone(&mut memory, [0, 1, 2, 3, 4, 5, 6, 7])
+    let mut outer = mut b.slice(2, 7)
+    let mut inner = mut outer.slice(1, 3)
+    set inner[0] = 99
+    println(b[3], " ", outer[1], " ", inner[0])
+    println(outer.len, " ", inner.len, " ", total(inner))
+    bump(&mut inner)
+    println(b[3], " ", b[4])
+
+    // empty slices
+    let empty = b.slice(3, 3)
+    println(empty.len, " ", total(empty), " ", len(clone(&mut memory, empty)))
+    let none_at_end = b.slice(8, 8)
+    println(none_at_end.len)
+    let z = Array[int].with_len(&mut memory, 0)
+    println(total(z), " ", len(z.slice(0, 0)))
+    for x in empty { println("never ", x) }
+
+    // the slice header is a pointer: it follows the array it was cut from
+    let live = b.slice(0, 2)
+    set b[0] = -5
+    println(live[0])
+}

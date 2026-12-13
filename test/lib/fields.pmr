@@ -1,0 +1,60 @@
+// test/ok/lsp_session asks about these: a field's own name and the parameters of an extern function.
+// Each has a function, a local or a type of its name that a lookup by name alone would take.
+
+struct Point {
+    // Across.
+    x: int,
+    // Down, and public.
+    pub y:  int,
+    next:   ?*Point,
+    on_hit: *fn(by: int, Point) -> int,
+}
+
+struct One { lone: int }
+
+// Instantiated below, and not.
+struct Pair[T] {
+    // The left one.
+    first:  T,
+    second: ?T,
+}
+struct Unused[T] { spare: T, by: *T }
+
+enum Shape {
+    // Round.
+    Circle: int,
+    // Not the struct Box.
+    Box {
+        // Wide.
+        w: int,
+        h: int,
+    },
+}
+
+// the traps
+struct Box { width: int }
+fn x    () -> int { return 1 }
+fn lone () -> int { return 2 }
+fn first() -> int { return 3 }
+fn w    () -> int { return 4 }
+fn fd   () -> int { return 5 }
+fn count() -> int { return 6 }
+
+// Writes.
+#link("write") extern fn c_write(fd: i32, buffer: *u8, count: i64) -> i64
+
+extern fn c_many(
+    // Where to.
+    fd:        i32,
+    mut spare: int,
+) -> int
+
+fn hit(amount: int, point: Point) -> int { return amount + point.x }
+
+fn main() {
+    let fd     = 7
+    let target = Point(x = x(), y = fd, next = none, on_hit = hit)
+    let pair   = Pair(first = first(), second = none)
+    let box    = Shape.Box(w = w(), h = lone())
+    println(target.x, target.y, pair.first, box, One(lone = fd).lone, #unsafe c_many(fd = 1, spare = 2))
+}

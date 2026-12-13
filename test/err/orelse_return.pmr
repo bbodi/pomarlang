@@ -1,0 +1,38 @@
+// A bare orelse return hands up what failed, and only where that fits: an error into a value or an error, a none into an optional.
+error Bad { code: int }
+error Other
+own struct Handle { id: int }
+fn Handle.open(id: int) -> own Handle { return Handle(id = id) }
+fn close(handle: own Handle) { #unsafe forget(own handle) }
+fn number(value: int) -> int | Bad { return value }
+fn maybe (value: int) -> ?int      { return some(value) }
+
+fn error_into_none(value: int) -> ?int {
+    let got = number(value) orelse return   // error: orelse return hands the error up, and this function returns ?int: write orelse err { ... } and say what becomes of the Bad
+    return some(got)
+}
+fn none_into_error(value: int) -> int | Bad {
+    let got = maybe(value) orelse return   // error: orelse return hands an error up, and ?int has none: write orelse return ... with the error or the value
+    return got
+}
+fn own_in_hand_opt(value: int) -> Nothing | Bad {
+    let own handle = Handle.open(2)
+    let got = maybe(value) orelse return   // error: handle not consumed before return
+    close(own handle)
+    println(got)
+}
+fn not_in_the_set(value: int) -> int | Other {
+    let got = number(value) orelse return   // error: Bad is not in
+    return got
+}
+fn own_in_hand(value: int) -> int | Bad {
+    let own handle = Handle.open(1)
+    let got = number(value) orelse return   // error: handle not consumed before return
+    // error: orelse return has no place for that: write orelse err { ...; return err } and consume handle there
+    close(own handle)
+    return got
+}
+fn main() {
+    println(error_into_none(1), none_into_error(1) orelse 0, not_in_the_set(1) orelse 0, own_in_hand(1) orelse 0)
+}
+// no error: return needs a value

@@ -1,0 +1,18 @@
+// Repeated allocation/free must reuse a bounded heap: each buffer is freed on its own.
+import "std/heap"
+
+fn cycle(allocator: *mut mem::Allocator, value: int) {
+    let mut values = Array[String].with_cap(mut allocator, 2)
+    push(&mut values, mut allocator, fmt(mut allocator, "value ${value}"))
+    push(&mut values, mut allocator, fmt(mut allocator, "second"))
+    assert(values[0].len() > 0)
+    for text in values { text.free(mut allocator) }
+    values.free(mut allocator)
+}
+
+#alloc fn main() {
+    let mut documents_heap = #alloc heap::Heap.create(64 * mem::KB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    for i in 0..10000 { cycle(&mut documents, i) }
+    println("heap reused")
+}

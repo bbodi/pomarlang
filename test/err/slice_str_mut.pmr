@@ -1,0 +1,18 @@
+// a Str is bytes in read-only memory: it converts to []u8 but never to []mut u8
+fn upper(mut xs: []mut u8) {
+    for mut p in mut xs { set *p = *p - 32 }
+}
+
+fn count(xs: []u8) -> int { return xs.len }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut s = "abc"
+    let n = count(s)
+    upper(&mut s)                                        // error: upper takes []mut u8, a Str is read-only
+    upper(s)                                             // error: upper takes []mut u8, write upper(&mut s)
+    let d = count(5)                                     // error: expected Slice[u8]: an Array, a [N]T or a slice of u8, found int
+    let e = count(Array[int].with_len(&mut memory, 1))   // error: expected Slice[u8]: an Array, a [N]T or a slice of u8, found Array[int]
+}

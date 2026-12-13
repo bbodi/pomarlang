@@ -1,0 +1,50 @@
+// Every `#builtin fn` of std/array.pmr that takes a []T must take an Array, a view and a [N]T: the checker
+// has its own list of accepted types for most builtins and does not read the declaration.
+// test/run.sh checks that each of them is called here on grown, view and fixed.
+
+fn read_view(view: []int) {
+    println("view ${view.len()} ${view.get(1)} ${view.last() orelse -1} ${view.byte_size()}")
+    println(view.slice(0, 2).len())
+    let _ = view.ptr()
+    let _ = view.as_bytes()
+    for x in view.each() { println(x) }
+    for i, x in view.each_indexed() { println(i + x) }
+}
+
+fn write_view(mut view: []mut int) {
+    mut view.sort()
+    mut view.sort_by({ left, right => left > right })
+    let _ = mut view.as_bytes_mut()
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::KB, name = "main")
+    let mut allocator = mut arena.allocator()
+
+    let mut fixed: [3]int = [3, 1, 2]
+    println("fixed ${fixed.len()} ${fixed.get(1)} ${fixed.last() orelse -1} ${fixed.byte_size()}")
+    println(fixed.slice(0, 2).len())
+    let _ = fixed.ptr()
+    let _ = fixed.as_bytes()
+    for x in fixed.each() { println(x) }
+    for i, x in fixed.each_indexed() { println(i + x) }
+    mut fixed.sort()
+    mut fixed.sort_by({ left, right => left > right })
+    let _ = mut fixed.as_bytes_mut()
+
+    let mut grown = Array[int].with_cap(&mut allocator, 4)
+    mut grown.extend(&mut allocator, [3, 1, 2])
+    println("grown ${grown.len()} ${grown.get(1)} ${grown.last() orelse -1} ${grown.byte_size()}")
+    println(grown.slice(0, 2).len())
+    let _ = grown.ptr()
+    let _ = grown.as_bytes()
+    for x in grown.each() { println(x) }
+    for i, x in grown.each_indexed() { println(i + x) }
+    mut grown.sort()
+    mut grown.sort_by({ left, right => left > right })
+    let _ = mut grown.as_bytes_mut()
+
+    read_view(fixed)
+    write_view(&mut fixed)
+    read_view(grown)
+}

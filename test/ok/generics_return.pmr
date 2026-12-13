@@ -1,0 +1,45 @@
+// A type parameter only the return type mentions comes from the type the context expects.
+struct Box[T] { items: Array[T] }
+struct Tagged[T, U] { value: T }
+
+fn empty  [T](allocator: *mut mem::Allocator) -> Array[T] { return Array[T].with_cap(mut allocator, 4) }
+fn nothing[T]() -> ?T { return none }
+fn Box.new[T](allocator: *mut mem::Allocator, cap: int) -> Box[T] {
+    return Box(items = Array[T].with_cap(mut allocator, cap))
+}
+fn Tagged.tag[T, U](value: T) -> Tagged[T, U] { return Tagged(value = value) }
+
+fn count      (b: Box[int]) -> int { return b.items.len() }
+fn Box.strings(allocator: *mut mem::Allocator) -> Box[Str] { return Box.new(mut allocator, 2) }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a: Array[int] = empty(&mut memory)
+    push(&mut a, &mut memory, 3)
+    println("array ", a.len())
+
+    let maybe_text: ?Str = nothing()
+    if let text = maybe_text {
+        println("some ", text)
+    } else {
+        println("none")
+    }
+
+    let mut b: Box[f64] = Box.new(&mut memory, 3)
+    push(&mut b.items, &mut memory, 1.5)
+    println("box ", b.items.len(), " cap ", b.items.cap())
+
+    println("as an argument ", count(Box.new(&mut memory, 5)))
+    let strings_box = Box.strings(&mut memory)
+    println("returned ", strings_box.items.cap())
+
+    // T from the argument, U from the context
+    let tagged_int: Tagged[int, Str] = Tagged.tag(5)
+    println("tagged ", tagged_int.value)
+
+    // an argument still wins over the context
+    let tagged_float: Tagged[f64, Str] = Tagged.tag(1.5)
+    println("tagged ", tagged_float.value)
+}

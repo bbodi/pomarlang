@@ -1,0 +1,76 @@
+// Code that wraps on purpose: hashes, generators and big recurrences, with published values (FNV-1a, Numerical Recipes LCG, SplitMix64, 25!, fib(100)).
+fn fnv32(text: Str) -> u32 {
+    let mut h: u32 = 2166136261
+    for byte in text.as_bytes() {
+        set h = h ^ u32(byte)
+        set h = wrapping_mul(h, 16777619)
+    }
+    return h
+}
+
+fn fnv64(text: Str) -> u64 {
+    let mut h: u64 = 14695981039346656037
+    for byte in text.as_bytes() {
+        set h = h ^ u64(byte)
+        set h = wrapping_mul(h, 1099511628211)
+    }
+    return h
+}
+
+fn java_hash(text: Str) -> i32 {
+    let mut h: i32 = 0
+    for byte in text.as_bytes() {
+        set h = wrapping_add(wrapping_mul(h, 31), i32(byte))
+    }
+    return h
+}
+
+fn lcg(x: u32) -> u32 {
+    return wrapping_add(wrapping_mul(x, 1664525), 1013904223)
+}
+
+fn splitmix_mix(x: u64) -> u64 {
+    let mut z = x
+    set z = wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9)
+    set z = wrapping_mul(z ^ (z >> 27), 0x94d049bb133111eb)
+    return z ^ (z >> 31)
+}
+
+fn main() {
+    println("fnv32 ", Hex.from(fnv32("")), " ", Hex.from(fnv32("a")), " ", Hex.from(fnv32("foobar")))
+    println("fnv64 ", Hex.from(fnv64("")), " ", Hex.from(fnv64("a")), " ", Hex.from(fnv64("foobar")))
+    println("java ", java_hash("hello world"), " ", java_hash("The quick brown fox"))
+
+    let mut x: u32 = 0
+    for i in 0..5 {
+        set x = lcg(x)
+        println("lcg ", x)
+    }
+
+    let mut state: u64 = 0
+    for i in 0..3 {
+        set state = wrapping_add(state, 0x9e3779b97f4a7c15)
+        println("splitmix ", Hex.from(splitmix_mix(state)))
+    }
+
+    let mut cubes: u16 = 0
+    for i in 1..1001 {
+        let base  = #cast(u16, i)
+        set cubes = wrapping_add(cubes, wrapping_mul(wrapping_mul(base, base), base))
+    }
+    println("cubes ", cubes)
+    let mut power: u8 = 1
+    for i in 0..20 { set power = wrapping_mul(power, 3) }
+    println("3^20 ", power)
+    let mut factorial: u64 = 1
+    for i in 1..26 { set factorial = wrapping_mul(factorial, #cast(u64, i)) }
+    println("25! ", factorial)
+    let mut a: u64 = 0
+    let mut b: u64 = 1
+    for i in 0..100 {
+        let next = wrapping_add(a, b)
+        set a    = b
+        set b    = next
+    }
+    println("fib 100 ", a)
+}

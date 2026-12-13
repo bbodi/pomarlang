@@ -1,0 +1,179 @@
+// A small ray tracer: a few spheres on a checkered floor, one light, hard
+// shadows and mirror reflections. The vectors and their operators
+// come from std/vecmath. The image is written as a binary PPM and as a PNG (open
+// either in any image viewer), and a coarse ASCII version is printed so the
+// run shows something without one.
+//
+// Build and run (from this directory):
+//   ../build/pomar run 21_raytrace.pmr
+import "std/os"
+import "std/vecmath"
+import "lib/png"
+
+use vecmath
+
+struct Sphere { center: Vec3, radius: f32, color: Vec3, shine: f32 }
+struct Hit    { distance: f32, point: Vec3, normal: Vec3, color: Vec3, shine: f32 }
+
+let WIDTH  = 320
+let HEIGHT = 200
+let LIGHT  = Vec3.with_fields(x = 5.0, y = 8.0, z = -3.0)
+let SKY    = Vec3.with_fields(x = 0.55, y = 0.7, z = 0.95)
+let ZERO   = Vec3.with_fields(x = 0.0, y = 0.0, z = 0.0)
+
+// The nearest intersection along the ray, if there is one.
+fn trace(spheres: []Sphere, origin: Vec3, dir: Vec3) -> ?Hit {
+    let mut best  = Hit(distance = 1.0e30, point = ZERO, normal = ZERO, color = ZERO, shine = 0.0)
+    let mut found = false
+    for sphere in spheres {
+        // |origin + t*dir - center|^2 = r^2, a quadratic in t.
+        let to_sphere  = origin - sphere.center
+        let projection = dot(to_sphere, dir)
+        let clearance  = dot(to_sphere, to_sphere) - (sphere.radius * sphere.radius)
+        let disc       = (projection * projection) - clearance
+        if disc < 0.0 then continue
+        let distance: f32 = (0.0 - projection) - sqrt(disc)
+        if (distance > 0.001) and (distance < best.distance) {
+            let point = origin + (dir * distance)
+            set best  = Hit(
+                distance = distance,
+                point    = point,
+                normal   = normalize(point - sphere.center),
+                color    = sphere.color,
+                shine    = sphere.shine,
+            )
+            set found = true
+        }
+    }
+    // The floor: the plane y = -1, checkered in world space.
+    if dir.y < 0.0 {
+        let distance: f32 = ((-1.0) - origin.y) / dir.y
+        if (distance > 0.001) and (distance < best.distance) {
+            let point = origin + (dir * distance)
+            let check = ((#cast(i64, floor(point.x)) + #cast(i64, floor(point.z))) % 2) == 0
+            let color = if check {
+                Vec3.with_fields(x = 0.9, y = 0.9, z = 0.9)
+            } else {
+                Vec3.with_fields(x = 0.2, y = 0.25, z = 0.3)
+            }
+            set best = Hit(
+                distance = distance,
+                point    = point,
+                normal   = Vec3.with_fields(x = 0.0, y = 1.0, z = 0.0),
+                color    = color,
+                shine    = 0.15,
+            )
+            set found = true
+        }
+    }
+    if found then return some(best)
+    return none
+}
+
+fn shadowed(spheres: []Sphere, point: Vec3) -> bool {
+    if let _ = trace(spheres, point, normalize(LIGHT - point)) { return true }
+    return false
+}
+
+// Diffuse light plus a reflection, up to `depth` bounces.
+fn shade(spheres: []Sphere, origin: Vec3, dir: Vec3, depth: int) -> Vec3 {
+    let found    = trace(spheres, origin, dir)
+    let h        = found orelse return SKY
+    let to_light = normalize(LIGHT - h.point)
+    let mut diffuse = max(dot(h.normal, to_light), 0.0)
+    if shadowed(spheres, h.point) {
+        set diffuse = diffuse * 0.2
+    }
+    let mut color = h.color * (0.15 + (0.85 * diffuse))
+    if (h.shine > 0.0) and (depth > 0) {
+        let reflected = dir - (h.normal * (2.0 * dot(dir, h.normal)))
+        let bounce    = shade(spheres, h.point, reflected, depth - 1)
+        set color     = color + ((bounce - color) * h.shine)
+    }
+    return color
+}
+
+fn to_byte(x: f32) -> u8 { return #cast(u8, clamp(x, 0.0, 1.0) * 255.0) }
+
+#alloc fn main() {
+    let mut image_memory_arena = #alloc mem::Arena.create(2 * mem::MB, name = "image_memory")
+    let mut image_memory       = mut image_memory_arena.allocator()
+
+    let spheres = {
+        let mut spheres = Array[Sphere].with_cap(&mut image_memory, 4)
+        mut spheres.push(&mut image_memory, Sphere(
+            center = Vec3.with_fields(x = 0.0, y = 0.0, z = 4.0),
+            radius = 1.0,
+            color  = Vec3.with_fields(x = 0.9, y = 0.2, z = 0.2),
+            shine  = 0.4,
+        ))
+        mut spheres.push(&mut image_memory, Sphere(
+            center = Vec3.with_fields(x = -2.2, y = -0.3, z = 5.0),
+            radius = 0.7,
+            color  = Vec3.with_fields(x = 0.2, y = 0.8, z = 0.3),
+            shine  = 0.1,
+        ))
+        mut spheres.push(&mut image_memory, Sphere(
+            center = Vec3.with_fields(x = 2.0, y = 0.2, z = 6.0),
+            radius = 1.2,
+            color  = Vec3.with_fields(x = 0.9, y = 0.85, z = 0.3),
+            shine  = 0.7,
+        ))
+        mut spheres.push(&mut image_memory, Sphere(
+            center = Vec3.with_fields(x = 0.6, y = -0.7, z = 2.6),
+            radius = 0.3,
+            color  = Vec3.with_fields(x = 0.3, y = 0.4, z = 0.95),
+            shine  = 0.0,
+        ))
+        spheres
+    }
+
+    // The pixels, row by row.
+    let image = {
+        let mut rgb = Array[u8].with_cap(&mut image_memory, (WIDTH * HEIGHT) * 3)
+        let started      = os::now()
+        let eye          = Vec3.with_fields(x = 0.0, y = 0.5, z = 0.0)
+        let float_width  = f32(WIDTH)
+        let float_height = f32(HEIGHT)
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                // A pixel's direction: the view plane at z = 1.
+                let view_x = (((f32(x) + 0.5) / float_width) * 2.0) - 1.0
+                let view_y = 1.0 - (((f32(y) + 0.5) / float_height) * 2.0)
+                let dir    = normalize(Vec3.with_fields(x = view_x * 1.6, y = view_y, z = 1.0))
+                let color  = shade(spheres, eye, dir, 3)
+                mut rgb.push(&mut image_memory, to_byte(color.x))
+                mut rgb.push(&mut image_memory, to_byte(color.y))
+                mut rgb.push(&mut image_memory, to_byte(color.z))
+            }
+        }
+        let milliseconds = (os::now() - started) * 1000.0
+        struct(rgb = rgb, milliseconds = milliseconds)
+    }
+    let rgb = image.rgb
+
+    // The same bytes as a PPM, with its header in front.
+    let header = fmt(&mut image_memory, "P6 ", WIDTH, " ", HEIGHT, " 255\n")
+    let mut ppm = Array[u8].with_cap(&mut image_memory, header.len() + rgb.len())
+    mut ppm.extend(&mut image_memory, header.as_bytes())
+    mut ppm.extend(&mut image_memory, rgb)
+    let ok = if let _ = os::write_file("raytrace.ppm", as_str(ppm)) then true else false
+    println("wrote raytrace.ppm: ", ok, " (", ppm.len(), " bytes)")
+    let saved = png::save(&mut image_memory, "raytrace.png", WIDTH, HEIGHT, rgb)
+    eprintln("wrote raytrace.png: ", saved)
+    eprintln("traced ", WIDTH * HEIGHT, " pixels in ", Fixed.from(image.milliseconds, 1), " ms")
+
+    // The same scene, 80x25, as brightness characters.
+    let ramp = " .:-=+*#%@"
+    for row in 0..25 {
+        let mut line = String.with_cap(&mut image_memory, 100)
+        for column in 0..80 {
+            let x      = (column * WIDTH) / 80
+            let y      = (row * HEIGHT) / 25
+            let offset = ((y * WIDTH) + x) * 3
+            let lum    = (((int(rgb[offset]) * 3) + (int(rgb[offset + 1]) * 6)) + int(rgb[offset + 2])) / 10
+            mut line.push(&mut image_memory, ramp.as_bytes()[(lum * ramp.len()) / 256])
+        }
+        println(line)
+    }
+}

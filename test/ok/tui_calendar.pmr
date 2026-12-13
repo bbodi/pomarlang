@@ -1,0 +1,80 @@
+// the calendar on a headless terminal, driven by keys and clicks
+import "std/tui"
+import "std/tui/extras"
+import "std/time"
+
+fn text(allocator: *mut mem::Allocator, date: time::Date) -> Str {
+    return fmt(mut allocator, date.year, "-", date.month, "-", date.day)
+}
+
+fn step(
+    allocator: *mut mem::Allocator,
+    label:     Str,
+    terminal:  *mut tui::Terminal,
+    keys:      Str,
+    state:     *mut extras::CalendarState,
+    today:     time::Date,
+    monday:    bool,
+) {
+    tui::feed(mut terminal, keys)
+    let mut hit         = false
+    let mut frame_count = 0
+    loop {
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        if frame_count > 0 {
+            if let event = frame.event {} else {
+                break
+            }
+        }
+        set hit = extras::calendar(&mut frame, mut allocator, frame.area, mut state, today, monday_first = monday)
+        tui::show(&mut frame)
+        set frame_count += 1
+    }
+    println("-- ", label, ": ", text(mut allocator, state.sel), if hit then ", enter" else "")
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn month(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 26, 9, max_width = 80, max_height = 32)
+    let today = time::Date(2026, 11, 1)
+    let mut state = extras::CalendarState(time::Date(2026, 11, 18))
+    println("== month")
+    step(mut allocator, "start",                      &mut terminal, "",                   &mut state, today, false)
+    step(mut allocator, "right right",                &mut terminal, "ll",                 &mut state, today, false)
+    step(mut allocator, "down",                       &mut terminal, "\x1b[B",             &mut state, today, false)
+    step(mut allocator, "up up",                      &mut terminal, "kk",                 &mut state, today, false)
+    step(mut allocator, "left into the month before", &mut terminal, "hhhhhhhhhhhhhhhhhh", &mut state, today, false)
+    step(mut allocator, "pgdn",                       &mut terminal, "\x1b[6~",            &mut state, today, false)
+    step(mut allocator, "pgup pgup",                  &mut terminal, "\x1b[5~\x1b[5~",     &mut state, today, false)
+    step(mut allocator, "t",                          &mut terminal, "t",                  &mut state, today, false)
+    step(mut allocator, "enter",                      &mut terminal, "\r",                 &mut state, today, false)
+    // a click on 24 (fourth week, x 9..10) and on the arrows
+    step(mut allocator, "click 24", &mut terminal, "\x1b[<0;10;6M",            &mut state, today, false)
+    step(mut allocator, "click >",  &mut terminal, "\x1b[<0;23;1M",            &mut state, today, false)
+    step(mut allocator, "click <",  &mut terminal, "\x1b[<0;4;1M\x1b[<0;4;1M", &mut state, today, false)
+    tui::close(own terminal)
+}
+
+fn weeks(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 26, 9, max_width = 80, max_height = 32)
+    let today = time::Date(2027, 2, 14)
+    println("== weeks start on monday")
+    // Feb 2027 starts on a Monday and has 28 days: four rows when weeks start on Monday
+    let mut state = extras::CalendarState(today)
+    step(mut allocator, "monday first", &mut terminal, "", &mut state, today, true)
+    step(mut allocator, "sunday first", &mut terminal, "", &mut state, today, false)
+    // a leap February, and a month that needs six rows
+    let mut leap = extras::CalendarState(time::Date(2024, 2, 29))
+    step(mut allocator, "2024", &mut terminal, "", &mut leap, today, false)
+    let mut six = extras::CalendarState(time::Date(2026, 8, 31))
+    step(mut allocator, "august 2026", &mut terminal, "", &mut six, today, false)
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    month(&mut memory)
+    weeks(&mut memory)
+}

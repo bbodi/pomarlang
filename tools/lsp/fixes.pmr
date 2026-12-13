@@ -1,0 +1,692 @@
+// Quick fixes: the edits that answer an error, picked by its code, never by its wording.
+import "../pomarc/pomarc"
+import "std/json"
+import "std/os"
+import "std/slashpath"
+
+struct Edit { off: int, len: int, text: Str }
+
+struct Near { name: Str, dist: int }
+
+// One way to group a + b * c: how it reads, and the two parentheses.
+struct Grouping { text: String, edits: [2]Edit }
+
+// The left operand of an operator: the token it starts at, and the operator nearest before the operator.
+struct Behind { start: int, prev: ?int }
+
+let BINARY_OPERATORS: Array[Str] = [
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "&",
+    "|",
+    "^",
+    "<<",
+    ">>",
+    "..",
+    "and",
+    "or",
+]
+
+// what ends an expression on its left or its right
+let STOPS: Array[Str] = [
+    "=",
+    ",",
+    ";",
+    ":",
+    "=>",
+    "->",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "then",
+    "else",
+    "return",
+    "if",
+    "while",
+    "in",
+    "set",
+    "let",
+    "orelse",
+    "as",
+]
+
+// The fixes for the errors in range_start..range_end.
+fn code_actions(
+    allocator:   *mut mem::Allocator,
+    documents:   *mut mem::Allocator,
+    w:           *mut json::Writer,
+    server:      *mut Server,
+    h:           *Here,
+    range_start: int,
+    range_end:   int,
+) {
+    json::array(mut w, {
+        for i in 0..pomarc::diag_count() {
+            let diagnostic = pomarc::Diag(i)
+            let place      = diagnostic.span orelse continue
+            if (place.file != h.file) or
+                (diagnostic.kind != pomarc::DiagKind.Error) or
+                ((place.off + place.len) < range_start) or
+                (place.off > range_end) {
+                continue
+            }
+            let code = diagnostic.code orelse continue
+            if code as pomarc::DiagCode.{
+                MixedOperators    => paren_fixes(mut allocator, mut w, h, i)
+                NotLetMut         => mut_fix(mut allocator, mut w, h, i, diagnostic.subject orelse continue)
+                NotImportedModule => import_fix(mut allocator, mut w, server, h, i, diagnostic.subject orelse continue)
+                MarkMissing       => mark_fix(mut allocator, mut w, h, i, diagnostic.subject)
+                ParenReceiver     => paren_recv_fix(mut allocator, mut w, h, i)
+                DropMut           => mut_word_fix(mut allocator, mut w, h, i, add_unsafe = false)
+                GlobalNeedsUnsafe => mut_word_fix(mut allocator, mut w, h, i, add_unsafe = true)
+                LetOwn            => {
+                    let text = h.file.text()
+                    if (place.off >= 4) and (text.slice(place.off - 4, place.off) == "let ") {
+                        let edits = [Edit(off = place.off, len = 0, text = "own ")]
+                        put_action(
+                            mut allocator,
+                            mut w,
+                            h,
+                            "Write let own",
+                            edits,
+                            preferred        = true,
+                            diagnostic_index = i,
+                        )
+                    }
+                }
+                UnknownName => name_fixes(
+                    mut allocator,
+                    mut documents,
+                    mut w,
+                    mut server,
+                    h,
+                    i,
+                    diagnostic.subject orelse continue,
+                )
+            }
+        }
+    })
+}
+
+fn put_action(
+    allocator:        *mut mem::Allocator,
+    w:                *mut json::Writer,
+    h:                *Here,
+    title:            Str,
+    edits:            []Edit,
+    preferred:        bool,
+    diagnostic_index: int,
+) {
+    let diagnostic = diagnostic_place(diagnostic_index)
+    json::object(mut w, {
+        json::field(mut w, "title", title)
+        json::field(mut w, "kind", "quickfix")
+        if preferred {
+            json::field(mut w, "isPreferred", true)
+        }
+        json::key(mut w, "diagnostics")
+        json::array(mut w, {
+            json::object(mut w, {
+                json::key(mut w, "range")
+                put_range(mut w, &h.lines, diagnostic.off, diagnostic.len)
+                json::field(mut w, "severity", 1)
+                json::field(mut w, "source",   "pomar")
+                json::field(mut w, "message",  pomarc::diag_msg(diagnostic_index))
+            })
+        })
+        json::key(mut w, "edit")
+        json::object(mut w, {
+            json::key(mut w, "changes")
+            json::object(mut w, {
+                json::key(mut w, file_uri(mut allocator, h.file.path()))
+                json::array(mut w, {
+                    for edit in edits {
+                        json::object(mut w, {
+                            json::key(mut w, "range")
+                            put_range(mut w, &h.lines, edit.off, edit.len)
+                            json::field(mut w, "newText", edit.text)
+                        })
+                    }
+                })
+            })
+        })
+    })
+}
+
+// Where a diagnostic that code_actions picked is: it has a place, in the file asked about.
+fn diagnostic_place(index: int) -> pomarc::Span {
+    return pomarc::Diag(index).span orelse panic("diagnostic ", index, " has no place")
+}
+
+// a + b * c: the two groupings, (a + b) * c and a + (b * c), the usual reading first
+fn paren_fixes(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, diagnostic_index: int) {
+    let text   = h.file.text()
+    let all    = h.file.tokens(mut allocator)
+    let tokens = {
+        let mut tokens = Array[pomarc::Token].with_cap(mut allocator, all.len())
+        for token in all {
+            if token.sem != some(pomarc::Sem.Comment) {
+                mut tokens.push(mut allocator, token)
+            }
+        }
+        tokens
+    }
+    let off            = diagnostic_place(diagnostic_index).off
+    let operator_index = tokens.index_of_where({ token => token.off == off }) orelse return
+    if operator_index == 0 then return
+    let behind = operand_before(text, tokens, operator_index)
+    let end    = operand_after(text, tokens, operator_index)
+    let prev   = behind.prev orelse return
+    if (behind.start >= operator_index) or (end <= operator_index) then return
+    let expression_start  = tokens[behind.start].off
+    let expression_end    = tokens[end].off + tokens[end].len
+    let operator = text.slice(tokens[operator_index].off, tokens[operator_index].off + tokens[operator_index].len)
+    let previous_operator = text.slice(tokens[prev].off, tokens[prev].off + tokens[prev].len)
+    // (a + b) * c
+    let left_close = tokens[operator_index - 1].off + tokens[operator_index - 1].len
+    let left       = Grouping(
+        text = fmt(
+            mut allocator,
+            "(",
+            text.slice(expression_start, left_close),
+            ")",
+            text.slice(left_close, expression_end),
+        ),
+        edits = [Edit(off = expression_start, len = 0, text = "("), Edit(off = left_close, len = 0, text = ")")],
+    )
+    // a + (b * c)
+    let right_open = tokens[prev + 1].off
+    let right      = Grouping(
+        text = fmt(
+            mut allocator,
+            text.slice(expression_start, right_open),
+            "(",
+            text.slice(right_open, expression_end),
+            ")",
+        ),
+        edits = [Edit(off = right_open, len = 0, text = "("), Edit(off = expression_end, len = 0, text = ")")],
+    )
+    let groupings = if binds(operator) > binds(previous_operator) then [right, left] else [left, right]
+    for i, grouping in groupings {
+        put_action(
+            mut allocator,
+            mut w,
+            h,
+            fmt(mut allocator, "Add parentheses: ", grouping.text),
+            grouping.edits,
+            preferred        = i == 0,
+            diagnostic_index = diagnostic_index,
+        )
+    }
+}
+
+// Back from the operator at operator_index to the start of the expression: where it starts, and the operator
+// nearest before it.
+fn operand_before(text: Str, tokens: []pomarc::Token, operator_index: int) -> Behind {
+    let mut start      = operator_index
+    let mut prev: ?int = none
+    let mut depth      = 0
+    let mut cursor     = operator_index - 1
+    while cursor >= 0 {
+        let x = text.slice(tokens[cursor].off, tokens[cursor].off + tokens[cursor].len)
+        if (depth == 0) and breaks(text, tokens, cursor, cursor + 1) then break
+        if is_close(x) {
+            set depth += 1
+        } else if is_open(x) {
+            if depth == 0 then break
+            set depth -= 1
+        } else if depth == 0 {
+            if STOPS.contains(x) then break
+            if (prev == none) and is_binop_at(text, tokens, cursor) {
+                set prev = some(cursor)
+            }
+        }
+        set start = cursor
+        set cursor -= 1
+    }
+    return Behind(start = start, prev = prev)
+}
+
+// On from the operator at operator_index to the last token of its right operand.
+fn operand_after(text: Str, tokens: []pomarc::Token, operator_index: int) -> int {
+    let mut end     = operator_index
+    let mut depth   = 0
+    let mut forward = operator_index + 1
+    while forward < tokens.len() {
+        let x = text.slice(tokens[forward].off, tokens[forward].off + tokens[forward].len)
+        if (depth == 0) and breaks(text, tokens, forward - 1, forward) then break
+        if is_open(x) {
+            set depth += 1
+        } else if is_close(x) {
+            if depth == 0 then break
+            set depth -= 1
+        } else if depth == 0 {
+            if STOPS.contains(x) or is_binop_at(text, tokens, forward) then break
+        }
+        set end = forward
+        set forward += 1
+    }
+    return end
+}
+
+// a binary operator, not a unary one: something that ends an operand comes before it
+fn is_binop_at(text: Str, tokens: []pomarc::Token, index: int) -> bool {
+    let x = text.slice(tokens[index].off, tokens[index].off + tokens[index].len)
+    if not BINARY_OPERATORS.contains(x) or (index == 0) then return false
+    let before = text.slice(tokens[index - 1].off, tokens[index - 1].off + tokens[index - 1].len)
+    return is_close(before) or not (BINARY_OPERATORS.contains(before) or is_open(before) or STOPS.contains(before))
+}
+
+fn is_open(x: Str) -> bool {
+    return if x == {
+        "(", "[", "{" => true
+        else          => false
+    }
+}
+
+fn is_close(x: Str) -> bool {
+    return if x == {
+        ")", "]", "}" => true
+        else          => false
+    }
+}
+
+// a line break between tokens first and second
+fn breaks(text: Str, tokens: []pomarc::Token, first: int, second: int) -> bool {
+    return text.slice(tokens[first].off + tokens[first].len, tokens[second].off).contains_byte(c'\n')
+}
+
+// how tightly the usual rules bind an operator, to say which grouping a reader most likely meant
+fn binds(x: Str) -> int {
+    if x == {
+        "*", "/", "%"             => return 5
+        "+", "-"                  => return 4
+        "<<", ">>", "&", "|", "^" => return 3
+        "and", "or"               => return 1
+        else                      => return 2
+    }
+}
+
+// x is not let mut: write let mut where x is declared
+fn mut_fix(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, diagnostic_index: int, name: Str) {
+    let text = h.file.text()
+    for decl in h.file.scope(mut allocator, diagnostic_place(diagnostic_index).off) {
+        if decl.name() != name then continue
+        let span = decl.span() orelse return
+        if (span.file != h.file) or (span.off < 4) or (text.slice(span.off - 4, span.off) != "let ") then return
+        let edits = [Edit(off = span.off, len = 0, text = "mut ")]
+        put_action(
+            mut allocator,
+            mut w,
+            h,
+            fmt(mut allocator, "Declare ", name, " let mut"),
+            edits,
+            preferred        = true,
+            diagnostic_index = diagnostic_index,
+        )
+        return
+    }
+}
+
+// m is not imported and std has it: import std/m, among the imports in order
+fn import_fix(
+    allocator:        *mut mem::Allocator,
+    w:                *mut json::Writer,
+    server:           *Server,
+    h:                *Here,
+    diagnostic_index: int,
+    module:           Str,
+) {
+    if not is_name(module) or (std_entry(mut allocator, server.std, module) == none) {
+        return
+    }
+    let edits = [Edit.import_edit(mut allocator, h.file.text(), module)]
+    put_action(
+        mut allocator,
+        mut w,
+        h,
+        fmt(mut allocator, "Import std/", module),
+        edits,
+        preferred        = true,
+        diagnostic_index = diagnostic_index,
+    )
+}
+
+// The edit that imports std's module: before the first import that sorts after it, else after the last,
+// else after the comments at the top.
+fn Edit.import_edit(allocator: *mut mem::Allocator, text: Str, module: Str) -> Edit {
+    let line = fmt(mut allocator, "import \"std/", module, "\"\n")
+    let mut insert_at: ?int  = none
+    let mut after_last: ?int = none
+    let mut header_end       = 0
+    let mut in_header        = true
+    let mut cursor           = 0
+    while cursor < text.len() {
+        let line_length = (text.slice(cursor, text.len())).index_of("\n") orelse (text.len() - cursor)
+        let existing    = text.slice(cursor, cursor + line_length)
+        if existing.starts_with("import ") {
+            if (insert_at == none) and (line.as_str() < fmt(mut allocator, existing, "\n").as_str()) {
+                set insert_at = some(cursor)
+            }
+            set after_last = some(min(cursor + line_length + 1, text.len()))
+        }
+        if in_header and existing.starts_with("//") {
+            set header_end = min(cursor + line_length + 1, text.len())
+        } else {
+            set in_header = false
+        }
+        set cursor += line_length + 1
+    }
+    // no import at all: after the header comments, with a blank line
+    let no_import = (insert_at == none) and (after_last == none)
+    let off       = insert_at orelse (after_last orelse header_end)
+    let inserted  = if no_import then fmt(mut allocator, line, "\n").as_str() else line.as_str()
+    return Edit(off = off, len = 0, text = inserted)
+}
+
+// f takes *mut T: the mark the argument lacks, written by the compiler's edits. subject is the receiver and the
+// call, x.f, when the mark goes on a dot-call's receiver.
+fn mark_fix(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, diagnostic_index: int, subject: ?Str) {
+    let edits = compiler_edits(mut allocator, diagnostic_index)
+    if edits.len() == 0 then return
+    let title = {
+        let text = h.file.text()
+        let edit = edits[0]
+        if edits.len() == 2 {
+            fmt(mut allocator, "Write (mut ", subject orelse return, "(...))").as_str()
+        } else if let call = subject {
+            fmt(mut allocator, "Write mut ", call, "()").as_str()
+        } else if (edit.text == "&mut ") or ((edit.off > 0) and (text.byte_at(edit.off - 1) == c'&')) {
+            "Write &mut"
+        } else {
+            "Pass it on with mut"
+        }
+    }
+    put_action(mut allocator, mut w, h, title, edits, preferred = true, diagnostic_index = diagnostic_index)
+}
+
+// The edits the compiler gives with an error.
+fn compiler_edits(allocator: *mut mem::Allocator, diagnostic_index: int) -> Array[Edit] {
+    let edits: Array[Edit] = pomarc::diag_fixes(mut allocator, diagnostic_index).iter().map_into_array(
+        mut allocator,
+        { fix => Edit(off = fix.off, len = fix.len, text = fix.text) },
+    )
+    return edits
+}
+
+// (&mut x).f(), (#unsafe &mut g).f(): the one form, mut x.f() or #unsafe mut g.f(), the compiler's edit
+fn paren_recv_fix(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, diagnostic_index: int) {
+    let edits = compiler_edits(mut allocator, diagnostic_index)
+    if edits.len() != 1 then return
+    put_action(
+        mut allocator,
+        mut w,
+        h,
+        fmt(mut allocator, "Write ", edits[0].text),
+        edits,
+        preferred        = true,
+        diagnostic_index = diagnostic_index,
+    )
+}
+
+// a mark at the error's offset to add (#unsafe before a global's mut) or to drop (mut where nothing is written)
+fn mut_word_fix(
+    allocator:        *mut mem::Allocator,
+    w:                *mut json::Writer,
+    h:                *Here,
+    diagnostic_index: int,
+    add_unsafe:       bool,
+) {
+    let diagnostic = diagnostic_place(diagnostic_index)
+    let text       = h.file.text()
+    if ((diagnostic.off + 4) > text.len()) or (text.slice(diagnostic.off, diagnostic.off + 4) != "mut ") then return
+    if add_unsafe {
+        let edits = [Edit(off = diagnostic.off, len = 0, text = "#unsafe ")]
+        put_action(
+            mut allocator,
+            mut w,
+            h,
+            "Write #unsafe mut",
+            edits,
+            preferred        = true,
+            diagnostic_index = diagnostic_index,
+        )
+    } else {
+        let edits = [Edit(off = diagnostic.off, len = 4, text = "")]
+        put_action(
+            mut allocator,
+            mut w,
+            h,
+            "Drop the mut",
+            edits,
+            preferred        = true,
+            diagnostic_index = diagnostic_index,
+        )
+    }
+}
+
+// unknown name x: the names in reach that x is a slip of, then std's modules that declare x
+fn name_fixes(
+    allocator:        *mut mem::Allocator,
+    documents:        *mut mem::Allocator,
+    w:                *mut json::Writer,
+    server:           *mut Server,
+    h:                *Here,
+    diagnostic_index: int,
+    name:             Str,
+) {
+    let diagnostic = diagnostic_place(diagnostic_index)
+    let most       = max(1, name.len() / 3)
+    let near       = {
+        let mut near = Array[Near].with_cap(mut allocator, 16)
+        for x in visible(mut allocator, h.file, diagnostic.off) {
+            if x.is_instance() then continue
+            let candidate = x.name()
+            if (candidate == name) or
+                ((candidate.len() - name.len()) > most) or
+                ((name.len() - candidate.len()) > most) {
+                continue
+            }
+            let edit_distance = distance(mut allocator, candidate, name)
+            if edit_distance > most then continue
+            if near.contains_where({ found => found.name == candidate }) then continue
+            mut near.push(mut allocator, Near(name = candidate, dist = edit_distance))
+        }
+        mut near.sort_by({ left, right =>
+            (left.dist < right.dist) or ((left.dist == right.dist) and (left.name < right.name))
+        })
+        near
+    }
+    for i, x in near {
+        if i == 3 then break
+        let edits = [Edit(off = diagnostic.off, len = name.len(), text = x.name)]
+        put_action(
+            mut allocator,
+            mut w,
+            h,
+            fmt(mut allocator, "Change to ", x.name),
+            edits,
+            preferred        = i == 0,
+            diagnostic_index = diagnostic_index,
+        )
+    }
+    std_fixes(mut allocator, mut documents, mut w, mut server, h, diagnostic_index, name, near.len() == 0)
+}
+
+// The edits it takes to turn source into target: inserting, deleting or changing a byte, or swapping two next to
+// each other, either case alike.
+fn distance(allocator: *mut mem::Allocator, source: Str, target: Str) -> int {
+    let columns = target.len() + 1
+    // table[i * columns + j]: the edits from source's first i bytes to target's first j
+    let mut table = Array[int].with_len(mut allocator, (source.len() + 1) * columns)
+    for j in 0..columns { set table[j] = j }
+    for i in 1..(source.len() + 1) {
+        set table[i * columns] = i
+        for j in 1..columns {
+            let x = lower(source.as_bytes()[i - 1])
+            let y = lower(target.as_bytes()[j - 1])
+            let mut best = min(
+                table[((i - 1) * columns) + (j - 1)] + (if x == y then 0 else 1),
+                min(table[((i - 1) * columns) + j], table[(i * columns) + (j - 1)]) + 1,
+            )
+            if (i > 1) and
+                (j > 1) and
+                (x == lower(target.as_bytes()[j - 2])) and
+                (lower(source.as_bytes()[i - 2]) == y) {
+                set best = min(best, table[((i - 2) * columns) + (j - 2)] + 1)
+            }
+            set table[(i * columns) + j] = best
+        }
+    }
+    return table[(source.len() * columns) + target.len()]
+}
+
+fn lower(byte: u8) -> u8 { return if is_upper(byte) then byte + 32 else byte }
+
+// x is pub in std's module m: write m::x, importing m when the file does not yet
+fn std_fixes(
+    allocator:        *mut mem::Allocator,
+    documents:        *mut mem::Allocator,
+    w:                *mut json::Writer,
+    server:           *mut Server,
+    h:                *Here,
+    diagnostic_index: int,
+    name:             Str,
+    preferred:        bool,
+) {
+    let diagnostic = diagnostic_place(diagnostic_index)
+    let text       = h.file.text()
+    // the prelude's modules: their names are in reach already
+    let prelude: Array[Str] = pomarc::prelude_modules(mut allocator).iter().map_into_array(mut allocator, { module =>
+        slashpath::stem(module.file().path())
+    })
+    let entries = os::read_dir(mut allocator, server.std) orelse _ { return }   // no std folder: offer no import
+    let mut modules = Array[Str].with_cap(mut allocator, entries.len())
+    for entry in entries {
+        let stem = if entry.is_dir then entry.name else slashpath::stem(entry.name)
+        if (not entry.is_dir and not entry.name.ends_with(".pmr")) or
+            stem.ends_with("_test") or
+            (os_of(mut allocator, stem) != none) or
+            prelude.contains(stem) { continue }
+        mut modules.push(mut allocator, stem)
+    }
+    mut modules.sort()
+    let mut matches = 0
+    for module_name in modules {
+        if matches == 3 then break
+        let file      = std_entry(mut allocator, server.std, module_name) orelse continue
+        let directory = slashpath::dir(mut allocator, file)
+        let found     = if directory == server.std {
+            exports_name(mut allocator, mut documents, mut server, file, name)
+        } else {
+            let parts = os::read_dir(mut allocator, directory) orelse continue
+            parts.contains_where({ part =>
+                not part.is_dir and
+                    part.name.ends_with(".pmr") and
+                    not part.name.ends_with("_test.pmr") and
+                    (os_of(mut allocator, slashpath::stem(part.name)) == none) and
+                    exports_name(
+                        mut allocator,
+                        mut documents,
+                        mut server,
+                        slashpath::join(mut allocator, directory, part.name),
+                        name,
+                    )
+            })
+        }
+        if not found then continue
+        set matches += 1
+        let alias = {
+            let mut alias: ?Str = none
+            for x in h.file.module().decls(mut allocator) {
+                if x.kind() != pomarc::DeclKind.Import then continue
+                if let imported = x.imported() and (imported.file().path() == file) {
+                    set alias = some(x.name())
+                }
+            }
+            alias
+        }
+        if let alias_name = alias {
+            let edits = [
+                Edit(off = diagnostic.off, len = name.len(), text = fmt(mut allocator, alias_name, "::", name)),
+            ]
+            put_action(
+                mut allocator,
+                mut w,
+                h,
+                fmt(mut allocator, "Write ", alias_name, "::", name),
+                edits,
+                preferred        = preferred and (matches == 1),
+                diagnostic_index = diagnostic_index,
+            )
+        } else {
+            let edits = [
+                Edit.import_edit(mut allocator, text, module_name),
+                Edit(off = diagnostic.off, len = name.len(), text = fmt(mut allocator, module_name, "::", name)),
+            ]
+            put_action(
+                mut allocator,
+                mut w,
+                h,
+                fmt(mut allocator, "Import std/", module_name, " and write ", module_name, "::", name),
+                edits,
+                preferred        = preferred and (matches == 1),
+                diagnostic_index = diagnostic_index,
+            )
+        }
+    }
+}
+
+// A folder module's entry has its folder's name.
+fn std_entry(allocator: *mut mem::Allocator, std: Str, module_name: Str) -> ?Str {
+    if std.len() == 0 then return none
+    let base = slashpath::join(mut allocator, std, module_name)
+    let flat = fmt(mut allocator, "${base}.pmr")
+    if os::is_file(flat) then return some(flat.as_str())
+    let entry = slashpath::join(mut allocator, base, fmt(mut allocator, "${module_name}.pmr"))
+    if os::is_file(entry) then return some(entry)
+    return none
+}
+
+struct StdExports { text: Str, items: Array[pomarc::Outline] }
+
+// Offsets are reusable while the source bytes are identical, including after a same-size edit.
+fn exports_name(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    file:      Str,
+    name:      Str,
+) -> bool {
+    let bytes = os::read_file(mut allocator, file) orelse return false
+    let src   = Str.from_bytes(bytes)
+    if not src.contains(name) then return false
+    let mut exports_by_path = server.exports orelse Map[Str, StdExports].with_cap(mut documents, 32)
+    if let previous = exports_by_path.get(file) {
+        if previous.text == src then return has_export(&previous, name)
+        previous.items.free(mut documents)
+        previous.text.free(mut documents)
+    }
+    let exports = StdExports(text = clone(mut documents, src), items = pomarc::outline(mut documents, src))
+    if exports_by_path.has(file) {
+        set exports_by_path[file] = exports
+    } else {
+        mut exports_by_path.put(mut documents, clone(mut documents, file), exports)
+    }
+    set server.exports = some(exports_by_path)
+    return has_export(&exports, name)
+}
+
+fn has_export(exports: *StdExports, name: Str) -> bool {
+    return exports.items.contains_where({ x => x.is_pub and (exports.text.slice(x.off, x.off + x.len) == name) })
+}

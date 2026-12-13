@@ -1,0 +1,17 @@
+// A generic instance first met behind a pointer is laid out before its field offsets are read.
+struct Box[T]     { tag: u8, value: T }
+struct Wide[A, B] { first: A, second: B }
+struct Holder     { wide: *Wide[u8, int] }
+
+fn value(box: *Box[int]) -> int { return box.value }
+fn bump(box: *mut Box[int]) { set box.value += 1 }
+fn second(holder: Holder) -> int { return holder.wide.second }
+
+fn main() {
+    let mut box: Box[int] = Box(tag = 1, value = 22)
+    println(value(&box))
+    bump(&mut box)
+    println(box.tag, " ", box.value)
+    let wide: Wide[u8, int] = Wide(first = 7, second = 33)
+    println(second(Holder(wide = &wide)), " ", wide.first)
+}

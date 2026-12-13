@@ -1,0 +1,44 @@
+// A Map gives its tables back with free: a heap holds nothing of it afterwards, however it was called.
+// A Map of own values hands every value out first, in the loop form.
+import "std/heap"
+own struct Conn { fd: int }
+fn close(conn: own Conn) { #unsafe forget(own conn) }
+
+#alloc fn main() {
+    let mut h = #alloc heap::Heap.create(1 * mem::MB, name = "maps")
+    let mut a = mut h.allocator()
+    let before = h.usage().used
+
+    let mut squares = Map[int, int].with_cap(&mut a, 4)
+    for i in 0..4 { set squares[i] = i * i }
+    mut squares.grow(&mut a, 64)
+    for i in 4..40 { set squares[i] = i * i }
+    println("len ", squares.len(), " m[39] ", squares[39])
+    println("held bytes while filled: ", h.usage().used > before)
+    squares.free(&mut a)
+    println("bytes back after free: ", h.usage().used == before, " ", h.usage().used - before)
+
+    let counts = Map[Str, int].with_cap(&mut a, 8)
+    free(counts, &mut a)
+    println("bare call: ", h.usage().used == before)
+    let empty_map = Map[Str, Str].with_cap(&mut a, 0)
+    map::free(empty_map, &mut a)
+    println("qualified call: ", h.usage().used == before)
+    // the bare call picks by its first argument, so an Array reaches array::free the same way
+    let numbers = Array[int].with_cap(&mut a, 16)
+    free(numbers, &mut a)
+    println("bare call on an Array: ", h.usage().used == before)
+
+    let own conns = Map[Str, own Conn].with_cap(&mut a, 4)
+    set conns["x"] = own Conn(fd = 1)
+    set conns["y"] = own Conn(fd = 2)
+    set conns["z"] = own Conn(fd = 4)
+    let mut count = 0
+    let mut fds   = 0
+    for k, conn in free(own conns, &mut a) {
+        set count += 1
+        set fds   += conn.fd
+        close(own conn)
+    }
+    println("own values handed out: ", count, " fds ", fds, " bytes back: ", h.usage().used == before)
+}

@@ -1,0 +1,9 @@
+// Freeing a heap buffer twice panics.
+import "std/heap"
+#alloc fn main() {
+    let mut documents_heap = #alloc heap::Heap.create(64 * mem::KB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let numbers = Array[int].with_cap(&mut documents, 4)
+    numbers.free(&mut documents)
+    numbers.free(&mut documents)
+}

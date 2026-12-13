@@ -1,0 +1,106 @@
+// vendor/gl under --target wasm on the fake WebGL2 of test/webgl/fake.mjs: what the program prints is
+// in draw.out, every WebGL call it makes in draw.calls.
+import "vendor/gl"
+
+let VERTEX_SHADER = """
+#version 330 core
+layout(location = 0) in vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+
+"""
+let FS = """
+#version 330 core
+uniform vec4 tint;
+uniform mat4 m;
+out vec4 result;
+void main() { result = tint; }
+
+"""
+let BAD = """
+#version 330 core
+out vec4 result;
+void main() { result = oops; }
+
+"""
+let UNLINKABLE = """
+#version 330 core
+out vec4 result;   // unlinkable: the fake fails the link
+void main() { result = vec4(1.0); }
+
+"""
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    println(gl::string(&mut memory, gl::VERSION))
+    println(gl::string(&mut memory, gl::VERSION))
+    let ext = (#unsafe gl::get_stringi(gl::EXTENSIONS, 1)) orelse panic("no extension at index 1")
+    println(#unsafe Str.from_cstr(ext, 64))
+    println("3.0 ", gl::version_at_least(3, 0), ", 3.3 ", gl::version_at_least(3, 3))
+
+    let own target = #alloc gl::Target(3, 2)
+    gl::bind_target(&target)
+    let shader_program = #alloc gl::program(&mut memory, VERTEX_SHADER, FS) orelse err { panic(err.log) }
+    #unsafe gl::use_program(shader_program)
+    let tint = gl::uniform(&mut memory, shader_program, "tint")
+    println(
+        "tint ",
+        tint,
+        ", again ",
+        gl::uniform(&mut memory, shader_program, "tint"),
+        ", missing ",
+        gl::uniform(&mut memory, shader_program, "missing"),
+    )
+    #unsafe gl::uniform4f(tint, 1.0, 0.5, 0.25, 1.0)
+    let ident: [16]f32 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    gl::uniform_mat4(gl::uniform(&mut memory, shader_program, "m"), ident)
+    #unsafe gl::uniform1f(gl::uniform(&mut memory, shader_program, "missing"), 2.0)
+
+    let vao = #alloc gl::gen_vertex_array()
+    #unsafe gl::bind_vertex_array(vao)
+    let buf = #alloc gl::gen_buffer()
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, buf)
+    let verts: Array[f32] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]
+    #alloc gl::buffer_f32(gl::ARRAY_BUFFER, verts.slice(0, 6), gl::STATIC_DRAW)
+    gl::attrib_f32(0, 2, 8, 0)
+    let pixels: Array[u8] = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 9]
+    let tex               = #alloc gl::texture_rgba(2, 2, pixels, true)
+    #unsafe gl::depth_mask(0)
+    #unsafe gl::clear_color(0.0, 0.0, 0.0, 1.0)
+    #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
+    gl::draw(gl::TRIANGLES, 0, 3)
+    let rgb = gl::read_rgb(&mut memory, 3, 2)
+    for i, x in rgb { print(if i == 0 then "rgb " else " ", x) }
+    println("")
+    println("error ", gl::error_code())
+
+    // two strings in one glShaderSource: pomarlang's pointer slots are 8 bytes
+    let shader = #unsafe #alloc gl::create_shader(gl::FRAGMENT_SHADER)
+    let a      = "#version 330 core\n"
+    let b      = "void main() {}\n"
+    let mut parts = Array[*u8].with_cap(&mut memory, 2)
+    mut parts.push(&mut memory, a.ptr())
+    mut parts.push(&mut memory, b.ptr())
+    let mut lens = Array[i32].with_cap(&mut memory, 2)
+    mut lens.push(&mut memory, #cast(i32, a.len()))
+    mut lens.push(&mut memory, #cast(i32, b.len()))
+    #unsafe #alloc gl::shader_source(shader, 2, &mut parts[0], lens.ptr())
+    #unsafe gl::delete_shader(shader)
+
+    if let bad = #alloc gl::program(&mut memory, VERTEX_SHADER, BAD) {
+        println("compiled ", bad)
+    } else failure {
+        println(failure.log)
+    }
+    // a failed link deletes both stages and the program
+    if let linked = #alloc gl::program(&mut memory, VERTEX_SHADER, UNLINKABLE) {
+        println("linked ", linked)
+    } else failure {
+        println(failure.log)
+    }
+    let objs: [2]u32 = [buf, 0]
+    #unsafe gl::delete_buffers(2, &objs[0])
+    #unsafe gl::delete_textures(1, &tex)
+    println("buffer ", buf, " after delete: ", #unsafe gl::is_buffer(buf))
+    gl::close(own target)
+}

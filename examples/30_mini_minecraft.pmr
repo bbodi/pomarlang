@@ -1,0 +1,2397 @@
+// A little block world, built entirely from code: terrain, caves, trees,
+// pixel textures, sky, and even the tiny font. There are no asset files.
+// Start empty-handed, gather wood, make a pick, mine stone and coal, then
+// build a cabin and light it. This is a programming sample, not an engine:
+// a finite grid, a few plain structs, and one update/draw loop. A port of the
+// Goose sample, function for function: the world is meshed into one GPU
+// buffer per chunk and drawn with OpenGL 3.3 shaders.
+//
+//   ./30_mini_minecraft
+//   ./30_mini_minecraft --seed 123
+//   ./30_mini_minecraft --frames 120
+//   ./30_mini_minecraft --test
+//
+// WASD walk; Space jump/swim up; Shift run; mouse or arrows look.
+// Ctrl sneaks slowly and stops at ledges; jumping releases that protection.
+// Hold left mouse to mine; right mouse or E places (hold to build a row).
+// 1-8 or wheel selects a slot; middle click picks the aimed-at material.
+// C opens crafting; hold Shift with a recipe to make all affordable batches.
+// H toggles help. Menus release the mouse cursor.
+// Escape pauses/resumes; F5 saves; F9 loads; F12 takes a screenshot.
+// Losing focus pauses. Click or Escape resumes when you return.
+// Close the window to quit. Saving is explicit, to mini_minecraft.sav in
+// the working directory; starting a new game never overwrites a save.
+// --frames runs a fresh, deterministic world and saves mini_minecraft.png.
+// --test checks gameplay without opening a window or touching save files.
+//
+// Deliberate limits: 80 x 40 x 80 blocks, no mobs, hunger, damage, dropped
+// items, fluid simulation, tool wear, or infinite streaming. Water stays
+// where it was generated. Materials go straight into the inventory.
+// Lamps are full blocks, with at most sixteen placed lights. Lighting is
+// approximate, so it can leak through a wall. Tools are permanent upgrades.
+// A day lasts ten minutes; night is peaceful, but lamps help you see.
+//
+// Collision with this grid is simpler to show directly than to maintain
+// a separate physics world full of static boxes.
+import "std/os"
+import "vendor/sdl3"
+import "vendor/gl"
+import "lib/png"
+import "std/vecmath" as vec
+
+// --- blocks and game state ----------------------------------------------------
+
+let WIDTH           = 80
+let HEIGHT          = 40
+let DEPTH           = 80
+let VOLUME          = 256000   // WIDTH * HEIGHT * DEPTH
+let CHUNK           = 16
+let CHUNKS_X        = 5        // WIDTH / CHUNK
+let CHUNKS_Z        = 5        // DEPTH / CHUNK
+let SEA             = 12
+let SLOTS           = 8
+let MAX_LAMPS       = 16
+let DAY_LENGTH: f32 = 600.0
+let PI: f32         = 3.14159265358979
+let TAU: f32        = 6.28318530717959
+
+enum Block { Air, Grass, Dirt, Stone, Sand, Wood, Leaves, Planks, Cobble, Coal, Water, Bedrock, Lamp }
+
+// Inventory slots are separate from block IDs: stone drops cobblestone,
+// grass drops dirt, and coal is a crafting ingredient rather than a block.
+let SLOT_BLOCK: Array[Block] = [Block.Dirt, Block.Cobble, Block.Wood, Block.Planks, Block.Leaves, Block.Sand, Block.Lamp, Block.Air]
+let SLOT_NAME                = ["DIRT", "STONE", "WOOD", "PLANKS", "LEAVES", "SAND", "LAMPS", "COAL"]
+
+struct Cell { x: int, y: int, z: int }
+struct Player {
+    feet:     vec::Vec3,
+    velocity: f32,
+    yaw:      f32,
+    pitch:    f32,
+    grounded: bool,
+}
+
+// The small save header. The large block grid lives beside it in World:
+// passing or copying Game never copies the world. Transient input and GPU
+// handles are kept outside the saved state.
+struct Game {
+    version:  u32,
+    seed:     u32,
+    player:   Player,
+    bag:      [8]i32,
+    tool:     i32,   // 0: hands, 1: wooden pick, 2: stone pick
+    selected: i32,
+}
+fn Player.new(x: f32, y: f32, z: f32, grounded: bool) -> Player {
+    return Player(feet = vec::Vec3(x, y, z), velocity = 0.0, yaw = 0.0, pitch = 0.0, grounded = grounded)
+}
+fn Game.new(seed: u32) -> Game {
+    return Game(
+        version  = 1,
+        seed     = seed,
+        player   = Player.new(0.0, 0.0, 0.0, grounded = false),
+        bag      = [8]i32(fill = 0),
+        tool     = 0,
+        selected = 0,
+    )
+}
+
+fn to_float         (value: int) -> f32 { return f32(value) }
+fn unsigned_to_float(value: u32) -> f32 { return f32(value) }
+
+// Compute lighting once per frame, not once per block. The meshes contain
+// only static sky exposure, so a moving sun never needs to rebuild them.
+fn sun_direction(day_time: f32) -> vec::Vec3 {
+    let angle: f32 = (day_time / DAY_LENGTH) * TAU
+    return vec::normalize(vec::Vec3(-cos(angle), sin(angle), 0.3))
+}
+fn daylight(day_time: f32) -> f32 { return clamp((sun_direction(day_time).y * 3.0) + 0.35, 0.0, 1.0) }
+fn horizon(day_time: f32) -> vec::Vec3 {
+    let day   = daylight(day_time)
+    let dusk  = 1.0 - abs((day * 2.0) - 1.0)
+    let night = vec::Vec3(0.045, 0.065, 0.12) * (1.0 - day)
+    let noon  = vec::Vec3(0.70, 0.82, 0.87) * day
+    return (night + noon) + (vec::Vec3(0.30, 0.04, 0.0) * dusk)
+}
+fn advance_time(w: *mut World, seconds: f32) { set w.day_time = fmod(w.day_time + seconds, DAY_LENGTH) }
+
+// A mesh is one chunk's GPU buffers: a vertex array object, vertices, indices.
+struct Mesh {
+    vao:      u32,
+    vertices: u32,
+    indices:  u32,
+    count:    int,
+    dirty:    bool,
+}
+
+// Cosmetic fragments are a fixed pool: breaking another block reuses the
+// oldest slots. They never affect collisions, inventory, or saved games.
+let MAX_DEBRIS = 48
+struct Debris { pos: vec::Vec3, velocity: vec::Vec3, life: f32, tile: int }
+
+// Everything that changes while the game runs, in one value. Code that
+// changes it takes `*mut World` (call it with `&mut w`); readers take `*World`.
+struct World {
+    game:         Game,
+    blocks:       Array[Block],
+    day_time:     f32,                   // Zero is sunrise.
+    meshes:       Array[Mesh],
+    lamps:        Array[vec::Vec4],
+    lamp_count:   int,
+    message:      String,
+    allocator:    *mut mem::Allocator,   // the one that made the arrays
+    message_time: f32,
+    debris:       Array[Debris],
+    next_debris:  int,
+    column_top:   Array[int],            // the highest solid block of each column
+}
+fn World.new(allocator: *mut mem::Allocator) -> World {
+    return World(
+        game         = Game.new(1),
+        blocks       = Array[Block].with_len(mut allocator, VOLUME),
+        day_time     = 90.0,   // Morning.
+        meshes       = Array[Mesh].with_len(mut allocator, CHUNKS_X * CHUNKS_Z),
+        lamps        = Array[vec::Vec4].with_len(mut allocator, MAX_LAMPS),
+        lamp_count   = 0,
+        message      = String.with_cap(mut allocator, 100),
+        allocator    = allocator,
+        message_time = 0.0,
+        debris       = Array[Debris].with_len(mut allocator, MAX_DEBRIS),
+        next_debris  = 0,
+        column_top   = Array[int].with_len(mut allocator, WIDTH * DEPTH),
+    )
+}
+
+fn clear_debris(w: *mut World) {
+    for i in 0..MAX_DEBRIS {
+        set w.debris[i] = Debris(pos = vec::Vec3.splat(0.0), velocity = vec::Vec3.splat(0.0), life = 0.0, tile = 0)
+    }
+}
+fn scatter(w: *mut World, cell: Cell, block: Block) {
+    for i in 0..12 {
+        let h        = hash(cell.x + i, cell.y, cell.z, w.game.seed)
+        let velocity = vec::Vec3(
+            (unsigned_to_float(h & 255) / 64.0) - 2.0,
+            1.5 + (unsigned_to_float((h >> 8) & 255) / 128.0),
+            (unsigned_to_float((h >> 16) & 255) / 64.0) - 2.0,
+        )
+        set w.debris[w.next_debris] = Debris(
+            pos      = (position(cell) + vec::Vec3.splat(0.5)) + (velocity * 0.12),
+            velocity = velocity,
+            life     = 0.45 + (to_float(i) * 0.012),
+            tile     = tile_for(block, 4),
+        )
+        set w.next_debris = (w.next_debris + 1) % MAX_DEBRIS
+    }
+}
+fn animate_debris(w: *mut World, seconds: f32) {
+    for i in 0..MAX_DEBRIS {
+        if w.debris[i].life <= 0.0 then continue
+        set w.debris[i].life       -= seconds
+        set w.debris[i].velocity.y -= 10.0 * seconds
+        set w.debris[i].pos = w.debris[i].pos + (w.debris[i].velocity * seconds)
+    }
+}
+
+fn say(w: *mut World, text: Str) {
+    mut w.message.clear()
+    mut w.message.push_str(mut w.allocator, text)
+    set w.message_time = 4.0
+}
+
+fn Cell(x: int, y: int, z: int)  -> Cell { return Cell.with_fields(x = x, y = y, z = z) }
+fn same(left: Cell, right: Cell) -> bool { return (left.x == right.x) and (left.y == right.y) and (left.z == right.z) }
+fn floor_cell(point: vec::Vec3) -> Cell {
+    return Cell.with_fields(
+        x = #cast(int, floor(point.x)),
+        y = #cast(int, floor(point.y)),
+        z = #cast(int, floor(point.z)),
+    )
+}
+fn position(cell: Cell) -> vec::Vec3 { return vec::Vec3(to_float(cell.x), to_float(cell.y), to_float(cell.z)) }
+fn inside(cell: Cell) -> bool {
+    return (cell.x >= 0) and
+        (cell.x < WIDTH) and
+        (cell.y >= 0) and
+        (cell.y < HEIGHT) and
+        (cell.z >= 0) and
+        (cell.z < DEPTH)
+}
+fn index(cell: Cell) -> int { return (((cell.y * DEPTH) + cell.z) * WIDTH) + cell.x }
+
+fn block_at(w: *World, cell: Cell) -> Block {
+    if not inside(cell) then return Block.Air
+    return w.blocks[index(cell)]
+}
+fn solid(block: Block) -> bool { return (block != Block.Air) and (block != Block.Water) }
+fn put(w: *mut World, cell: Cell, block: Block) {
+    if inside(cell) {
+        set w.blocks[index(cell)] = block
+    }
+}
+fn dirty_all(w: *mut World) {
+    for i in 0..len(w.meshes) { set w.meshes[i].dirty = true }
+}
+fn dirty_at(w: *mut World, x: int, z: int) {
+    if (x >= 0) and (x < WIDTH) and (z >= 0) and (z < DEPTH) {
+        set w.meshes[((z / CHUNK) * CHUNKS_X) + (x / CHUNK)].dirty = true
+    }
+}
+fn find_lamps(w: *mut World) {
+    for i in 0..MAX_LAMPS { set w.lamps[i] = vec::Vec4(0.0, 0.0, 0.0, 0.0) }
+    set w.lamp_count = 0
+    for y in 0..HEIGHT {
+        for z in 0..DEPTH {
+            for x in 0..WIDTH {
+                if (block_at(w, Cell(x, y, z)) == Block.Lamp) and (w.lamp_count < MAX_LAMPS) {
+                    set w.lamps[w.lamp_count] = vec::Vec4(to_float(x) + 0.5, to_float(y) + 0.5, to_float(z) + 0.5, 1.0)
+                    set w.lamp_count += 1
+                }
+            }
+        }
+    }
+}
+fn edit(w: *mut World, cell: Cell, block: Block) {
+    let old = block_at(w, cell)
+    put(mut w, cell, block)
+    // Corner shading samples diagonal neighbours too. Rebuild all chunks
+    // touched by a one-cell border; most edits still touch only one chunk.
+    for dz in -1..2 {
+        for dx in -1..2 { dirty_at(mut w, cell.x + dx, cell.z + dz) }
+    }
+    if (old == Block.Lamp) or (block == Block.Lamp) {
+        find_lamps(mut w)
+    }
+}
+
+// --- deterministic terrain ---------------------------------------------------
+
+// Unsigned arithmetic wraps. A coordinate hash needs no mutable random
+// state, so adding a tree does not change the hills or texture patterns.
+fn hash(x: int, y: int, z: int, seed: u32) -> u32 {
+    let mut h: u32 = wrapping_add(wrapping_mul(#cast(u32, x), 374761393), wrapping_mul(#cast(u32, y), 668265263))
+    set h = wrapping_add(h, wrapping_add(wrapping_mul(#cast(u32, z), 2246822519), wrapping_mul(seed, 3266489917)))
+    set h = wrapping_mul(h ^ (h >> 13), 1274126177)
+    return h ^ (h >> 16)
+}
+fn noise_value(x: int, z: int, seed: u32) -> f32 {
+    return unsigned_to_float(hash(x, 0, z, seed) & 65535) / 65535.0
+}
+fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let cell_x     = #cast(int, floor(x))
+    let cell_z     = #cast(int, floor(z))
+    let fraction_x = x - to_float(cell_x)
+    let fraction_z = z - to_float(cell_z)
+    let blend_x    = (fraction_x * fraction_x) * (3.0 - (2.0 * fraction_x))
+    let blend_z    = (fraction_z * fraction_z) * (3.0 - (2.0 * fraction_z))
+    let lower      = (noise_value(cell_x, cell_z, seed) * (1.0 - blend_x)) +
+        (noise_value(cell_x + 1, cell_z, seed) * blend_x)
+    let upper = (noise_value(cell_x, cell_z + 1, seed) * (1.0 - blend_x)) +
+        (noise_value(cell_x + 1, cell_z + 1, seed) * blend_x)
+    return (lower * (1.0 - blend_z)) + (upper * blend_z)
+}
+fn ground_height(x: int, z: int, seed: u32) -> int {
+    let float_x = to_float(x)
+    let float_z = to_float(z)
+    let broad   = noise(float_x / 24.0, float_z / 24.0, seed)
+    let detail  = noise(float_x / 8.0, float_z / 8.0, seed)
+    // A basin guarantees a lake; a broad ridge gives the cave a hillside.
+    let lake = max(
+        0.0,
+        1.0 - (sqrt(((float_x - 23.0) * (float_x - 23.0)) + ((float_z - 28.0) * (float_z - 28.0))) / 18.0),
+    )
+    let ridge    = max(0.0, 1.0 - (abs(float_x - 58.0) / 15.0))
+    let terrain  = ((((13.0 + (broad * 7.0)) + (detail * 3.0)) - (lake * 11.0)) + (ridge * 7.0))
+    let distance = sqrt(((float_x - 40.0) * (float_x - 40.0)) + ((float_z - 40.0) * (float_z - 40.0)))
+    let clearing = clamp((distance - 8.0) / 5.0, 0.0, 1.0)
+    return #cast(int, floor((19.0 * (1.0 - clearing)) + (terrain * clearing)))
+}
+fn highest(w: *World, x: int, z: int) -> int {
+    let mut y = HEIGHT - 1
+    while (y > 0) and (not solid(block_at(w, Cell(x, y, z)))) { set y -= 1 }
+    return y
+}
+fn tree(w: *mut World, x: int, z: int) {
+    let base = ground_height(x, z, w.game.seed) + 1
+    if block_at(w, Cell(x, base - 1, z)) != Block.Grass then return
+    let height = 4 + int(hash(x, 1, z, w.game.seed) % 2)
+    for y in (base + 3)..(base + height + 2) {
+        let radius = if y == (base + height + 1) then 1 else 2
+        for dz in (-radius)..(radius + 1) {
+            for dx in (-radius)..(radius + 1) {
+                if (abs(dx) == 2) and (abs(dz) == 2) then continue
+                let cell = Cell(x + dx, y, z + dz)
+                if block_at(w, cell) == Block.Air {
+                    put(mut w, cell, Block.Leaves)
+                }
+            }
+        }
+    }
+    for y in base..(base + height) { put(mut w, Cell(x, y, z), Block.Wood) }
+}
+fn respawn(w: *mut World) {
+    // Search dry ground from the centre, without placing the player in a
+    // trunk, a leaf canopy, a saved building, or the lake.
+    for radius in 0..(WIDTH / 2) {
+        for z in max(1, 40 - radius)..min(DEPTH - 1, 41 + radius) {
+            for x in max(1, 40 - radius)..min(WIDTH - 1, 41 + radius) {
+                let y      = highest(w, x, z)
+                let block  = block_at(w, Cell(x, y, z))
+                let ground = if block == {
+                    Block.Grass, Block.Sand, Block.Stone => true
+                    else => false
+                }
+                if ground and (y >= SEA) and (y < (HEIGHT - 3)) {
+                    set w.game.player = Player.new(
+                        to_float(x) + 0.5,
+                        to_float(y) + 1.001,
+                        to_float(z) + 0.5,
+                        grounded = false,
+                    )
+                    set w.game.player.yaw   = -0.4
+                    set w.game.player.pitch = -0.12
+                    return
+                }
+            }
+        }
+    }
+    set w.game.player = Player.new(40.5, 41.0, 40.5, grounded = false)
+}
+fn generate(w: *mut World, seed: u32) {
+    set w.game     = Game.new(seed)
+    set w.day_time = 90.0
+    clear_debris(mut w)
+    set w.message_time = 0.0
+    for i in 0..VOLUME { set w.blocks[i] = Block.Air }
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            let top = ground_height(x, z, seed)
+            for y in 0..max(top + 1, SEA + 1) {
+                let mut block = Block.Stone
+                if y == 0 {
+                    set block = Block.Bedrock
+                } else if y > top {
+                    set block = Block.Water
+                } else if y == top {
+                    set block = if top <= (SEA + 1) then Block.Sand else Block.Grass
+                } else if y >= (top - 3) {
+                    set block = if top <= (SEA + 1) then Block.Sand else Block.Dirt
+                } else {
+                    // Coarse vein clusters with little ragged edges.
+                    let vein = (hash(x / 3, y / 3, z / 3, seed) % 13) == 0
+                    if vein and ((hash(x, y, z, seed) % 4) != 0) {
+                        set block = Block.Coal
+                    }
+                    let cave = (sin(to_float(x) * 0.24) + cos(to_float(z) * 0.21)) +
+                        sin((to_float(y) * 0.55) + (to_float(x) * 0.11))
+                    if (y > 2) and (y < (top - 4)) and (cave > 2.25) {
+                        set block = Block.Air
+                    }
+                }
+                put(mut w, Cell(x, y, z), block)
+            }
+        }
+    }
+    // A walk-in tunnel starts at the clearing and slopes into the ridge.
+    // Carving overlapping little spheres is easy to read and modify.
+    let entrance = ground_height(46, 40, seed)
+    for step in 0..22 {
+        let center_x: f32 = 45.0 + (to_float(step) * 0.65)
+        let center_y: f32 = (to_float(entrance) + 1.3) - (to_float(step) * 0.22)
+        let center_z: f32 = 40.0 - (to_float(step) * 0.38)
+        for y in 2..(HEIGHT - 1) {
+            for z in 28..44 {
+                for x in 43..63 {
+                    let offset = vec::Vec3(
+                        (to_float(x) + 0.5) - center_x,
+                        (to_float(y) + 0.5) - center_y,
+                        (to_float(z) + 0.5) - center_z,
+                    )
+                    if vec::length_sq(offset) < 3.2 {
+                        put(mut w, Cell(x, y, z), Block.Air)
+                    }
+                }
+            }
+        }
+    }
+    for z in 4..(DEPTH - 4) {
+        for x in 4..(WIDTH - 4) {
+            let clearing = (abs(x - 40) < 11) and (abs(z - 40) < 11)
+            if (not clearing) and ((x % 4) == 0) and ((z % 4) == 0) and ((hash(x, 5, z, seed) % 3) == 0) {
+                tree(mut w, x, z)
+            }
+        }
+    }
+    tree(mut w, 38, 34)   // The first resource is always a few steps away.
+    respawn(mut w)
+    find_lamps(mut w)
+    dirty_all(mut w)
+}
+
+// --- walking, swimming, and a grid ray ---------------------------------------
+
+let RADIUS: f32      = 0.29
+let BODY_HEIGHT: f32 = 1.8
+let EYE_HEIGHT: f32  = 1.62
+let STEP: f32        = 0.008333333333333333   // 1 / 120
+
+fn eye(w: *World) -> vec::Vec3 { return w.game.player.feet + vec::Vec3(0.0, EYE_HEIGHT, 0.0) }
+fn forward(w: *World) -> vec::Vec3 {
+    let player = w.game.player
+    return vec::Vec3(sin(player.yaw) * cos(player.pitch), sin(player.pitch), -cos(player.yaw) * cos(player.pitch))
+}
+fn overlaps(feet: vec::Vec3, cell: Cell) -> bool {
+    return ((feet.x + RADIUS) > to_float(cell.x)) and
+        ((feet.x - RADIUS) < to_float(cell.x + 1)) and
+        ((feet.y + BODY_HEIGHT) > to_float(cell.y)) and
+        (feet.y < to_float(cell.y + 1)) and
+        ((feet.z + RADIUS) > to_float(cell.z)) and
+        ((feet.z - RADIUS) < to_float(cell.z + 1))
+}
+fn blocked(w: *World, feet: vec::Vec3) -> bool {
+    // The finite map's edges are walls, while its sky is open.
+    if (feet.x < RADIUS) or
+        (feet.z < RADIUS) or
+        (feet.x > (to_float(WIDTH) - RADIUS)) or
+        (feet.z > (to_float(DEPTH) - RADIUS)) or
+        (feet.y < 1.0) { return true }
+    let low  = floor_cell(feet - vec::Vec3(RADIUS, 0.0, RADIUS))
+    let high = floor_cell(feet + vec::Vec3(RADIUS, BODY_HEIGHT - 0.001, RADIUS))
+    for y in low.y..(high.y + 1) {
+        for z in low.z..(high.z + 1) {
+            for x in low.x..(high.x + 1) {
+                if solid(block_at(w, Cell(x, y, z))) then return true
+            }
+        }
+    }
+    return false
+}
+fn wet(w: *World, feet: vec::Vec3) -> bool {
+    return block_at(w, floor_cell(feet + vec::Vec3(0.0, 0.05, 0.0))) == Block.Water
+}
+fn supported(w: *World, feet: vec::Vec3) -> bool {
+    // Leave a little overlap with the floor when sneaking onto a ledge.
+    // Water does not count as support, and only the layer below the feet
+    // matters: a nearby wall must not let us walk off a roof.
+    let margin: f32 = RADIUS - 0.02
+    let low         = floor_cell(feet - vec::Vec3(margin, 0.05, margin))
+    let high        = floor_cell(feet + vec::Vec3(margin, -0.05, margin))
+    for z in low.z..(high.z + 1) {
+        for x in low.x..(high.x + 1) {
+            if solid(block_at(w, Cell(x, low.y, z))) then return true
+        }
+    }
+    return false
+}
+fn move_axis(w: *mut World, delta: vec::Vec3, keep_support: bool) -> bool {
+    let start = w.game.player.feet
+    if (not blocked(w, start + delta)) and ((not keep_support) or supported(w, start + delta)) {
+        set w.game.player.feet = w.game.player.feet + delta
+        return false
+    }
+    // Find the contact point. The fixed timestep bounds each move to less
+    // than a block, and bisection leaves the player just outside the wall.
+    let mut enter: f32 = 0.0
+    let mut leave: f32 = 1.0
+    for _ in 0..10 {
+        let mid       = (enter + leave) * 0.5
+        let candidate = start + (delta * mid)
+        if blocked(w, candidate) or (keep_support and (not supported(w, candidate))) {
+            set leave = mid
+        } else {
+            set enter = mid
+        }
+    }
+    set w.game.player.feet = w.game.player.feet + (delta * enter)
+    return true
+}
+fn walk(w: *mut World, direction: vec::Vec2, jump: bool, run: bool, sneak: bool) {
+    let swimming   = wet(w, w.game.player.feet)
+    let speed: f32 = if swimming then 2.6 else if sneak then 1.5 else if run then 6.0 else 4.2
+    let right      = vec::Vec3(cos(w.game.player.yaw), 0.0, sin(w.game.player.yaw))
+    let ahead      = vec::Vec3(sin(w.game.player.yaw), 0.0, -cos(w.game.player.yaw))
+    let mut input = direction
+    if vec::length_sq(input) > 1.0 {
+        set input = vec::normalize(input)
+    }
+    let delta        = ((right * input.x) + (ahead * input.y)) * (speed * STEP)
+    let keep_support = sneak and w.game.player.grounded and (not jump) and (not swimming)
+    move_axis(mut w, vec::Vec3(delta.x, 0.0, 0.0), keep_support)
+    move_axis(mut w, vec::Vec3(0.0, 0.0, delta.z), keep_support)
+    if swimming {
+        set w.game.player.velocity = max(w.game.player.velocity - (4.0 * STEP), -2.0)
+        if jump {
+            set w.game.player.velocity = 4.0
+            // A kick near the surface clears a one-block shore. Testing
+            // the feet for water keeps this active until we actually exit.
+            if block_at(w, floor_cell(w.game.player.feet + vec::Vec3(0.0, 1.0, 0.0))) != Block.Water {
+                set w.game.player.velocity = 8.0
+            }
+        }
+    } else {
+        if jump and w.game.player.grounded {
+            set w.game.player.velocity = 8.0
+        }
+        set w.game.player.velocity = max(w.game.player.velocity - (23.0 * STEP), -30.0)
+    }
+    let hit = move_axis(mut w, vec::Vec3(0.0, w.game.player.velocity * STEP, 0.0), keep_support = false)
+    set w.game.player.grounded = hit and (w.game.player.velocity < 0.0)
+    if hit {
+        set w.game.player.velocity = 0.0
+    }
+}
+
+struct Hit { found: bool, cell: Cell, before: Cell, distance: f32 }
+fn ray(w: *World, origin: vec::Vec3, direction: vec::Vec3, reach: f32) -> Hit {
+    // DDA: cross exactly one grid plane each step. This neither skips thin
+    // targets nor guesses the placement face from a small sampling step.
+    let mut probe  = floor_cell(origin)
+    let mut before = probe
+    let step = Cell.with_fields(
+        x = if direction.x >= 0.0 then 1 else -1,
+        y = if direction.y >= 0.0 then 1 else -1,
+        z = if direction.z >= 0.0 then 1 else -1,
+    )
+    let delta = vec::Vec3(
+        if abs(direction.x) < 0.00001 then 1.0e8 else abs(1.0 / direction.x),
+        if abs(direction.y) < 0.00001 then 1.0e8 else abs(1.0 / direction.y),
+        if abs(direction.z) < 0.00001 then 1.0e8 else abs(1.0 / direction.z),
+    )
+    let mut next = vec::Vec3(
+        (if step.x > 0 then (to_float(probe.x) + 1.0) - origin.x else origin.x - to_float(probe.x)) * delta.x,
+        (if step.y > 0 then (to_float(probe.y) + 1.0) - origin.y else origin.y - to_float(probe.y)) * delta.y,
+        (if step.z > 0 then (to_float(probe.z) + 1.0) - origin.z else origin.z - to_float(probe.z)) * delta.z,
+    )
+    let mut travelled: f32 = 0.0
+    while travelled <= reach {
+        if solid(block_at(w, probe)) then return Hit(found = true, cell = probe, before = before, distance = travelled)
+        set before = probe
+        if (next.x <= next.y) and (next.x <= next.z) {
+            set travelled = next.x
+            set next.x  += delta.x
+            set probe.x += step.x
+        } else if next.y <= next.z {
+            set travelled = next.y
+            set next.y  += delta.y
+            set probe.y += step.y
+        } else {
+            set travelled = next.z
+            set next.z  += delta.z
+            set probe.z += step.z
+        }
+    }
+    return Hit.miss()
+}
+fn Hit.miss() -> Hit {
+    return Hit(found = false, cell = Cell(0, 0, 0), before = Cell(0, 0, 0), distance = 0.0)
+}
+
+// --- mining, building, and four recipes --------------------------------------
+
+fn Block.in_slot(slot: int) -> Block { return SLOT_BLOCK[slot] }
+fn drop_slot(block: Block) -> int {
+    if block == {
+        Block.Grass, Block.Dirt   => return 0
+        Block.Stone, Block.Cobble => return 1
+        Block.Coal                => return 7
+        else                      => {}
+    }
+    for i in 0..SLOTS { if Block.in_slot(i) == block then return i }
+    return -1
+}
+fn pick_material(w: *mut World, hit: Hit) {
+    if not hit.found then return
+    let slot = drop_slot(block_at(w, hit.cell))
+    if (slot >= 0) and (Block.in_slot(slot) != Block.Air) {
+        set w.game.selected = #cast(i32, slot)
+        if w.game.bag[slot] == 0 {
+            say(mut w, "MINE SOME OF THIS MATERIAL FIRST")
+        }
+    }
+}
+fn mining_seconds(w: *World, block: Block) -> f32 {
+    if block == {
+        Block.Bedrock => return 0.0
+        Block.Stone, Block.Cobble, Block.Coal => {
+            if w.game.tool == 0 then return 0.0
+            return if w.game.tool == 1 then 1.15 else 0.45
+        }
+        Block.Wood               => return 1.0
+        Block.Planks             => return 0.65
+        Block.Leaves, Block.Lamp => return 0.18
+        else                     => return 0.35
+    }
+}
+fn mine(w: *mut World, cell: Cell) -> bool {
+    let block = block_at(w, cell)
+    let slot  = drop_slot(block)
+    if (slot < 0) or (mining_seconds(w, block) <= 0.0) then return false
+    if w.game.bag[slot] >= 999 {
+        say(mut w, "THAT STACK IS FULL (999)")
+        return false
+    }
+    set w.game.bag[slot] += 1
+    edit(mut w, cell, Block.Air)
+    scatter(mut w, cell, block)
+    return true
+}
+fn place(w: *mut World, hit: Hit) -> bool {
+    if (not hit.found) or same(hit.cell, hit.before) or (not inside(hit.before)) then return false
+    let slot  = int(w.game.selected)
+    let block = Block.in_slot(slot)
+    if block == Block.Air {
+        say(mut w, "COAL IS FOR CRAFTING LAMPS")
+        return false
+    }
+    if w.game.bag[slot] == 0 {
+        say(mut w, "MINE OR CRAFT SOME FIRST")
+        return false
+    }
+    if solid(block_at(w, hit.before)) or overlaps(w.game.player.feet, hit.before) then return false
+    if (block == Block.Lamp) and (w.lamp_count == MAX_LAMPS) {
+        say(mut w, "SIXTEEN LIGHTS MAX - PICK ONE UP FIRST")
+        return false
+    }
+    edit(mut w, hit.before, block)
+    set w.game.bag[slot] -= 1
+    return true
+}
+fn can_craft(w: *World, recipe: int) -> bool {
+    if recipe == {
+        0    => return (w.game.bag[2] >= 1) and (w.game.bag[3] <= 995)
+        1    => return (w.game.tool == 0) and (w.game.bag[3] >= 5)
+        2    => return (w.game.tool == 1) and (w.game.bag[1] >= 3) and (w.game.bag[3] >= 2)
+        3    => return (w.game.bag[7] >= 1) and (w.game.bag[3] >= 1) and (w.game.bag[6] <= 995)
+        else => return false
+    }
+}
+fn craft(w: *mut World, recipe: int) -> bool {
+    if not can_craft(w, recipe) {
+        say(mut w, "NOT ENOUGH MATERIALS, OR UPGRADE ALREADY OWNED")
+        return false
+    }
+    if recipe == {
+        0 => {
+            set w.game.bag[2] -= 1
+            set w.game.bag[3] += 4
+            say(mut w, "MADE FOUR PLANKS")
+            return true
+        }
+        1 => {
+            set w.game.bag[3] -= 5
+            set w.game.tool = 1
+            say(mut w, "WOODEN PICK - NOW YOU CAN MINE STONE")
+            return true
+        }
+        2 => {
+            set w.game.bag[1] -= 3
+            set w.game.bag[3] -= 2
+            set w.game.tool = 2
+            say(mut w, "STONE PICK - FASTER MINING")
+            return true
+        }
+        3 => {
+            set w.game.bag[7] -= 1
+            set w.game.bag[3] -= 1
+            set w.game.bag[6] += 4
+            say(mut w, "MADE FOUR LAMPS - SELECT SLOT 7 TO PLACE")
+            return true
+        }
+        else => return false
+    }
+}
+fn craft_batches(allocator: *mut mem::Allocator, w: *mut World, recipe: int, all: bool) -> int {
+    if not craft(mut w, recipe) then return 0
+    let mut batches = 1
+    // can_craft checks both ingredients and stack capacity. Tools become
+    // unavailable once owned, so even "craft all" makes only one upgrade.
+    while all and can_craft(w, recipe) {
+        craft(mut w, recipe)
+        set batches += 1
+    }
+    if batches > 1 {
+        say(mut w, fmt(mut allocator, "MADE ", batches * 4, if recipe == 0 then " PLANKS" else " LAMPS"))
+    }
+    return batches
+}
+
+// --- explicit saves ----------------------------------------------------------
+
+// Checks a header and the lamp count of the grid, without touching the game.
+fn valid_save(game: *Game, lamps: int) -> bool {
+    if (game.version != 1) or
+        (game.tool < 0) or
+        (game.tool > 2) or
+        (game.selected < 0) or
+        (game.selected >= #cast(i32, SLOTS)) {
+        return false
+    }
+    for held in game.bag {
+        if (held < 0) or (held > 999) then return false
+    }
+    if lamps > MAX_LAMPS then return false
+    let player = game.player
+    // Positive tests reject NaNs as well as out-of-range values.
+    if not ((player.feet.x >= RADIUS) and
+        (player.feet.x <= (to_float(WIDTH) - RADIUS)) and
+        (player.feet.z >= RADIUS) and
+        (player.feet.z <= (to_float(DEPTH) - RADIUS)) and
+        (player.feet.y >= 1.0) and
+        (player.feet.y <= (to_float(HEIGHT) + 8.0)) and
+        (player.yaw >= -100.0) and
+        (player.yaw <= 100.0) and
+        (abs(player.pitch) <= 1.5) and
+        (abs(player.velocity) <= 30.0)) { return false }
+    return true
+}
+
+// The grid of a save image starts `off` bytes into `cells`; a byte past the last block is invalid.
+fn valid_image(game: *Game, cells: []u8, off: int) -> bool {
+    let mut lights = 0
+    for i in 0..VOLUME {
+        let block = int(cells[off + i])
+        if block > int(Block.Lamp) then return false
+        if block == int(Block.Lamp) {
+            set lights += 1
+        }
+    }
+    let bedrock = int(Block.Bedrock)
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            if int(cells[off + (z * WIDTH) + x]) != bedrock then return false
+        }
+    }
+    return valid_save(game, lights)
+}
+
+fn valid_blocks(game: *Game, blocks: []Block) -> bool {
+    let mut lights = 0
+    for block in blocks {
+        if block == Block.Lamp {
+            set lights += 1
+        }
+    }
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            if blocks[(z * WIDTH) + x] != Block.Bedrock then return false
+        }
+    }
+    return valid_save(game, lights)
+}
+
+fn put32(allocator: *mut mem::Allocator, out: *mut Array[u8], value: u32) {
+    for i in 0..4 { mut out.push(mut allocator, #cast(u8, (value >> #cast(u32, i * 8)) & 0xff)) }
+}
+fn putf(allocator: *mut mem::Allocator, out: *mut Array[u8], value: f32) {
+    put32(mut allocator, mut out, #bitcast(u32, value))
+}
+fn get32(img: []u8, offset: int) -> u32 {
+    let mut value: u32 = 0
+    for i in 0..4 { set value = value | (u32(img[offset + i]) << #cast(u32, i * 8)) }
+    return value
+}
+fn getf(img: []u8, offset: int) -> f32 { return #bitcast(f32, get32(img, offset)) }
+fn geti(img: []u8, offset: int) -> i32 { return #bitcast(i32, get32(img, offset)) }
+
+// Goose frames its header with to_bytes; here it is a fixed little-endian
+// record: version, seed, feet xyz, velocity, yaw, pitch, grounded, bag, tool, selected.
+let HEADER = 73
+fn header_size() -> int { return HEADER }
+let CLOCK_SIZE = 4
+
+fn save_image(allocator: *mut mem::Allocator, w: *World) -> Array[u8] {
+    let mut image = Array[u8].with_cap(mut allocator, 4 + HEADER + VOLUME + CLOCK_SIZE)
+    mut image.extend(mut allocator, "GSM2".as_bytes())
+    put32(mut allocator, &mut image, w.game.version)
+    put32(mut allocator, &mut image, w.game.seed)
+    putf(mut allocator, &mut image, w.game.player.feet.x)
+    putf(mut allocator, &mut image, w.game.player.feet.y)
+    putf(mut allocator, &mut image, w.game.player.feet.z)
+    putf(mut allocator, &mut image, w.game.player.velocity)
+    putf(mut allocator, &mut image, w.game.player.yaw)
+    putf(mut allocator, &mut image, w.game.player.pitch)
+    mut image.push(mut allocator, u8(if w.game.player.grounded then 1 else 0))
+    for i in 0..SLOTS { put32(mut allocator, &mut image, #bitcast(u32, w.game.bag[i])) }
+    put32(mut allocator, &mut image, #bitcast(u32, w.game.tool))
+    put32(mut allocator, &mut image, #bitcast(u32, w.game.selected))
+    for i in 0..VOLUME { mut image.push(mut allocator, u8(int(w.blocks[i]))) }
+    putf(mut allocator, &mut image, w.day_time)
+    return image
+}
+fn magic(img: []u8, version: u8) -> bool {
+    return (img[0] == c'G') and (img[1] == c'S') and (img[2] == c'M') and (img[3] == version)
+}
+// Loads the first `n` bytes of the image, or changes nothing and says false.
+fn restore(w: *mut World, image: []u8, size: int) -> bool {
+    // Validate both header and grid before changing anything in the game.
+    let grid_end = 4 + HEADER + VOLUME
+    if size < 4 then return false
+    let legacy = magic(image, c'1')
+    if legacy {
+        if size != grid_end then return false
+    } else if (not magic(image, c'2')) or (size != (grid_end + CLOCK_SIZE)) {
+        return false
+    }
+    let h      = 4
+    let header = {
+        let mut header = Game.new(get32(image, h + 4))
+        set header.version         = get32(image, h)
+        set header.player = Player.new(getf(image, h + 8), getf(image, h + 12), getf(image, h + 16), image[h + 32] != 0)
+        set header.player.velocity = getf(image, h + 20)
+        set header.player.yaw      = getf(image, h + 24)
+        set header.player.pitch    = getf(image, h + 28)
+        for i in 0..SLOTS { set header.bag[i] = geti(image, h + 33 + (i * 4)) }
+        set header.tool     = geti(image, h + 65)
+        set header.selected = geti(image, h + 69)
+        header
+    }
+    if not valid_image(&header, image, 4 + HEADER) then return false
+    // The first version had no clock. Old worlds resume in the morning.
+    let mut saved_time: f32 = 90.0
+    if not legacy {
+        let clock = getf(image, grid_end)
+        if not ((clock >= 0.0) and (clock < DAY_LENGTH)) then return false
+        set saved_time = clock
+    }
+    set w.game     = header
+    set w.day_time = saved_time
+    clear_debris(mut w)
+    for i in 0..VOLUME { set w.blocks[i] = Block(int(image[4 + HEADER + i])) }
+    if blocked(w, w.game.player.feet) {
+        respawn(mut w)
+    }
+    find_lamps(mut w)
+    dirty_all(mut w)
+    return true
+}
+fn save_game(allocator: *mut mem::Allocator, w: *mut World) {
+    let image = save_image(mut allocator, w)
+    if let _ = os::write_file("mini_minecraft.sav", as_str(image)) {
+        say(mut w, "SAVED MINI_MINECRAFT.SAV")
+    } else {
+        say(mut w, "SAVE FAILED - CHECK THE WORKING DIRECTORY")
+    }
+}
+fn load_game(allocator: *mut mem::Allocator, w: *mut World) {
+    if let image = os::read_file(mut allocator, "mini_minecraft.sav") {
+        if restore(mut w, image, image.len()) {
+            say(mut w, "WORLD LOADED")
+        } else {
+            say(mut w, "SAVE FILE IS DAMAGED OR INCOMPATIBLE")
+        }
+    } else {
+        say(mut w, "NO READABLE MINI_MINECRAFT.SAV")
+    }
+}
+
+// --- a 256 x 16 texture atlas, painted one pixel at a time --------------------
+
+let TILE_SIZE  = 16
+let TILES      = 16
+let WHITE_TILE = 14
+struct Int3 { x: int, y: int, z: int }
+fn Int3(x: int, y: int, z: int) -> Int3 { return Int3.with_fields(x = x, y = y, z = z) }
+fn Int3.tile_color(tile: int) -> Int3 {
+    if tile == {
+        0    => return Int3(101, 153, 58)
+        1    => return Int3(126, 89, 55)
+        2    => return Int3(126, 89, 55)
+        3    => return Int3(129, 132, 130)
+        4    => return Int3(220, 204, 150)
+        5    => return Int3(106, 76, 43)
+        6    => return Int3(173, 137, 81)
+        7    => return Int3(65, 120, 48)
+        8    => return Int3(177, 135, 79)
+        9    => return Int3(126, 131, 133)
+        10   => return Int3(121, 126, 128)
+        11   => return Int3(52, 126, 176)
+        12   => return Int3(61, 64, 74)
+        13   => return Int3(244, 198, 94)
+        else => return Int3(255, 255, 255)
+    }
+}
+
+fn tile_for(block: Block, face: int) -> int {
+    if block == {
+        Block.Grass   => return if face == 2 then 0 else if face == 3 then 2 else 1
+        Block.Wood    => return if (face == 2) or (face == 3) then 6 else 5
+        Block.Dirt    => return 2
+        Block.Stone   => return 3
+        Block.Sand    => return 4
+        Block.Leaves  => return 7
+        Block.Planks  => return 8
+        Block.Cobble  => return 9
+        Block.Coal    => return 10
+        Block.Water   => return 11
+        Block.Bedrock => return 12
+        Block.Lamp    => return 13
+        else          => return WHITE_TILE
+    }
+}
+fn clamp_u8(value: int) -> u8 { return #cast(u8, clamp(value, 0, 255)) }
+fn pixel(allocator: *mut mem::Allocator, tile: int, x: int, y: int, out: *mut Array[u8]) {
+    let color = if (tile == 1) and (y < (3 + int(hash(x / 2, 0, 0, 8) % 3))) {
+        Int3.tile_color(0)
+    } else if (tile == 10) and ((hash(x / 2, 0, y / 2, 9) % 5) == 0) {
+        Int3(32, 34, 39)
+    } else if (tile == 13) and ((x < 2) or (x > 13) or (y < 2) or (y > 13)) {
+        Int3(94, 66, 39)
+    } else {
+        Int3.tile_color(tile)
+    }
+    let mut grain = int(hash(x, tile, y, 71) % 27) - 13
+    if tile == {
+        3 => {
+            set grain += if ((x + (y * 3)) % 11) == 0 then -20 else 0
+        }
+        5 => {
+            set grain += if ((x + (y / 5)) % 4) == 0 then -30 else 9
+        }
+        6 => {
+            let ring = max(abs(x - 7), abs(y - 7))
+            set grain += if (ring % 3) == 0 then -30 else 12
+        }
+        7 => {
+            set grain += if (hash(x / 2, 0, y / 2, 17) % 3) == 0 then -28 else 10
+        }
+        8 => {
+            if ((y % 4) == 0) or (((x + ((y / 4) * 7)) % 16) == 0) {
+                set grain = -42
+            } else {
+                set grain += if (y % 4) == 1 then 12 else 0
+            }
+        }
+        9 => {
+            let row = y / 5
+            if ((y % 5) == 0) or (((x + (row * 3)) % 7) == 0) {
+                set grain = -45
+            } else if (y % 5) == 1 {
+                set grain = 18
+            }
+        }
+        11 => {
+            set grain = if ((x + (y * 3)) % 13) < 2 then 20 else 0
+        }
+        12 => {
+            set grain *= 2
+        }
+        else => {}
+    }
+    if (tile == 13) and (x >= 2) and (x <= 13) and (y >= 2) and (y <= 13) {
+        set grain = if (x == 7) or (y == 7) then 25 else 0
+    }
+    if tile >= WHITE_TILE {
+        set grain = 0
+    }
+    mut out.push(mut allocator, clamp_u8(color.x + grain))
+    mut out.push(mut allocator, clamp_u8(color.y + grain))
+    mut out.push(mut allocator, clamp_u8(color.z + grain))
+    mut out.push(mut allocator, 255)
+}
+// The atlas as a GL texture: nearest filtering, clamped (Goose's sampler).
+#alloc fn make_atlas(allocator: *mut mem::Allocator) -> u32 {
+    let mut pixels = Array[u8].with_cap(mut allocator, (TILE_SIZE * TILES) * TILE_SIZE * 4)
+    for y in 0..TILE_SIZE {
+        for tile in 0..TILES {
+            for x in 0..TILE_SIZE { pixel(mut allocator, tile, x, y, &mut pixels) }
+        }
+    }
+    let texture = #alloc gl::texture_rgba(TILE_SIZE * TILES, TILE_SIZE, pixels, false)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE)
+    return texture
+}
+fn atlas_uv(tile: int, x: f32, y: f32) -> vec::Vec2 {
+    // Sample inside the tile, so the nearest sampler never grabs a pixel
+    // from its neighbour, even right at the edge of a face.
+    return vec::Vec2(
+        ((to_float(tile * TILE_SIZE) + 0.5) + (x * 15.0)) / to_float(TILE_SIZE * TILES),
+        (0.5 + (y * 15.0)) / to_float(TILE_SIZE),
+    )
+}
+
+// --- exposed faces, split into 16 x 40 x 16 chunks ----------------------------
+
+struct Vertex {
+    pos:            vec::Vec3,
+    normal:         vec::Vec3,
+    texture_coords: vec::Vec2,
+    shade:          f32,
+    material:       f32,
+}
+fn Cell.normal_of(face: int) -> Cell {
+    if face == {
+        0    => return Cell(1, 0, 0)
+        1    => return Cell(-1, 0, 0)
+        2    => return Cell(0, 1, 0)
+        3    => return Cell(0, -1, 0)
+        4    => return Cell(0, 0, 1)
+        else => return Cell(0, 0, -1)
+    }
+}
+fn Cell.across_of(face: int) -> Cell {
+    if face == {
+        0    => return Cell(0, 0, -1)
+        1    => return Cell(0, 0, 1)
+        5    => return Cell(-1, 0, 0)
+        else => return Cell(1, 0, 0)
+    }
+}
+fn Cell.up_of(face: int) -> Cell {
+    if face == 2 then return Cell(0, 0, -1)
+    if face == 3 then return Cell(0, 0, 1)
+    return Cell(0, 1, 0)
+}
+fn corner(index: int) -> vec::Vec2 {
+    if index == {
+        0    => return vec::Vec2(-1.0, -1.0)
+        1    => return vec::Vec2(1.0, -1.0)
+        2    => return vec::Vec2(1.0, 1.0)
+        else => return vec::Vec2(-1.0, 1.0)
+    }
+}
+
+fn offset(cell: Cell, dir: Cell, amount: int) -> Cell {
+    return Cell(cell.x + (dir.x * amount), cell.y + (dir.y * amount), cell.z + (dir.z * amount))
+}
+fn plus(left: Cell, right: Cell) -> Cell { return Cell(left.x + right.x, left.y + right.y, left.z + right.z) }
+fn sky_light(w: *World, cell: Cell) -> f32 {
+    if (cell.x < 0) or (cell.x >= WIDTH) or (cell.z < 0) or (cell.z >= DEPTH) then return 1.0
+    if cell.y > w.column_top[(cell.z * WIDTH) + cell.x] then return 1.0
+    return 0.32
+}
+fn face_visible(block: Block, neighbour: Block) -> bool {
+    if block == Block.Water then return neighbour == Block.Air
+    return (neighbour == Block.Air) or (neighbour == Block.Water)
+}
+fn add_face(
+    allocator: *mut mem::Allocator,
+    w:         *World,
+    vertices:  *mut Array[Vertex],
+    indices:   *mut Array[u32],
+    cell:      Cell,
+    block:     Block,
+    face:      int,
+) {
+    let normal  = Cell.normal_of(face)
+    let across  = Cell.across_of(face)
+    let upward  = Cell.up_of(face)
+    let outside = plus(cell, normal)
+    let base    = #cast(u32, vertices.len())
+    for k in 0..4 {
+        let corner_offset  = corner(k)
+        let side_u         = offset(outside, across, #cast(int, corner_offset.x))
+        let side_v         = offset(outside, upward, #cast(int, corner_offset.y))
+        let diagonal       = offset(side_u, upward, #cast(int, corner_offset.y))
+        let solid_u        = solid(block_at(w, side_u))
+        let solid_v        = solid(block_at(w, side_v))
+        let solid_diagonal = solid(block_at(w, diagonal))
+        // Three neighbouring blocks darken a corner; two touching sides
+        // close it completely, even if the diagonal happens to be air.
+        let mut occlusion = 0
+        if solid_u {
+            set occlusion += 1
+        }
+        if solid_v {
+            set occlusion += 1
+        }
+        if solid_diagonal {
+            set occlusion += 1
+        }
+        if solid_u and solid_v {
+            set occlusion = 3
+        }
+        let shade        = sky_light(w, outside) * (1.0 - (to_float(occlusion) * 0.16))
+        let corner_point = (((position(cell) + vec::Vec3.splat(0.5)) + (position(normal) * 0.5)) +
+            (position(across) * (corner_offset.x * 0.5))) +
+            (position(upward) * (corner_offset.y * 0.5))
+        let texture = atlas_uv(tile_for(block, face), (corner_offset.x * 0.5) + 0.5, 0.5 - (corner_offset.y * 0.5))
+        mut vertices.push(mut allocator, Vertex(
+            pos            = corner_point,
+            normal         = position(normal),
+            texture_coords = texture,
+            shade          = shade,
+            material       = to_float(int(block)),
+        ))
+    }
+    mut indices.push(mut allocator, base)
+    mut indices.push(mut allocator, base + 1)
+    mut indices.push(mut allocator, base + 2)
+    mut indices.push(mut allocator, base)
+    mut indices.push(mut allocator, base + 2)
+    mut indices.push(mut allocator, base + 3)
+}
+
+// How a Vertex sits in a vertex buffer: attributes 0..4, same as the shader.
+fn vertex_layout() {
+    let stride = #sizeof(Vertex)
+    gl::attrib_f32(0, 3, stride,  0)
+    gl::attrib_f32(1, 3, stride, 12)
+    gl::attrib_f32(2, 2, stride, 24)
+    gl::attrib_f32(3, 1, stride, 32)
+    gl::attrib_f32(4, 1, stride, 36)
+}
+#alloc fn upload_bytes(target: u32, data: ?*u8, size: int, usage: u32) {
+    #alloc #unsafe gl::buffer_data(target, #cast(i64, size), data, usage)
+}
+fn rebuild_chunk(frame_memory_arena: *mut mem::Arena, w: *mut World, chunk_x: int, chunk_z: int) {
+    let mut frame_memory = mut frame_memory_arena.allocator()
+    // Scratch is rewound after upload; only the GPU copy survives.
+    let own before = mut frame_memory_arena.temp_begin()
+    {
+        let mesh = {
+            // count the faces first: one buffer of the right size, never moved
+            let mut faces = 0
+            for y in 0..HEIGHT {
+                for z in (chunk_z * CHUNK)..((chunk_z + 1) * CHUNK) {
+                    for x in (chunk_x * CHUNK)..((chunk_x + 1) * CHUNK) {
+                        let cell  = Cell(x, y, z)
+                        let block = block_at(w, cell)
+                        if block == Block.Air then continue
+                        for face in 0..6 {
+                            if face_visible(block, block_at(w, plus(cell, Cell.normal_of(face)))) {
+                                set faces += 1
+                            }
+                        }
+                    }
+                }
+            }
+            let mut vertices = Array[Vertex].with_cap(&mut frame_memory, (faces * 4) + 1)
+            let mut indices  = Array[u32].with_cap(&mut frame_memory, (faces * 6) + 1)
+            for y in 0..HEIGHT {
+                for z in (chunk_z * CHUNK)..((chunk_z + 1) * CHUNK) {
+                    for x in (chunk_x * CHUNK)..((chunk_x + 1) * CHUNK) {
+                        let cell  = Cell(x, y, z)
+                        let block = block_at(w, cell)
+                        if block == Block.Air then continue
+                        for face in 0..6 {
+                            if face_visible(block, block_at(w, plus(cell, Cell.normal_of(face)))) {
+                                add_face(&mut frame_memory, w, &mut vertices, &mut indices, cell, block, face)
+                            }
+                        }
+                    }
+                }
+            }
+            struct(vertices = vertices, indices = indices)
+        }
+        let chunk                 = (chunk_z * CHUNKS_X) + chunk_x
+        set w.meshes[chunk].count = mesh.indices.len()
+        set w.meshes[chunk].dirty = false
+        if mesh.indices.len() > 0 {
+            #unsafe gl::bind_vertex_array(w.meshes[chunk].vao)
+            #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, w.meshes[chunk].vertices)
+            #unsafe gl::buffer_sub_data(
+                gl::ARRAY_BUFFER,
+                0,
+                #cast(i64, mesh.vertices.len() * #sizeof(Vertex)),
+                #cast(*u8, mesh.vertices.ptr()),
+            )
+            #unsafe gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, w.meshes[chunk].indices)
+            #unsafe gl::buffer_sub_data(
+                gl::ELEMENT_ARRAY_BUFFER,
+                0,
+                #cast(i64, mesh.indices.len() * #sizeof(u32)),
+                #cast(*u8, mesh.indices.ptr()),
+            )
+        }
+    }
+    mem::temp_end(own before)
+}
+
+// A chunk can expose at most six faces per cell. Allocate its GPU storage once.
+#alloc fn setup_meshes(w: *mut World) {
+    let max_faces = CHUNK * CHUNK * HEIGHT * 6
+    for mut mesh in &mut w.meshes {
+        set mesh.vao = #alloc gl::gen_vertex_array()
+        #unsafe gl::bind_vertex_array(mesh.vao)
+        set mesh.vertices = #alloc gl::gen_buffer()
+        #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, mesh.vertices)
+        #alloc upload_bytes(gl::ARRAY_BUFFER, none, max_faces * 4 * #sizeof(Vertex), gl::DYNAMIC_DRAW)
+        vertex_layout()
+        set mesh.indices = #alloc gl::gen_buffer()
+        #unsafe gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, mesh.indices)
+        #alloc upload_bytes(gl::ELEMENT_ARRAY_BUFFER, none, max_faces * 6 * #sizeof(u32), gl::DYNAMIC_DRAW)
+    }
+}
+fn rebuild_dirty(frame_memory_arena: *mut mem::Arena, w: *mut World) {
+    let mut any = false
+    for i in 0..len(w.meshes) { set any = any or w.meshes[i].dirty }
+    if not any then return
+    for z in 0..DEPTH {
+        for x in 0..WIDTH { set w.column_top[(z * WIDTH) + x] = highest(w, x, z) }
+    }
+    for chunk_z in 0..CHUNKS_Z {
+        for chunk_x in 0..CHUNKS_X {
+            if w.meshes[(chunk_z * CHUNKS_X) + chunk_x].dirty {
+                rebuild_chunk(mut frame_memory_arena, mut w, chunk_x, chunk_z)
+            }
+        }
+    }
+}
+
+// Camera-facing squares reuse the world's texture atlas and lighting.
+// Only a small patch of each tile is needed for a chip of that material.
+// Fills `out` (cleared first) and returns the vertex count.
+fn debris_vertices(w: *World, out: *mut Array[Vertex], right: vec::Vec3, up_direction: vec::Vec3) -> int {
+    mut out.clear()
+    let order  = [0, 1, 2, 0, 2, 3]
+    let normal = vec::cross(right, up_direction)
+    for piece in 0..MAX_DEBRIS {
+        let bit = w.debris[piece]
+        if bit.life <= 0.0 then continue
+        let size: f32 = 0.065 * min(1.0, bit.life * 8.0)
+        for i in order {
+            let corner_offset = corner(i)
+            let corner_point  = (bit.pos + (right * (corner_offset.x * size))) +
+                (up_direction * (corner_offset.y * size))
+            let texture = atlas_uv(bit.tile, 0.5 + (corner_offset.x * 0.125), 0.5 - (corner_offset.y * 0.125))
+            if not mut out.try_push(Vertex(
+                pos            = corner_point,
+                normal         = normal,
+                texture_coords = texture,
+                shade          = sky_light(w, floor_cell(corner_point)),
+                material       = -1.0,
+            )) {
+                panic("out full")
+            }
+        }
+    }
+    return out.len()
+}
+
+// --- shaders ----------------------------------------------------------------
+
+// Goose's GLSL 450 with SDL_GPU bindings, as GLSL 330 core: the uniform
+// blocks are plain uniforms, gl_VertexIndex is gl_VertexID, and the varyings
+// have no explicit locations. eye.w is time; target.w is mining progress, or
+// -1 if nothing is targeted.
+let WORLD_VERTEX = """
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in float a_shade;
+layout(location = 4) in float a_material;
+uniform mat4 view_proj;
+out vec3 v_world;
+out vec3 v_normal;
+out vec2 v_uv;
+out float v_shade;
+flat out float v_material;
+void main() {
+    v_world = a_pos;
+    v_normal = a_normal;
+    v_uv = a_uv;
+    v_shade = a_shade;
+    v_material = a_material;
+    gl_Position = view_proj * vec4(a_pos, 1.0);
+}
+
+"""
+let WORLD_FRAGMENT = """
+#version 330 core
+in vec3 v_world;
+in vec3 v_normal;
+in vec2 v_uv;
+in float v_shade;
+flat in float v_material;
+uniform sampler2D atlas;
+uniform vec4 eye;
+uniform vec4 target;
+uniform vec4 lights[16];
+uniform vec4 haze;
+uniform vec4 sun;
+out vec4 result;
+void main() {
+    vec3 base = texture(atlas, v_uv).rgb;
+    float direct = max(dot(v_normal, sun.xyz), 0.0) * sun.w;
+    vec3 light = mix(vec3(0.10, 0.14, 0.23), vec3(0.64, 0.73, 0.82) * 0.48, sun.w);
+    light += vec3(0.66, 0.59, 0.43) * direct;
+    light *= v_shade;
+    for (int i = 0; i < 16; i++) {
+        float d = length(lights[i].xyz - v_world);
+        float glow = max(0.0, 1.0 - d / 7.0);
+        light += vec3(1.0, 0.63, 0.25) * glow * glow * lights[i].w;
+    }
+    if (v_material == 12.0) light = max(light, vec3(1.1, 0.96, 0.7));
+    if (v_material == 10.0) {
+        float wave = sin(v_world.x * 2.7 + eye.w) * sin(v_world.z * 3.1 - eye.w);
+        base += vec3(0.04, 0.07, 0.08) * wave;
+        light = max(light, vec3(mix(0.15, 0.72, sun.w)));
+    }
+    vec3 color = base * light;
+    vec3 cell = floor(v_world - v_normal * 0.002);
+    bool targeted = all(lessThan(abs(cell - target.xyz), vec3(0.1)));
+    if (v_material >= 0.0 && target.w >= 0.0 && targeted) {
+        vec3 local = fract(v_world);
+        vec3 edge = min(local, 1.0 - local) + abs(v_normal);
+        float border = min(edge.x, min(edge.y, edge.z));
+        if (border < 0.018) color = vec3(1.0, 0.91, 0.57);
+        // A progressively denser cracked pattern while holding mine.
+        vec3 crack = abs(fract(v_world * 5.0 + sin(v_world.zxy * 13.0) * 0.2) - 0.5);
+        if (target.w > 0.0 && min(crack.x + crack.y, crack.y + crack.z) < target.w * 0.18)
+            color *= 0.28;
+    }
+    float fog = smoothstep(34.0, 83.0, length(eye.xyz - v_world));
+    if (haze.w > 0.0) fog = 1.0 - exp(-length(eye.xyz - v_world) * 0.17);
+    result = vec4(mix(color, haze.rgb, fog), 1.0);
+}
+
+"""
+let SKY_VERTEX = """
+#version 330 core
+out vec2 v_uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.9999, 1.0);
+}
+
+"""
+let SKY_FRAGMENT = """
+#version 330 core
+in vec2 v_uv;
+out vec4 result;
+uniform vec4 ahead;
+uniform vec4 right;
+uniform vec4 up;
+uniform vec4 info;
+uniform vec4 sun;
+uniform vec4 haze;
+void main() {
+    vec2 p = v_uv * 2.0 - 1.0;
+    vec3 ray = normalize(ahead.xyz + right.xyz * p.x * info.x + up.xyz * p.y);
+    vec3 zenith = mix(vec3(0.008, 0.015, 0.045), vec3(0.29, 0.57, 0.79), sun.w);
+    vec3 color = mix(haze.rgb, zenith,
+                     clamp(ray.y * 1.4, 0.0, 1.0));
+    float glow = pow(max(dot(ray, sun.xyz), 0.0), 32.0);
+    color += vec3(0.18, 0.14, 0.05) * glow * sun.w;
+    if (ray.y > 0.0 && dot(ray, sun.xyz) > 0.9975) color = vec3(1.0, 0.95, 0.72);
+    if (ray.y > 0.0 && dot(ray, -sun.xyz) > 0.9985) color = vec3(0.72, 0.79, 0.9);
+    // A sparse hash of direction cells makes stars stay fixed as we turn.
+    vec3 star_cell = floor(ray * 220.0);
+    float star = fract(sin(dot(star_cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    if (ray.y > 0.12 && star > 0.9985) color += vec3(0.65) * (1.0 - sun.w);
+    if (ray.y > 0.08) {
+        vec2 p = ray.xz * (30.0 / ray.y) + vec2(info.y * 0.22, 0.0);
+        vec2 grid = floor(p / 5.0);
+        float n = sin(grid.x * 1.7 + sin(grid.y * 2.3)) + cos(grid.y * 1.2);
+        vec3 cloud = mix(vec3(0.09, 0.12, 0.20), vec3(0.95, 0.96, 0.92), sun.w);
+        if (n > 0.8) color = mix(color, cloud, smoothstep(0.08, 0.3, ray.y));
+    }
+    if (info.z > 0.0) color = vec3(0.08, 0.28, 0.38);
+    result = vec4(color, 1.0);
+}
+
+"""
+
+// --- a tiny immediate-mode HUD, also drawn with the GPU -----------------------
+
+// A 5 x 7 font is enough for this sample. Each row is a five-bit mask.
+// No font file, font rasterizer, or text texture is needed: set bits become
+// little rectangles in the same batch as the panels and inventory icons.
+let CHARSET           = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+.:/()"
+let GLYPHS: Array[u8] = [
+    14, 17, 17, 31, 17, 17, 17, 30, 17, 17, 30, 17, 17, 30, 14, 17, 16, 16, 16, 17, 14,
+    30, 17, 17, 17, 17, 17, 30, 31, 16, 16, 30, 16, 16, 31, 31, 16, 16, 30, 16, 16, 16,
+    14, 17, 16, 23, 17, 17, 15, 17, 17, 17, 31, 17, 17, 17, 14,  4,  4,  4,  4,  4, 14,
+     7,  2,  2,  2, 18, 18, 12, 17, 18, 20, 24, 20, 18, 17, 16, 16, 16, 16, 16, 16, 31,
+    17, 27, 21, 21, 17, 17, 17, 17, 25, 21, 19, 17, 17, 17, 14, 17, 17, 17, 17, 17, 14,
+    30, 17, 17, 30, 16, 16, 16, 14, 17, 17, 17, 21, 18, 13, 30, 17, 17, 30, 20, 18, 17,
+    15, 16, 16, 14,  1,  1, 30, 31,  4,  4,  4,  4,  4,  4, 17, 17, 17, 17, 17, 17, 14,
+    17, 17, 17, 17, 17, 10,  4, 17, 17, 17, 21, 21, 21, 10, 17, 17, 10,  4, 10, 17, 17,
+    17, 17, 10,  4,  4,  4,  4, 31,  1,  2,  4,  8, 16, 31,
+    14, 17, 19, 21, 25, 17, 14,  4, 12,  4,  4,  4,  4, 14, 14, 17,  1,  2,  4,  8, 31,
+    30,  1,  1, 14,  1,  1, 30,  2,  6, 10, 18, 31,  2,  2, 31, 16, 16, 30,  1,  1, 30,
+    14, 16, 16, 30, 17, 17, 14, 31,  1,  2,  4,  8,  8,  8, 14, 17, 17, 14, 17, 17, 14,
+    14, 17, 17, 15,  1,  1, 14,
+     0,  0,  0, 31,  0,  0,  0,  0,  4,  4, 31,  4,  4,  0,  0,  0,  0,  0,  0, 12, 12,
+     0, 12, 12,  0, 12, 12,  0,  1,  2,  2,  4,  8,  8, 16,  2,  4,  8,  8,  8,  4,  2,
+     8,  4,  2,  2,  2,  4,  8,
+]
+// Row `row` of the glyph for byte `c`; anything not in the font is blank.
+fn glyph_row(character: u8, row: int) -> int {
+    for i in 0..len(CHARSET) {
+        if CHARSET.as_bytes()[i] == character then return int(GLYPHS[(i * 7) + row])
+    }
+    return 0
+}
+struct Rgba { r: u8, g: u8, b: u8, a: u8 }
+fn Rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Rgba {
+    return Rgba.with_fields(r = red, g = green, b = blue, a = alpha)
+}
+struct HudVertex { pos: vec::Vec2, texture_coords: vec::Vec2, color: Rgba }
+let INK       = Rgba(235, 237, 223, 255)
+let MUTED     = Rgba(166, 183, 181, 255)
+let GOLD      = Rgba(250, 209, 116, 255)
+let PANEL     = Rgba(22, 34, 40, 225)
+let WHITE     = Rgba(255, 255, 255, 255)
+let GREY_TINT = Rgba(105, 110, 113, 255)
+let ROW_PANEL = Rgba(42, 57, 60, 250)
+
+fn quad(out: *mut Array[HudVertex], x: f32, y: f32, w: f32, h: f32, color: Rgba, tile: int) {
+    let top_left     = HudVertex(pos = vec::Vec2(x, y), texture_coords = atlas_uv(tile, 0.0, 0.0), color = color)
+    let top_right    = HudVertex(pos = vec::Vec2(x + w, y), texture_coords = atlas_uv(tile, 1.0, 0.0), color = color)
+    let bottom_right = HudVertex(
+        pos            = vec::Vec2(x + w, y + h),
+        texture_coords = atlas_uv(tile, 1.0, 1.0),
+        color          = color,
+    )
+    let bottom_left = HudVertex(pos = vec::Vec2(x, y + h), texture_coords = atlas_uv(tile, 0.0, 1.0), color = color)
+    if not mut out.try_push(top_left) then panic("out full")
+    if not mut out.try_push(top_right) then panic("out full")
+    if not mut out.try_push(bottom_right) then panic("out full")
+    if not mut out.try_push(top_left) then panic("out full")
+    if not mut out.try_push(bottom_right) then panic("out full")
+    if not mut out.try_push(bottom_left) then panic("out full")
+}
+fn rect(out: *mut Array[HudVertex], x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+    quad(mut out, x, y, w, h, color, WHITE_TILE)
+}
+fn text(out: *mut Array[HudVertex], x: f32, y: f32, words: Str, color: Rgba, scale: f32) {
+    let mut pen_x = x
+    for character in words.as_bytes() {
+        for row in 0..7 {
+            let bits = glyph_row(character, row)
+            for col in 0..5 {
+                if (bits & (1 << (4 - col))) != 0 {
+                    rect(mut out, pen_x + (to_float(col) * scale), y + (to_float(row) * scale), scale, scale, color)
+                }
+            }
+        }
+        set pen_x += 6.0 * scale
+    }
+}
+fn centred(out: *mut Array[HudVertex], middle: f32, y: f32, words: Str, color: Rgba) {
+    text(mut out, middle - (to_float(words.len()) * 6.0), y, words, color, 2.0)
+}
+fn next_goal(w: *World) -> Str {
+    if (w.game.tool == 0) and (w.game.bag[2] < 2) and (w.game.bag[3] < 5) then return "GATHER TWO WOOD BLOCKS"
+    if w.game.tool == 0 then return "C - MAKE PLANKS AND A WOODEN PICK"
+    if w.game.tool == 1 then return "MINE THREE STONE - C TO UPGRADE"
+    if (w.game.bag[6] == 0) and (w.lamp_count == 0) then return "FIND COAL - C TO CRAFT LAMPS"
+    return "BUILD A CABIN - LIGHT YOUR CAVE"
+}
+fn block_name(w: *World, block: Block) -> Str {
+    if block == Block.Bedrock then return "BEDROCK - UNBREAKABLE"
+    let needs_pick = if block == {
+        Block.Stone, Block.Coal, Block.Cobble => true
+        else => false
+    }
+    if needs_pick and (w.game.tool == 0) {
+        return "NEEDS A PICK - PRESS C"
+    }
+    if block == Block.Grass then return "GRASS"
+    if block == Block.Coal then return "COAL ORE"
+    let slot = drop_slot(block)
+    if slot >= 0 then return SLOT_NAME[slot]
+    return ""
+}
+let HELP_LINES = [
+    "WASD WALK  /  SPACE JUMP OR SWIM", "SHIFT RUN  /  ARROWS LOOK",
+    "CTRL SNEAK - STOPS AT LEDGES",
+    "MOUSE LOOK  /  LEFT HOLD MINE",    "RIGHT OR E PLACE - HOLD TO BUILD",
+    "MIDDLE CLICK PICKS MATERIAL",
+    "1-8 OR WHEEL SELECT  /  C CRAFT",  "F5 SAVE  /  F9 LOAD  /  F12 PHOTO",
+    "ESC PAUSE  /  H HIDE HELP",
+]
+let CRAFT_TITLES = ["1  FOUR PLANKS", "2  WOODEN PICK", "3  STONE PICK", "4  FOUR LAMPS"]
+let CRAFT_COSTS  = ["1 WOOD", "5 PLANKS", "3 STONE + 2 PLANKS + WOODEN PICK", "1 COAL + 1 PLANK"]
+
+fn hud(
+    allocator: *mut mem::Allocator,
+    w:         *World,
+    out:       *mut Array[HudVertex],
+    size:      vec::Vec2,
+    hit:       Hit,
+    progress:  f32,
+    crafting:  bool,
+    paused:    bool,
+    help:      bool,
+) {
+    rect(mut out, 18.0, 18.0, 418.0, 99.0, PANEL)
+    rect(mut out, 18.0, 18.0, 4.0, 99.0, GOLD)
+    text(mut out, 34.0, 31.0, "MINI MINECRAFT", GOLD, 2.0)
+    text(mut out, 34.0, 56.0, next_goal(w), INK, 1.5)
+    let tool = if w.game.tool == 0 then "HANDS" else if w.game.tool == 1 then "WOODEN PICK" else "STONE PICK"
+    text(mut out, 34.0, 79.0, fmt(mut allocator, tool, "  /  SEED ", w.game.seed), MUTED, 1.0)
+    let phase = if daylight(w.day_time) < 0.2 {
+        "NIGHT - LIGHT YOUR HOME"
+    } else if w.day_time > 450.0 {
+        "DAWN"
+    } else if w.day_time > 270.0 {
+        "DUSK - CRAFT SOME LAMPS"
+    } else if w.day_time < 150.0 {
+        "MORNING"
+    } else {
+        "AFTERNOON"
+    }
+    text(mut out, 34.0, 95.0, phase, MUTED, 1.0)
+
+    if help and (not crafting) and (not paused) {
+        let x = size.x - 316.0
+        rect(mut out, x, 18.0, 298.0, 192.0, PANEL)
+        text(mut out, x + 14.0, 31.0, "MAKE YOURSELF AT HOME", GOLD, 1.5)
+        for i in 0..9 { text(mut out, x + 14.0, 58.0 + (to_float(i) * 16.0), HELP_LINES[i], INK, 1.0) }
+    } else if (not crafting) and (not paused) {
+        text(mut out, size.x - 132.0, 26.0, "H - HELP", INK, 1.5)
+    }
+
+    let bar_x = (size.x - (to_float(SLOTS) * 66.0)) * 0.5
+    let bar_y = size.y - 82.0
+    for i in 0..SLOTS {
+        let x = bar_x + (to_float(i) * 66.0)
+        rect(mut out, x, bar_y, 62.0, 64.0, if int(w.game.selected) == i then GOLD else PANEL)
+        rect(mut out, x + 3.0, bar_y + 3.0, 56.0, 58.0, PANEL)
+        let tile = if i             == 7 then 10        else tile_for(Block.in_slot(i), 4)
+        let tint = if w.game.bag[i] == 0 then GREY_TINT else WHITE
+        quad(mut out, x + 17.0, bar_y + 8.0, 28.0, 28.0, tint, tile)
+        text(mut out, x + 7.0, bar_y + 8.0, fmt(mut allocator, i + 1), GOLD, 1.0)
+        text(mut out, x + 7.0, bar_y + 40.0, SLOT_NAME[i], MUTED, 1.0)
+        text(mut out, x + 7.0, bar_y + 51.0, fmt(mut allocator, w.game.bag[i]), INK, 1.0)
+    }
+    centred(mut out, size.x * 0.5, bar_y - 25.0, SLOT_NAME[int(w.game.selected)], INK)
+    if (not crafting) and (not paused) {
+        let center_x = size.x * 0.5
+        let center_y = size.y * 0.5
+        rect(mut out, center_x - 7.0, center_y - 2.0, 15.0, 5.0, PANEL)
+        rect(mut out, center_x - 2.0, center_y - 7.0, 5.0, 15.0, PANEL)
+        rect(mut out, center_x - 6.0, center_y, 13.0, 1.0, INK)
+        rect(mut out, center_x, center_y - 6.0, 1.0, 13.0, INK)
+        if hit.found {
+            let label = block_name(w, block_at(w, hit.cell))
+            text(mut out, center_x - (to_float(label.len()) * 3.0), center_y + 22.0, label, INK, 1.0)
+            if progress > 0.0 {
+                rect(mut out, center_x - 40.0, center_y + 37.0, 80.0, 5.0, PANEL)
+                rect(mut out, center_x - 40.0, center_y + 37.0, 80.0 * progress, 5.0, GOLD)
+            }
+        }
+    }
+    if w.message_time > 0.0 {
+        let width: f32 = (to_float(w.message.len()) * 9.0) + 28.0
+        rect(mut out, (size.x - width) * 0.5, bar_y - 65.0, width, 28.0, PANEL)
+        text(mut out, ((size.x - width) * 0.5) + 14.0, bar_y - 57.0, as_str(w.message), GOLD, 1.5)
+    }
+    if crafting {
+        let x = (size.x - 504.0) * 0.5
+        let y = (size.y - 300.0) * 0.5
+        rect(mut out, x, y, 504.0, 300.0, PANEL)
+        rect(mut out, x, y, 504.0, 3.0, GOLD)
+        text(mut out, x + 22.0, y + 20.0, "CRAFTING", GOLD, 2.0)
+        text(mut out, x + 22.0, y + 48.0, "CLICK A RECIPE OR PRESS ITS NUMBER", MUTED, 1.5)
+        for i in 0..4 {
+            let row_y = (y + 78.0) + (to_float(i) * 46.0)
+            rect(mut out, x + 16.0, row_y, 472.0, 40.0, ROW_PANEL)
+            let ready = can_craft(w, i)
+            text(mut out, x + 28.0, row_y + 7.0, CRAFT_TITLES[i], if ready then INK else MUTED, 1.5)
+            let owned = ((i == 1) and (w.game.tool >= 1)) or ((i == 2) and (w.game.tool >= 2))
+            text(
+                mut out,
+                x + 424.0,
+                row_y + 8.0,
+                if ready then "READY" else if owned then "OWNED" else "NEED",
+                if ready then GOLD else MUTED,
+                1.0,
+            )
+            text(mut out, x + 28.0, row_y + 26.0, CRAFT_COSTS[i], MUTED, 1.0)
+        }
+        text(mut out, x + 22.0, y + 264.0, "HOLD SHIFT WITH A RECIPE TO CRAFT ALL.", GOLD, 1.0)
+        text(mut out, x + 22.0, y + 280.0, "TOOLS EQUIP AUTOMATICALLY. C OR ESC CLOSES.", MUTED, 1.0)
+    } else if paused {
+        rect(mut out, (size.x - 400.0) * 0.5, (size.y * 0.5) - 45.0, 400.0, 90.0, PANEL)
+        centred(mut out, size.x * 0.5, (size.y * 0.5) - 26.0, "PAUSED", GOLD)
+        text(mut out, (size.x * 0.5) - 162.0, (size.y * 0.5) + 4.0, "CLICK OR ESC TO RESUME. F5 SAVES.", INK, 1.5)
+    }
+}
+let HUD_VERTEX = """
+#version 330 core
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+uniform vec4 size;
+out vec2 v_uv;
+out vec4 v_color;
+void main() {
+    v_uv = a_uv; v_color = a_color;
+    gl_Position = vec4(a_pos.x / size.x * 2.0 - 1.0, 1.0 - a_pos.y / size.y * 2.0, 0.0, 1.0);
+}
+
+"""
+let HUD_FRAGMENT = """
+#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D atlas;
+out vec4 result;
+void main() { result = texture(atlas, v_uv) * v_color; }
+
+"""
+
+// --- gameplay checks, with no window -----------------------------------------
+
+fn world_checksum(w: *World) -> u32 {
+    let mut h: u32 = 2166136261
+    for i in 0..VOLUME { set h = wrapping_mul(h ^ u32(int(w.blocks[i])), 16777619) }
+    return h
+}
+fn walks(w: *mut World, steps: int, dx: f32, dy: f32, jump: bool, run: bool, sneak: bool) {
+    for _ in 0..steps { walk(mut w, vec::Vec2(dx, dy), jump, run, sneak) }
+}
+fn bag_is(w: *World, slot: int, expected: i32) -> bool { return w.game.bag[slot] == expected }
+fn bag_copy(allocator: *mut mem::Allocator, w: *World) -> Array[i32] {
+    let mut counts = Array[i32].with_len(mut allocator, 8)
+    for i in 0..SLOTS { set counts[i] = w.game.bag[i] }
+    return counts
+}
+fn same_bag(w: *World, saved: []i32) -> bool {
+    for i in 0..SLOTS { if w.game.bag[i] != saved[i] then return false }
+    return true
+}
+fn valid_current(w: *World) -> bool { return valid_blocks(&w.game, w.blocks) }
+
+fn gameplay_tests(allocator: *mut mem::Allocator) {
+    let mut w = World.new(mut allocator)
+    generate(&mut w, 123)
+    let checksum = world_checksum(w)
+    assert(not blocked(w, w.game.player.feet))
+    assert(valid_current(w))
+    assert((daylight(w.day_time) == 1.0) and (sun_direction(w.day_time).y > 0.0))
+    set w.day_time = 450.0
+    assert((daylight(w.day_time) == 0.0) and (sun_direction(w.day_time).y < 0.0))
+    set w.day_time = DAY_LENGTH - 0.25
+    advance_time(&mut w, 0.5)
+    assert(abs(w.day_time - 0.25) < 0.001)
+    generate(&mut w, 123)
+    assert(checksum == world_checksum(w))
+    let mut counts = Array[int].with_len(mut allocator, 13)
+    for i in 0..VOLUME { set counts[int(w.blocks[i])] += 1 }
+    assert((counts[int(Block.Wood)] > 20) and (counts[int(Block.Water)] > 20) and (counts[int(Block.Coal)] > 20))
+    generate(&mut w, 321)
+    assert(checksum != world_checksum(w))
+
+    // A small, controlled arena isolates movement and interaction from the
+    // terrain generator. All checks call the same functions as the game.
+    set w.game = Game.new(7)
+    for i in 0..VOLUME { set w.blocks[i] = Block.Air }
+    for z in 0..DEPTH {
+        for x in 0..WIDTH { put(&mut w, Cell(x, 0, z), Block.Bedrock) }
+    }
+    set w.game.player = Player.new(10.5, 1.001, 10.5, grounded = false)
+    put(&mut w, Cell(10, 2, 7), Block.Wood)
+    let hit = ray(w, eye(w), vec::Vec3(0.0, 0.0, -1.0), 6.0)
+    assert(hit.found and same(hit.cell, Cell(10, 2, 7)) and same(hit.before, Cell(10, 2, 8)))
+    assert(not ray(w, eye(w), vec::Vec3(1.0, 0.0, 0.0), 6.0).found)
+    assert(mine(&mut w, hit.cell) and bag_is(w, 2, 1) and (block_at(w, hit.cell) == Block.Air))
+    assert(w.debris[0].life > 0.0)
+    animate_debris(&mut w, 1.0)
+    for bit in w.debris { assert(bit.life <= 0.0) }
+    assert(not mine(&mut w, Cell(10, 0, 10)))
+    assert(craft(&mut w, 0) and bag_is(w, 3, 4) and bag_is(w, 2, 0))
+    assert(not craft(&mut w, 1))
+    set w.game.bag[2] = 1
+    assert(craft(&mut w, 0) and craft(&mut w, 1) and (w.game.tool == 1) and bag_is(w, 3, 3))
+    for x in 0..3 {
+        put(&mut w, Cell(15 + x, 1, 10), Block.Stone)
+        assert(mine(&mut w, Cell(15 + x, 1, 10)))
+    }
+    assert(craft(&mut w, 2) and (w.game.tool == 2) and bag_is(w, 1, 0) and bag_is(w, 3, 1))
+    put(&mut w, Cell(15, 1, 10), Block.Coal)
+    assert(mine(&mut w, Cell(15, 1, 10)) and craft(&mut w, 3) and bag_is(w, 6, 4))
+    set w.game.selected = 6
+    assert(place(&mut w, hit) and (block_at(w, hit.before) == Block.Lamp) and (w.lamp_count == 1))
+    set w.game.selected = 0
+    pick_material(&mut w, Hit(found = true, cell = hit.before, before = hit.cell, distance = 1.0))
+    assert((w.game.selected == 6) and bag_is(w, 6, 3))
+    assert(not place(&mut w, hit))        // Cannot place twice in the same cell.
+    let self_hit = Hit(found = true, cell = Cell(10, 1, 9), before = Cell(10, 1, 10), distance = 1.0)
+    assert(not place(&mut w, self_hit))   // Cannot trap the player in a block.
+    assert(mine(&mut w, hit.before) and (w.lamp_count == 0))
+    walks(&mut w, 120, 0.0, 0.0, jump = false, run = false, sneak = false)
+    assert(w.game.player.grounded and (abs(w.game.player.feet.y - 1.0) < 0.005))
+    let mut peak: f32 = 0.0
+    for i in 0..180 {
+        walk(&mut w, vec::Vec2(0.0, 0.0), i == 0, run = false, sneak = false)
+        set peak = max(peak, w.game.player.feet.y)
+    }
+    assert((peak > 2.1) and w.game.player.grounded)
+    for y in 1..5 { put(&mut w, Cell(11, y, 10), Block.Stone) }
+    walks(&mut w, 120, 1.0, 0.0, jump = false, run = true, sneak = false)
+    assert((w.game.player.feet.x < 10.711) and (not blocked(w, w.game.player.feet)))
+    assert(blocked(w, vec::Vec3(0.0, 1.0, 2.0)))
+
+    // A low ceiling stops a jump; swimming can climb a one-block shore.
+    put(&mut w, Cell(10, 3, 10), Block.Stone)
+    for i in 0..40 { walk(&mut w, vec::Vec2(0.0, 0.0), i == 0, run = false, sneak = false) }
+    assert((w.game.player.feet.y < 1.201) and (not blocked(w, w.game.player.feet)))
+    set w.game.player = Player.new(30.5, 1.0, 30.5, grounded = false)
+    for y in 1..4 {
+        for x in 29..32 { put(&mut w, Cell(x, y, 30), Block.Water) }
+        put(&mut w, Cell(32, y, 30), Block.Sand)
+    }
+    put(&mut w, Cell(32, 4, 30), Block.Sand)
+    walks(&mut w, 240, 1.0, 0.0, jump = true, run = false, sneak = false)
+    assert((w.game.player.feet.x > 32.5) and (not blocked(w, w.game.player.feet)))
+    set w.game.player = Player.new(30.5, 1.0, 30.5, grounded = false)
+    walks(&mut w, 240, 1.0, 0.0, jump = true, run = false, sneak = true)
+    assert((w.game.player.feet.x > 32.5) and (not blocked(w, w.game.player.feet)))
+
+    // Sneaking holds every edge and corner of a one-block platform, even
+    // if run is held too. Jumping or releasing sneak still lets us leave.
+    put(&mut w, Cell(60, 3, 60), Block.Stone)
+    let dxs: Array[f32] = [1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0]
+    let dys: Array[f32] = [0.0, 0.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+    for k in 0..8 {
+        set w.game.player = Player.new(60.5, 4.001, 60.5, grounded = true)
+        walks(&mut w, 240, dxs[k], dys[k], jump = false, run = true, sneak = true)
+        assert((w.game.player.feet.y > 3.999) and w.game.player.grounded and supported(w, w.game.player.feet))
+    }
+    walks(&mut w, 120, -1.0, -1.0, jump = false, run = false, sneak = false)
+    assert(w.game.player.feet.y < 3.0)
+    set w.game.player = Player.new(60.5, 4.001, 60.5, grounded = true)
+    for i in 0..120 { walk(&mut w, vec::Vec2(1.0, 0.0), i == 0, run = false, sneak = true) }
+    assert((w.game.player.feet.x > 61.3) and (w.game.player.feet.y < 3.95))
+    set w.game.player = Player.new(60.5, 4.001, 60.5, grounded = true)
+    put(&mut w, Cell(60, 3, 60), Block.Air)
+    walks(&mut w, 120, 0.0, 0.0, jump = false, run = false, sneak = true)
+    assert(w.game.player.feet.y < 1.01)   // Mining the floor still makes us fall.
+
+    // Bulk crafting consumes only complete recipes, respects stack space,
+    // and buys a permanent tool once. Ordinary crafting still makes one batch.
+    let saved_inventory = bag_copy(mut allocator, w)
+    let saved_tool      = w.game.tool
+    set w.game.bag[2]   = 3
+    set w.game.bag[3]   = 0
+    assert((craft_batches(mut allocator, &mut w, 0, all = false) == 1) and bag_is(w, 2, 2) and bag_is(w, 3, 4))
+    assert((craft_batches(mut allocator, &mut w, 0, all = true) == 2) and bag_is(w, 2, 0) and bag_is(w, 3, 12))
+    set w.game.bag[2] = 3
+    set w.game.bag[3] = 994
+    assert((craft_batches(mut allocator, &mut w, 0, all = true) == 1) and bag_is(w, 2, 2) and bag_is(w, 3, 998))
+    assert((craft_batches(mut allocator, &mut w, 0, all = true) == 0) and bag_is(w, 2, 2))
+    set w.game.bag[7] = 3
+    set w.game.bag[3] = 2
+    set w.game.bag[6] = 0
+    assert(
+        (craft_batches(mut allocator, &mut w, 3, all = true) == 2) and
+            bag_is(w, 7, 1) and
+            bag_is(w, 3, 0) and
+            bag_is(w, 6, 8),
+    )
+    set w.game.tool   = 0
+    set w.game.bag[3] = 10
+    assert((craft_batches(mut allocator, &mut w, 1, all = true) == 1) and (w.game.tool == 1) and bag_is(w, 3, 5))
+    assert((craft_batches(mut allocator, &mut w, 1, all = true) == 0) and bag_is(w, 3, 5))
+    set w.game.bag[1] = 6
+    assert(
+        (craft_batches(mut allocator, &mut w, 2, all = true) == 1) and
+            (w.game.tool == 2) and
+            bag_is(w, 1, 3) and
+            bag_is(w, 3, 3),
+    )
+    for i in 0..SLOTS { set w.game.bag[i] = saved_inventory[i] }
+    set w.game.tool = saved_tool
+
+    // Out-of-range reach, negative directions, and chunk-border edits.
+    put(&mut w, Cell(30, 8, 30), Block.Stone)
+    assert(not ray(w, vec::Vec3(20.5, 8.5, 30.5), vec::Vec3(1.0, 0.0, 0.0), 6.0).found)
+    let back = ray(w, vec::Vec3(33.5, 8.5, 30.5), vec::Vec3(-1.0, 0.0, 0.0), 6.0)
+    assert(back.found and same(back.before, Cell(31, 8, 30)))
+    for i in 0..len(w.meshes) { set w.meshes[i].dirty = false }
+    edit(&mut w, Cell(15, 8, 15), Block.Planks)
+    assert(w.meshes[0].dirty and w.meshes[1].dirty and w.meshes[CHUNKS_X].dirty and w.meshes[CHUNKS_X + 1].dirty)
+
+    set w.game.selected = 6
+    set w.game.bag[6]   = 20
+    for i in 0..MAX_LAMPS { edit(&mut w, Cell(i + 1, 2, 1), Block.Lamp) }
+    assert((w.lamp_count == MAX_LAMPS) and (not place(&mut w, back)))
+    assert(bag_is(w, 6, 20))
+    set w.game.bag[2] = 999
+    put(&mut w, Cell(20, 2, 20), Block.Wood)
+    assert((not mine(&mut w, Cell(20, 2, 20))) and (block_at(w, Cell(20, 2, 20)) == Block.Wood))
+
+    set w.day_time = 450.0
+    let mut image = save_image(mut allocator, w)
+    let saved_checksum = world_checksum(w)
+    let saved_bag      = bag_copy(mut allocator, w)
+    set w.blocks[0]    = Block.Air
+    set w.game.bag[0]  = 123
+    set w.day_time     = 90.0
+    assert(restore(&mut w, image, image.len()) and valid_current(w))
+    assert((world_checksum(w) == saved_checksum) and same_bag(w, saved_bag))
+    assert(w.day_time == 450.0)
+    // Non-finite/out-of-range clocks cannot replace a good world.
+    set w.day_time = -1.0
+    let bad_clock  = save_image(mut allocator, w)
+    set w.day_time = 450.0
+    assert((not restore(&mut w, bad_clock, bad_clock.len())) and (w.day_time == 450.0))
+    let grid_start = 4 + header_size()
+    let mut legacy = Array[u8].with_cap(mut allocator, grid_start + VOLUME)
+    for i in 0..(grid_start + VOLUME) { mut legacy.push(mut allocator, image[i]) }
+    set legacy[3] = c'1'
+    assert(restore(&mut w, legacy, legacy.len()) and (w.day_time == 90.0))
+    assert((world_checksum(w) == saved_checksum) and same_bag(w, saved_bag))
+    assert(not restore(&mut w, image, image.len() - 1))
+    assert(not restore(&mut w, image, 2))
+    set image[0] = c'X'
+    assert((not restore(&mut w, image, image.len())) and (world_checksum(w) == saved_checksum))
+    set image[0]          = c'G'
+    set image[grid_start] = u8(int(Block.Air))
+    assert(not restore(&mut w, image, image.len()))
+    // A grid byte past the last block is rejected, whole, without a panic.
+    set image[grid_start]              = u8(int(Block.Bedrock))
+    set image[grid_start + VOLUME - 1] = u8(int(Block.Lamp) + 1)
+    assert((not restore(&mut w, image, image.len())) and (world_checksum(w) == saved_checksum))
+    set w.game.selected = 100
+    assert(not valid_current(w))
+    println("mini minecraft: terrain, ray, mining, crafting, placement, movement, daylight and saves passed")
+}
+
+// --- the GPU objects: Goose's sampler and three pipelines, as GL programs ----
+
+struct Gpu {
+    world:         u32,
+    sky:           u32,
+    hud:           u32,
+    atlas:         u32,
+    empty_vao:     u32,   // the sky triangle needs no vertex data
+    hud_vao:       u32,
+    hud_buffer:    u32,
+    debris_vao:    u32,
+    debris_buffer: u32,
+    w_view_proj:   i32,
+    w_atlas:       i32,
+    w_eye:         i32,
+    w_target:      i32,
+    w_lights:      i32,
+    w_haze:        i32,
+    w_sun:         i32,
+    s_ahead:       i32,
+    s_right:       i32,
+    s_up:          i32,
+    s_info:        i32,
+    s_sun:         i32,
+    s_haze:        i32,
+    h_size:        i32,
+    h_atlas:       i32,
+}
+
+#alloc fn build(allocator: *mut mem::Allocator, vertex_source: Str, fs: Str) -> u32 {
+    return #alloc gl::program(mut allocator, vertex_source, fs) orelse err {
+        eprintln("renderer: ", err.log)
+        os::exit(1)
+    }
+}
+
+#alloc fn Gpu(allocator: *mut mem::Allocator) -> Gpu {
+    let atlas     = #alloc make_atlas(mut allocator)
+    let world     = #alloc build(mut allocator, WORLD_VERTEX, WORLD_FRAGMENT)
+    let sky       = #alloc build(mut allocator, SKY_VERTEX, SKY_FRAGMENT)
+    let hud       = #alloc build(mut allocator, HUD_VERTEX, HUD_FRAGMENT)
+    let empty_vao = #alloc gl::gen_vertex_array()
+    // The fragment buffer's capacity is set once; each frame uploads only the live fragments.
+    let debris_vao = #alloc gl::gen_vertex_array()
+    #unsafe gl::bind_vertex_array(debris_vao)
+    let debris_buffer = #alloc gl::gen_buffer()
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, debris_buffer)
+    #alloc upload_bytes(gl::ARRAY_BUFFER, none, MAX_DEBRIS * 6 * #sizeof(Vertex), gl::DYNAMIC_DRAW)
+    vertex_layout()
+    let hud_vao = #alloc gl::gen_vertex_array()
+    #unsafe gl::bind_vertex_array(hud_vao)
+    let hud_buffer = #alloc gl::gen_buffer()
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, hud_buffer)
+    #alloc upload_bytes(gl::ARRAY_BUFFER, none, 300000 * #sizeof(HudVertex), gl::STREAM_DRAW)
+    let stride = #sizeof(HudVertex)
+    gl::attrib_f32(0, 2, stride, 0)
+    gl::attrib_f32(1, 2, stride, 8)
+    gl::attrib_u8n(2, 4, stride, 16)
+    #unsafe gl::bind_vertex_array(0)
+    return Gpu.with_fields(
+        world         = world,
+        sky           = sky,
+        hud           = hud,
+        atlas         = atlas,
+        empty_vao     = empty_vao,
+        hud_vao       = hud_vao,
+        hud_buffer    = hud_buffer,
+        debris_vao    = debris_vao,
+        debris_buffer = debris_buffer,
+        w_view_proj   = gl::uniform(mut allocator, world, "view_proj"),
+        w_atlas       = gl::uniform(mut allocator, world, "atlas"),
+        w_eye         = gl::uniform(mut allocator, world, "eye"),
+        w_target      = gl::uniform(mut allocator, world, "target"),
+        w_lights      = gl::uniform(mut allocator, world, "lights"),
+        w_haze        = gl::uniform(mut allocator, world, "haze"),
+        w_sun         = gl::uniform(mut allocator, world, "sun"),
+        s_ahead       = gl::uniform(mut allocator, sky, "ahead"),
+        s_right       = gl::uniform(mut allocator, sky, "right"),
+        s_up          = gl::uniform(mut allocator, sky, "up"),
+        s_info        = gl::uniform(mut allocator, sky, "info"),
+        s_sun         = gl::uniform(mut allocator, sky, "sun"),
+        s_haze        = gl::uniform(mut allocator, sky, "haze"),
+        h_size        = gl::uniform(mut allocator, hud, "size"),
+        h_atlas       = gl::uniform(mut allocator, hud, "atlas"),
+    )
+}
+
+fn set4(loc: i32, value: vec::Vec4) { #unsafe gl::uniform4f(loc, value.x, value.y, value.z, value.w) }
+
+// --- the program: input, simulation, mesh updates, and drawing ---------------
+
+let WIDTH_PX  = 1280
+let HEIGHT_PX = 800
+
+// The window runs the game; with frames > 0 it is hidden and the game draws
+// that many deterministic frames into an offscreen target instead.
+#alloc fn run(
+    allocator:          *mut mem::Allocator,
+    frame_memory_arena: *mut mem::Arena,
+    win:                *mut sdl3::GlWindow,
+    w:                  *mut World,
+    frames:             int,
+) {
+    let headless = frames > 0
+    // Per-frame frame_memory with a fixed capacity, reused every frame.
+    let mut hud_vertices = Array[HudVertex].with_cap(mut allocator, 300000)
+    let mut fragments    = Array[Vertex].with_cap(mut allocator, MAX_DEBRIS * 6)
+    let gpu = #alloc Gpu(mut allocator)
+    let own target = #alloc gl::Target(if headless then WIDTH_PX else 1, if headless then HEIGHT_PX else 1)
+    #alloc setup_meshes(mut w)
+    rebuild_dirty(mut frame_memory_arena, mut w)
+    run_frames(mut frame_memory_arena, mut win, mut w, frames, &mut hud_vertices, &mut fragments, gpu, &target)
+    gl::close(own target)
+}
+
+fn run_frames(
+    frame_memory_arena: *mut mem::Arena,
+    win:                *mut sdl3::GlWindow,
+    w:                  *mut World,
+    frames:             int,
+    hud_vertices:       *mut Array[HudVertex],
+    fragments:          *mut Array[Vertex],
+    gpu:                Gpu,
+    target:             *gl::Target,
+) {
+    let mut frame_memory = mut frame_memory_arena.allocator()
+    let headless = frames > 0
+    let mut crafting         = false
+    let mut paused           = false
+    let mut help             = true
+    let mut drawn            = 0
+    let mut elapsed: f32     = 0.0
+    let mut accumulator: f32 = 0.0
+    let mut progress: f32    = 0.0
+    let mut mining_at        = Cell(-1, -1, -1)
+    let mut place_delay: f32 = 0.0
+    let mut wait_for_buttons = false
+    let mut captured         = false
+    let mut pixel_width      = WIDTH_PX
+    let mut pixel_height     = HEIGHT_PX
+    if not headless {
+        sdl3::set_relative_mouse(mut win, true)
+        set captured = true
+    }
+    let mut last = os::now()
+    let started = os::now()
+
+    loop {
+        mut frame_memory_arena.free_all()
+        if not headless {
+            if not sdl3::poll(mut win) then break
+            let drawable     = sdl3::drawable_size(win)
+            set pixel_width  = drawable.w
+            set pixel_height = drawable.h
+            if (pixel_width <= 0) or (pixel_height <= 0) {
+                set paused      = true
+                set crafting    = false
+                set progress    = 0.0
+                set accumulator = 0.0
+                sdl3::set_relative_mouse(mut win, false)
+                set captured = false
+                continue
+            }
+        }
+        // A logical canvas keeps the HUD legible on high-density screens.
+        let scale              = max(0.5, min(to_float(pixel_width) / 960.0, to_float(pixel_height) / 600.0))
+        let screen             = vec::Vec2(to_float(pixel_width) / scale, to_float(pixel_height) / scale)
+        let now                = os::now()
+        let frame_seconds: f32 = if headless then (1.0 / 60.0) else min(#cast(f32, now - last), 0.05)
+        set last               = now
+        set w.message_time     = max(0.0, w.message_time - frame_seconds)
+        let was_playing        = (not paused) and (not crafting)
+        let was_crafting       = crafting
+        let click_left         = (win.clicked & 1) != 0
+        let click_middle       = (win.clicked & 2) != 0
+        let click_right        = (win.clicked & 4) != 0
+        let hold_left          = (win.buttons & 1) != 0
+        let hold_right         = (win.buttons & 4) != 0
+        // Losing focus pauses, even if focus came back in the same frame.
+        if win.focus_lost {
+            set paused   = true
+            set crafting = false
+        } else {
+            if sdl3::pressed(win, sdl3::SCANCODE_H) {
+                set help = not help
+            }
+            if sdl3::pressed(win, sdl3::SCANCODE_ESCAPE) {
+                if crafting {
+                    set crafting = false
+                } else {
+                    set paused = not paused
+                }
+            } else if paused and click_left {
+                set paused = false
+            } else if sdl3::pressed(win, sdl3::SCANCODE_C) and (not paused) {
+                set crafting = not crafting
+            }
+            if sdl3::pressed(win, sdl3::SCANCODE_F5) {
+                save_game(&mut frame_memory, mut w)
+            }
+            if sdl3::pressed(win, sdl3::SCANCODE_F9) {
+                load_game(&mut frame_memory, mut w)
+                set progress    = 0.0
+                set accumulator = 0.0
+            }
+        }
+        let playing = (not paused) and (not crafting)
+        if playing != was_playing {
+            // The default visible cursor returns in menus.
+            sdl3::set_relative_mouse(mut win, playing)
+            set captured         = playing
+            set wait_for_buttons = true
+        }
+        // A resume/menu click must be released before it can mine or build.
+        if (not hold_left) and (not hold_right) {
+            set wait_for_buttons = false
+        }
+
+        if crafting and was_crafting {
+            let pos   = sdl3::mouse_position(win)
+            let mouse = vec::Vec2(pos.x / scale, pos.y / scale)
+            let x     = (screen.x - 504.0) * 0.5
+            let y     = ((screen.y - 300.0) * 0.5) + 78.0
+            for i in 0..4 {
+                let row_y   = y + (to_float(i) * 46.0)
+                let clicked = click_left and
+                    (mouse.x >= (x + 16.0)) and
+                    (mouse.x < (x + 488.0)) and
+                    (mouse.y >= row_y) and
+                    (mouse.y < (row_y + 40.0))
+                if clicked or sdl3::pressed(win, int(sdl3::SCANCODE_1) + i) {
+                    craft_batches(
+                        &mut frame_memory,
+                        mut w,
+                        i,
+                        sdl3::down(win, sdl3::SCANCODE_LSHIFT) or sdl3::down(win, sdl3::SCANCODE_RSHIFT),
+                    )
+                }
+            }
+        }
+        if playing and was_playing {
+            set elapsed += frame_seconds
+            advance_time(mut w, frame_seconds)
+            animate_debris(mut w, frame_seconds)
+            for i in 0..SLOTS {
+                if sdl3::pressed(win, int(sdl3::SCANCODE_1) + i) {
+                    set w.game.selected = #cast(i32, i)
+                }
+            }
+            if win.wheel != 0 {
+                let step            = if win.wheel > 0 then -1 else 1
+                set w.game.selected = #cast(i32, ((int(w.game.selected) + step + SLOTS) % SLOTS))
+            }
+            if captured {
+                set w.game.player.yaw += win.mouse_dx * 0.003
+                set w.game.player.pitch -= win.mouse_dy * 0.003
+            }
+            if sdl3::down(win, sdl3::SCANCODE_LEFT) {
+                set w.game.player.yaw -= frame_seconds * 1.8
+            }
+            if sdl3::down(win, sdl3::SCANCODE_RIGHT) {
+                set w.game.player.yaw += frame_seconds * 1.8
+            }
+            if sdl3::down(win, sdl3::SCANCODE_UP) {
+                set w.game.player.pitch += frame_seconds * 1.5
+            }
+            if sdl3::down(win, sdl3::SCANCODE_DOWN) {
+                set w.game.player.pitch -= frame_seconds * 1.5
+            }
+            set w.game.player.pitch = clamp(w.game.player.pitch, -1.5, 1.5)
+            set w.game.player.yaw   = fmod(w.game.player.yaw + PI, TAU) - PI
+
+            let mut direction = vec::Vec2(0.0, 0.0)
+            if sdl3::down(win, sdl3::SCANCODE_W) {
+                set direction.y += 1.0
+            }
+            if sdl3::down(win, sdl3::SCANCODE_S) {
+                set direction.y -= 1.0
+            }
+            if sdl3::down(win, sdl3::SCANCODE_D) {
+                set direction.x += 1.0
+            }
+            if sdl3::down(win, sdl3::SCANCODE_A) {
+                set direction.x -= 1.0
+            }
+            set accumulator += frame_seconds
+            let sneak = sdl3::down(win, sdl3::SCANCODE_LCTRL) or sdl3::down(win, sdl3::SCANCODE_RCTRL)
+            while accumulator >= STEP {
+                walk(
+                    mut w,
+                    direction,
+                    sdl3::down(win, sdl3::SCANCODE_SPACE),
+                    sdl3::down(win, sdl3::SCANCODE_LSHIFT),
+                    sneak,
+                )
+                set accumulator -= STEP
+            }
+        } else {
+            set accumulator = 0.0
+        }
+
+        let hit = {
+            let mut hit = ray(w, eye(w), forward(w), 6.0)
+            if playing and was_playing and (not wait_for_buttons) {
+                if click_middle {
+                    pick_material(mut w, hit)
+                }
+                if hit.found and hold_left {
+                    if not same(hit.cell, mining_at) {
+                        set progress  = 0.0
+                        set mining_at = hit.cell
+                    }
+                    let seconds = mining_seconds(w, block_at(w, hit.cell))
+                    if seconds > 0.0 {
+                        set progress += frame_seconds / seconds
+                    } else {
+                        set progress = 0.0
+                    }
+                    if progress >= 1.0 {
+                        mine(mut w, hit.cell)
+                        set progress = 0.0
+                        set hit      = ray(w, eye(w), forward(w), 6.0)
+                    }
+                } else {
+                    set progress  = 0.0
+                    set mining_at = Cell(-1, -1, -1)
+                }
+                // Edges include a press and release between frames. Held input
+                // repeats slowly enough to build a wall without emptying a stack.
+                set place_delay = max(0.0, place_delay - frame_seconds)
+                if sdl3::pressed(win, sdl3::SCANCODE_E) or
+                    click_right or
+                    ((place_delay == 0.0) and (sdl3::down(win, sdl3::SCANCODE_E) or hold_right)) {
+                    place(mut w, hit)
+                    set place_delay = 0.22
+                    set hit         = ray(w, eye(w), forward(w), 6.0)
+                }
+            } else {
+                set progress    = 0.0
+                set place_delay = 0.0
+            }
+            hit
+        }
+        rebuild_dirty(mut frame_memory_arena, mut w)
+
+        // The frame's HUD lives in a fixed array, cleared every frame; its GPU
+        // buffer is reused until growth needs a larger one. The strings made
+        // along the way die with the arena.
+        mut hud_vertices.clear()
+        { hud(&mut frame_memory, w, mut hud_vertices, screen, hit, progress, crafting, paused, help) }
+        let hud_bytes = hud_vertices.len() * #sizeof(HudVertex)
+        #unsafe gl::bind_vertex_array(gpu.hud_vao)
+        #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, gpu.hud_buffer)
+        #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, hud_bytes), #cast(*u8, hud_vertices.ptr()))
+
+        let ahead          = forward(w)
+        let right          = vec::normalize(vec::cross(ahead, vec::Vec3(0.0, 1.0, 0.0)))
+        let up_direction   = vec::cross(right, ahead)
+        let fragment_count = debris_vertices(w, mut fragments, right, up_direction)
+        if fragment_count > 0 {
+            #unsafe gl::bind_vertex_array(gpu.debris_vao)
+            #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, gpu.debris_buffer)
+            #unsafe gl::buffer_sub_data(
+                gl::ARRAY_BUFFER,
+                0,
+                #cast(i64, fragment_count * #sizeof(Vertex)),
+                #cast(*u8, fragments.ptr()),
+            )
+        }
+        let aspect     = to_float(pixel_width) / to_float(pixel_height)
+        let view       = vec::Mat4.look_at(eye(w), eye(w) + ahead, vec::Vec3(0.0, 1.0, 0.0))
+        let view_proj  = vec::Mat4.perspective(1.15, aspect, 0.05, 150.0) * view
+        let underwater = block_at(w, floor_cell(eye(w))) == Block.Water
+        let sky_color  = horizon(w.day_time)
+        let haze       = if underwater {
+            vec::Vec4(0.08, 0.28, 0.38, 1.0)
+        } else {
+            vec::Vec4(sky_color.x, sky_color.y, sky_color.z, 0.0)
+        }
+        let sun_dir = sun_direction(w.day_time)
+        let sun     = vec::Vec4(sun_dir.x, sun_dir.y, sun_dir.z, daylight(w.day_time))
+        let aimed   = if hit.found and (not crafting) and (not paused) {
+            vec::Vec4(to_float(hit.cell.x), to_float(hit.cell.y), to_float(hit.cell.z), progress)
+        } else {
+            vec::Vec4(0.0, 0.0, 0.0, -1.0)
+        }
+        let camera   = eye(w)
+        let fov: f32 = 1.15
+        let lens     = tan(fov * 0.5)
+
+        // begin_screen(haze): the pass clears colour and depth
+        if headless {
+            gl::bind_target(target)
+        } else {
+            gl::bind_screen(pixel_width, pixel_height)
+        }
+        #unsafe gl::depth_mask(1)
+        #unsafe gl::clear_color(haze.x, haze.y, haze.z, 1.0)
+        #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
+        // the sky: one full-screen triangle, no depth, no culling
+        #unsafe gl::disable(gl::DEPTH_TEST)
+        #unsafe gl::disable(gl::CULL_FACE)
+        #unsafe gl::disable(gl::BLEND)
+        #unsafe gl::use_program(gpu.sky)
+        set4(gpu.s_ahead, vec::Vec4(ahead.x / lens, ahead.y / lens, ahead.z / lens, 0.0))
+        set4(gpu.s_right, vec::Vec4(right.x, right.y, right.z, 0.0))
+        set4(gpu.s_up,    vec::Vec4(up_direction.x, up_direction.y, up_direction.z, 0.0))
+        set4(gpu.s_info,  vec::Vec4(aspect, elapsed, if underwater then 1.0 else 0.0, 0.0))
+        set4(gpu.s_sun,   sun)
+        set4(gpu.s_haze,  haze)
+        #unsafe gl::bind_vertex_array(gpu.empty_vao)
+        gl::draw(gl::TRIANGLES, 0, 3)
+        // the world: depth test and write, back-face culling
+        #unsafe gl::enable(gl::DEPTH_TEST)
+        #unsafe gl::depth_func(gl::LESS)
+        #unsafe gl::enable(gl::CULL_FACE)
+        #unsafe gl::cull_face(gl::BACK)
+        #unsafe gl::front_face(gl::CCW)
+        #unsafe gl::use_program(gpu.world)
+        #unsafe gl::active_texture(gl::TEXTURE0)
+        #unsafe gl::bind_texture(gl::TEXTURE_2D, gpu.atlas)
+        #unsafe gl::uniform1i(gpu.w_atlas, 0)
+        #unsafe gl::uniform_matrix4fv(gpu.w_view_proj, 1, 0, #cast(*f32, &view_proj))
+        set4(gpu.w_eye, vec::Vec4(camera.x, camera.y, camera.z, elapsed))
+        set4(gpu.w_target, aimed)
+        #unsafe gl::uniform4fv(gpu.w_lights, 16, #cast(*f32, w.lamps.ptr()))
+        set4(gpu.w_haze, haze)
+        set4(gpu.w_sun, sun)
+        for i in 0..len(w.meshes) {
+            if w.meshes[i].count == 0 then continue
+            #unsafe gl::bind_vertex_array(w.meshes[i].vao)
+            #unsafe gl::draw_elements(gl::TRIANGLES, #cast(i32, w.meshes[i].count), gl::UNSIGNED_INT, none)
+        }
+        if fragment_count > 0 {
+            #unsafe gl::bind_vertex_array(gpu.debris_vao)
+            gl::draw(gl::TRIANGLES, 0, fragment_count)
+        }
+        // the HUD: alpha blended over everything
+        #unsafe gl::disable(gl::DEPTH_TEST)
+        #unsafe gl::disable(gl::CULL_FACE)
+        #unsafe gl::enable(gl::BLEND)
+        #unsafe gl::blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA)
+        #unsafe gl::use_program(gpu.hud)
+        #unsafe gl::bind_texture(gl::TEXTURE_2D, gpu.atlas)
+        #unsafe gl::uniform1i(gpu.h_atlas, 0)
+        set4(gpu.h_size, vec::Vec4(screen.x, screen.y, 0.0, 0.0))
+        #unsafe gl::bind_vertex_array(gpu.hud_vao)
+        gl::draw(gl::TRIANGLES, 0, hud_vertices.len())
+        #unsafe gl::disable(gl::BLEND)
+
+        if sdl3::pressed(win, sdl3::SCANCODE_F12) {
+            let shot = gl::read_rgb(&mut frame_memory, pixel_width, pixel_height)
+            if png::save(&mut frame_memory, "mini_minecraft.png", pixel_width, pixel_height, shot) {
+                say(mut w, "SAVED MINI_MINECRAFT.PNG")
+            } else {
+                say(mut w, "SCREENSHOT FAILED")
+            }
+        }
+        if headless {
+            #unsafe gl::finish()
+        } else {
+            sdl3::swap(win)
+        }
+        set drawn += 1
+        if drawn == frames then break
+    }
+    if headless {
+        report_headless(&mut frame_memory, started, drawn)
+    } else {
+        sdl3::set_relative_mouse(mut win, false)
+    }
+}
+
+// The last frame as a PNG, and how long the frames took.
+fn report_headless(frame_memory: *mut mem::Allocator, started: f64, drawn: int) {
+    let total = os::now() - started
+    let shot  = gl::read_rgb(mut frame_memory, WIDTH_PX, HEIGHT_PX)
+    let saved = png::save(mut frame_memory, "mini_minecraft.png", WIDTH_PX, HEIGHT_PX, shot)
+    println("drew ", drawn, " frames; saved mini_minecraft.png: ", saved)
+    eprintln(
+        Fixed.from((total * 1000.0) / f64(drawn), 3),
+        " ms per frame (",
+        drawn,
+        " frames of ",
+        WIDTH_PX,
+        "x",
+        HEIGHT_PX,
+        ")",
+    )
+}
+
+fn usage() -> Never {
+    eprintln("usage: mini_minecraft [--seed N] [--frames N] [--test]")
+    os::exit(1)
+}
+
+#alloc fn main() {
+    let mut world_memory_arena = #alloc mem::Arena.create(64 * mem::MB, name = "world_memory")
+    let mut world_memory       = mut world_memory_arena.allocator()
+    let mut frame_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "frame_memory")
+
+    let mut test = false
+    let options = {
+        let mut seed   = 2026
+        let mut frames = -1
+        let argv = os::args()
+        let mut argument = 0
+        while argument < argv.len() {
+            if argv[argument] == "--test" {
+                set test = true
+                set argument += 1
+                continue
+            }
+            if ((argument + 1) >= argv.len()) or ((argv[argument] != "--seed") and (argv[argument] != "--frames")) {
+                usage()
+            }
+            let value = argv[argument + 1].parse_int() orelse -1
+            if (value < 0) or (value > 2147483647) or ((argv[argument] == "--frames") and (value == 0)) {
+                eprintln("seed must be 0..2147483647; frames must be 1..2147483647")
+                os::exit(1)
+            }
+            if argv[argument] == "--seed" {
+                set seed = value
+            } else {
+                set frames = value
+            }
+            set argument += 2
+        }
+        struct(seed = seed, frames = frames)
+    }
+    if test {
+        gameplay_tests(&mut world_memory)
+        if options.frames < 0 then return
+    }
+    let mut w = World.new(&mut world_memory)
+    generate(&mut w, #cast(u32, options.seed))
+    let own win = #alloc sdl3::GlWindow.open(
+        &mut world_memory,
+        "Pomar: mini Minecraft",
+        WIDTH_PX,
+        HEIGHT_PX,
+        hidden = options.frames > 0,
+        vsync  = options.frames <= 0,
+    ) orelse err {
+        eprintln("gfx: ", err.reason)
+        return
+    }
+    #alloc run(&mut world_memory, &mut frame_memory_arena, &mut win, &mut w, options.frames)
+    sdl3::close(own win)
+}

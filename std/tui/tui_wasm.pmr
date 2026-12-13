@@ -1,0 +1,51 @@
+// The terminal under std/tui on wasm. It does no work itself: the host's terminal does it (io.terminal in
+// rt/wasm/core.mjs; in a browser, web.mjs's terminal() over xterm.js or the like). Without one, Terminal.open
+// fails with "no terminal attached". Headless terminals work either way.
+//
+// Reads never block: the page gets input only between frames, so a read gives what is already there. In a
+// browser, run the frames from web::run with Frame(wait = some(0.0)); a frame that waits for ever is an error there.
+
+#link("host_tui_open")       extern fn host_open(modes: u64) -> int
+#link("host_tui_close")      extern fn host_close()
+#link("host_tui_size")       extern fn host_size(w: *mut int, h: *mut int)
+#link("host_tui_read")       extern fn host_read (buf: *mut u8, cap: int, ms: int) -> int
+#link("host_tui_write")      extern fn host_write(data: *u8, n: int)               -> int
+#link("host_tui_rows_below") extern fn host_rows_below(n: int)
+#link("host_tui_touched")    extern fn host_touched(what: u64)
+
+fn sys_open(modes: collections::BitSet[TermMode]) -> ?Str {
+    // the host's answer: 0 open, -1 no terminal attached, else its terminal refused
+    let answer = #unsafe host_open(modes.bits())
+    if answer == {
+        0    => return none
+        -1   => return some("no terminal attached")
+        else => return some("the host's terminal did not open")
+    }
+}
+
+fn sys_close() { #unsafe host_close() }
+
+// how many rows of an inline UI are below the cursor, for the host to step over when it gives the terminal back
+fn sys_rows_below(count: int) { #unsafe host_rows_below(count) }
+
+// what the program changed, for the host to put back when it gives the terminal back
+fn sys_touched(what: collections::BitSet[Touched]) { #unsafe host_touched(what.bits()) }
+
+fn Size2.sys_size() -> Size2 {
+    let mut w = 80
+    let mut h = 24
+    #unsafe host_size(&mut w, &mut h)
+    return Size2(w = w, h = h)
+}
+
+fn Size2.sys_pixels() -> Size2 { return Size2(w = 0, h = 0) }
+
+fn sys_read(buf: *mut u8, cap: int, ms: int) -> int { return #unsafe host_read(mut buf, cap, ms) }
+
+// The host may give nothing at once, whatever the wait: a page cannot wait for input (see web.mjs's terminal).
+fn sys_read_waits() -> bool { return false }
+
+fn sys_write(data: *u8, size: int) -> bool { return (#unsafe host_write(data, size)) == 0 }
+
+// Only a terminal the host opened asks, and browser terminals such as xterm.js take 24-bit color.
+fn Colors.sys() -> Colors { return Colors.Rgb }

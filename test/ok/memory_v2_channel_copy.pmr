@@ -1,0 +1,14 @@
+// A channel copies the header bits and preserves the sender's buffer address.
+import "std/thread"
+#alloc fn main() {
+    let mut storage_arena = #alloc mem::Arena.create(64 * mem::KB, name = "storage")
+    let mut storage       = mut storage_arena.allocator()
+    let messages = thread::Channel[Array[int]].make(&mut storage, 1)
+    let mut data = Array[int].with_len(&mut storage, 1)
+    set data[0] = 7
+    messages.send(data)
+    set data[0]  = 9
+    let received = messages.recv() orelse panic("missing message")
+    println(received.ptr() == data.ptr(), " ", received[0])
+    messages.close()
+}

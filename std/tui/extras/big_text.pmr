@@ -1,0 +1,640 @@
+import "std/tui"
+
+// ---- big text ----
+
+// The number of rows a line of big text takes.
+// A glyph is 5 by 7 dots drawn with half blocks, so it is 5 cells wide and 4 rows high.
+// One empty column separates two letters.
+// The font has A to Z (lower case too), 0 to 9 and most punctuation. Any other character shows as ?, and that
+// includes the space and every character beyond ASCII.
+pub let BIG_TEXT_H = 4
+
+// The font. A glyph is its character on a line, then 7 rows of 5 dots, # on and . off. The text begins with a
+// line break, so every character is found as "\nX\n".
+let BIG_FONT = """
+
+A
+.###.
+#...#
+#...#
+#####
+#...#
+#...#
+#...#
+B
+####.
+#...#
+#...#
+####.
+#...#
+#...#
+####.
+C
+.###.
+#...#
+#....
+#....
+#....
+#...#
+.###.
+D
+####.
+#...#
+#...#
+#...#
+#...#
+#...#
+####.
+E
+#####
+#....
+#....
+####.
+#....
+#....
+#####
+F
+#####
+#....
+#....
+####.
+#....
+#....
+#....
+G
+.###.
+#...#
+#....
+#.###
+#...#
+#...#
+.####
+H
+#...#
+#...#
+#...#
+#####
+#...#
+#...#
+#...#
+I
+.###.
+..#..
+..#..
+..#..
+..#..
+..#..
+.###.
+J
+..###
+...#.
+...#.
+...#.
+...#.
+#..#.
+.##..
+K
+#...#
+#..#.
+#.#..
+##...
+#.#..
+#..#.
+#...#
+L
+#....
+#....
+#....
+#....
+#....
+#....
+#####
+M
+#...#
+##.##
+#.#.#
+#.#.#
+#...#
+#...#
+#...#
+N
+#...#
+##..#
+##..#
+#.#.#
+#..##
+#..##
+#...#
+O
+.###.
+#...#
+#...#
+#...#
+#...#
+#...#
+.###.
+P
+####.
+#...#
+#...#
+####.
+#....
+#....
+#....
+Q
+.###.
+#...#
+#...#
+#...#
+#.#.#
+#..#.
+.##.#
+R
+####.
+#...#
+#...#
+####.
+#.#..
+#..#.
+#...#
+S
+.####
+#....
+#....
+.###.
+....#
+....#
+####.
+T
+#####
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+U
+#...#
+#...#
+#...#
+#...#
+#...#
+#...#
+.###.
+V
+#...#
+#...#
+#...#
+#...#
+#...#
+.#.#.
+..#..
+W
+#...#
+#...#
+#...#
+#.#.#
+#.#.#
+##.##
+#...#
+X
+#...#
+#...#
+.#.#.
+..#..
+.#.#.
+#...#
+#...#
+Y
+#...#
+#...#
+.#.#.
+..#..
+..#..
+..#..
+..#..
+Z
+#####
+....#
+...#.
+..#..
+.#...
+#....
+#####
+0
+.###.
+#...#
+#..##
+#.#.#
+##..#
+#...#
+.###.
+1
+..#..
+.##..
+..#..
+..#..
+..#..
+..#..
+.###.
+2
+.###.
+#...#
+....#
+...#.
+..#..
+.#...
+#####
+3
+####.
+....#
+....#
+.###.
+....#
+....#
+####.
+4
+...#.
+..##.
+.#.#.
+#..#.
+#####
+...#.
+...#.
+5
+#####
+#....
+####.
+....#
+....#
+#...#
+.###.
+6
+..##.
+.#...
+#....
+####.
+#...#
+#...#
+.###.
+7
+#####
+....#
+...#.
+..#..
+.#...
+.#...
+.#...
+8
+.###.
+#...#
+#...#
+.###.
+#...#
+#...#
+.###.
+9
+.###.
+#...#
+#...#
+.####
+....#
+...#.
+.##..
+.
+.....
+.....
+.....
+.....
+.....
+.##..
+.##..
+,
+.....
+.....
+.....
+.....
+.##..
+.##..
+.#...
+:
+.....
+.##..
+.##..
+.....
+.##..
+.##..
+.....
+;
+.....
+.##..
+.##..
+.....
+.##..
+.##..
+.#...
+!
+..#..
+..#..
+..#..
+..#..
+..#..
+.....
+..#..
+?
+.###.
+#...#
+....#
+...#.
+..#..
+.....
+..#..
+-
+.....
+.....
+.....
+#####
+.....
+.....
+.....
++
+.....
+..#..
+..#..
+#####
+..#..
+..#..
+.....
+=
+.....
+.....
+#####
+.....
+#####
+.....
+.....
+*
+.....
+#.#.#
+.###.
+#####
+.###.
+#.#.#
+.....
+/
+....#
+....#
+...#.
+..#..
+.#...
+#....
+#....
+\
+#....
+#....
+.#...
+..#..
+...#.
+....#
+....#
+(
+...#.
+..#..
+.#...
+.#...
+.#...
+..#..
+...#.
+)
+.#...
+..#..
+...#.
+...#.
+...#.
+..#..
+.#...
+[
+.###.
+.#...
+.#...
+.#...
+.#...
+.#...
+.###.
+]
+.###.
+...#.
+...#.
+...#.
+...#.
+...#.
+.###.
+<
+...#.
+..#..
+.#...
+#....
+.#...
+..#..
+...#.
+>
+.#...
+..#..
+...#.
+....#
+...#.
+..#..
+.#...
+'
+..#..
+..#..
+.#...
+.....
+.....
+.....
+.....
+"
+.#.#.
+.#.#.
+.#.#.
+.....
+.....
+.....
+.....
+_
+.....
+.....
+.....
+.....
+.....
+.....
+#####
+%
+##..#
+##..#
+...#.
+..#..
+.#...
+#..##
+#..##
+#
+.#.#.
+.#.#.
+#####
+.#.#.
+#####
+.#.#.
+.#.#.
+@
+.###.
+#...#
+#.###
+#.#.#
+#.###
+#....
+.####
+&
+.##..
+#..#.
+#.#..
+.#...
+#.#.#
+#..#.
+.##.#
+$
+..#..
+.####
+#.#..
+.###.
+..#.#
+####.
+..#..
+|
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+^
+..#..
+.#.#.
+#...#
+.....
+.....
+.....
+.....
+~
+.....
+.....
+.##.#
+#.##.
+.....
+.....
+.....
+`
+.#...
+..#..
+.....
+.....
+.....
+.....
+.....
+
+"""
+
+// a glyph in BIG_FONT: its character, a line break, then 7 rows of 5 dots and a line break
+let BIG_GLYPH_BYTES = 2 + (7 * 6)
+
+// where the rows of c's glyph begin in BIG_FONT. A character with no glyph shows as ?.
+fn big_glyph(character: u8) -> int {
+    let b     = BIG_FONT.as_bytes()
+    let upper = if (character >= c'a') and (character <= c'z') then character - 32 else character
+    let want  = if (upper < c'!') or (upper > c'~')            then c'?'           else upper
+    // from glyph to glyph, not byte by byte
+    let mut offset = 0
+    while (offset < len(b)) and (b[offset] == c'\n') { set offset += 1 }
+    while offset < len(b) {
+        if b[offset] == want then return offset + 2
+        set offset += BIG_GLYPH_BYTES
+    }
+    return big_glyph(c'?')
+}
+
+// is the dot at column x, row y (0 to 6) of the glyph on? Row 7 does not exist: it is the bottom half of the last
+// cell row.
+fn big_dot(glyph_start: int, x: int, y: int) -> bool {
+    if y > 6 then return false
+    return BIG_FONT.as_bytes()[glyph_start + (y * 6) + x] == c'#'
+}
+
+// The number of columns text takes when every dot is scale cells wide.
+// Each character takes 6 columns (5 for the glyph and 1 empty), except that the last has no empty column after
+// it. A character beyond ASCII counts as one character, however many bytes it has.
+pub fn big_text_width(text: Str, scale: int = 1) -> int {
+    let mut char_count = 0
+    // a character beyond ASCII is one ?, however many bytes it has
+    for byte in text.as_bytes() {
+        if (byte & 0xC0) != 0x80 {
+            set char_count += 1
+        }
+    }
+    if char_count == 0 then return 0
+    return ((char_count * 6) - 1) * max(scale, 1)
+}
+
+// Draws text in big letters in r, cut to r. align places the text left, center or right in r,
+// starting at r's top row.
+// Every dot is scale cells wide, but it is still one row high.
+// With gradient_end set, the color changes from the foreground color of style to gradient_end across the text.
+pub fn big_text(
+    frame: *mut tui::Frame,
+    r:     tui::Rect,
+    text:  Str,
+    style:        tui::Style = tui::Style(),
+    gradient_end: u32        = tui::DEFAULT,
+    scale:        int        = 1,
+    align:        tui::Align = tui::Align.Left,
+) {
+    let dot_width = max(scale, 1)
+    let w         = big_text_width(text, scale = dot_width)
+    let x         = if align as tui::Align.{
+        Left   => r.x
+        Center => r.x + max((r.w - w) / 2, 0)
+        Right  => r.x + max(r.w - w, 0)
+    }
+    let total = max(w - 1, 1)
+    let mut col = 0
+    for byte in text.as_bytes() {
+        // the bytes after the first of a character
+        if (byte & 0xC0) == 0x80 then continue
+        let glyph_start = big_glyph(byte)
+        for glyph_column in 0..5 {
+            for _ in 0..dot_width {
+                let screen_x = x + col
+                let cell     = if gradient_end == tui::DEFAULT {
+                    style
+                } else {
+                    style.fg(tui::blend(style.fg, gradient_end, f64(col) / f64(total)))
+                }
+                for row in 0..BIG_TEXT_H {
+                    let top    = big_dot(glyph_start, glyph_column, row * 2)
+                    let bottom = big_dot(glyph_start, glyph_column, (row * 2) + 1)
+                    if (top or bottom) and tui::contains(r, screen_x, r.y + row) {
+                        tui::put(
+                            mut frame,
+                            screen_x,
+                            r.y + row,
+                            if top and bottom then "█" else if top then "▀" else "▄",
+                            style = cell,
+                        )
+                    }
+                }
+                set col += 1
+            }
+        }
+        // the empty column between letters
+        set col += dot_width
+    }
+}

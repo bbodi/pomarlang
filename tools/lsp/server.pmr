@@ -1,0 +1,608 @@
+// The language server's logic: a JSON-RPC message in, the messages to send back out. No I/O here, so
+// lsp.pmr frames them on stdio and test/ok/lsp_session.pmr drives a session straight. This file holds the
+// server's state and sends each message on; the other files of the folder answer it, a topic each.
+//
+// Every change re-checks the whole program rooted at the changed file, through the compiler library in
+// tools/pomarc; an editor's unsaved buffers are overlays that stand for their files. The program last
+// checked answers the questions until the next change. Diagnostics go to the open files only.
+import "../pomarc/pomarc"
+import "std/json"
+
+// A test run a code lens asked for: it starts once the message that asked is answered. Its texts are the
+// message's, which lives until then.
+struct TestRun { file: Str, name: Str, id: json::Value }
+
+// A file open in the editor and the program it is checked in. Its texts are in handle's documents allocator, as they
+// live across messages.
+struct OpenFile { path: Str, root: Root, pending: bool }
+
+// The protocol's records, as json::decode reads them. Each is read by member where it is used: one that is
+// missing, or does not fit its type, reads as none.
+struct Position      { line: int, character: int }
+struct Range         { start: Position, end: Position }
+struct TextDocument  { uri: Str, text: ?Str }       // the text comes in didOpen only
+struct ContentChange { range: ?Range, text: Str }   // no range: the whole text
+struct Folder        { uri: Str }
+
+// The messages about the server and the workspace it acts on, read once from the method's name. The rest,
+// initialized, didSave, $/cancelRequest and the like, need nothing.
+enum Method { Initialize, Shutdown, Exit, ExecuteCommand, WorkspaceSymbol, DidOpen, DidChange, DidClose }
+
+// The questions about a file, which its checked program answers.
+enum Question {
+    Hover,
+    Definition,
+    References,
+    DocumentHighlight,
+    PrepareRename,
+    Rename,
+    Completion,
+    DocumentSymbol,
+    Formatting,
+    SignatureHelp,
+    InlayHint,
+    SemanticTokens,
+    CodeAction,
+    FoldingRange,
+    CodeLens,
+    TypeDefinition,
+}
+
+// The JSON-RPC errors the server answers with; json::to_json writes each one's number.
+enum ErrorCode { ParseError, InvalidRequest, MethodNotFound, InvalidParams }
+
+#impl(json::to_json) fn write_json(code: ErrorCode, w: *mut json::Writer) {
+    json::write(mut w, if code as ErrorCode.{
+        ParseError     => -32700
+        InvalidRequest => -32600
+        MethodNotFound => -32601
+        InvalidParams  => -32602
+    })
+}
+
+pub struct Server {
+    pub test_run: ?TestRun,
+    pub shutdown: bool,              // a shutdown came: what follows is refused
+    pub exit:     bool,              // an exit came: the program ends
+    exports:      ?Map[Str, StdExports],
+    outlines:     ?Map[Str, WorkspaceFile],
+    std:          Str,               // the std folder, to keep rename out of it
+    utf8:         bool,              // positions count bytes; else UTF-16 units, the protocol's default
+    open:         Array[OpenFile],   // the files open in the editor
+    folders:      Array[Str],        // the workspace's folders, for workspace symbols
+    root:         String,            // the root of the program loaded now, "" for none
+}
+
+// A Server for the std folder std, which the caller keeps alive: lsp::Server(mut allocator, std).
+pub fn Server(allocator: *mut mem::Allocator, std: Str) -> Server {
+    pomarc::set_std_dir(std)
+    return Server.with_fields(
+        test_run = none,
+        shutdown = false,
+        exit     = false,
+        std      = std,
+        exports  = none,
+        outlines = none,
+        utf8     = false,
+        open     = Array[OpenFile].with_cap(mut allocator, 1024),
+        folders  = Array[Str].with_cap(mut allocator, 64),
+        root     = String.with_cap(mut allocator, 8192),
+    )
+}
+
+// The answers to one message, in allocator. documents keeps the paths of the open files and the workspace's
+// folders, which live across messages; a path is freed when its file closes.
+pub fn handle(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    body:      Str,
+) -> Array[Str] {
+    let mut answers = Array[Str].with_cap(mut allocator, 4)
+    let msg = json::Value.parse(mut allocator, body) orelse err {
+        reply_error(
+            mut allocator,
+            &mut answers,
+            json::Value.Null,
+            ErrorCode.ParseError,
+            fmt(mut allocator, err.why, " at byte ", err.at),
+        )
+        return answers
+    }
+    let name   = member[Str](&msg, mut allocator, "method")         orelse ""   // no method: an answer
+    let params = member[json::Value](&msg, mut allocator, "params") orelse json::Value.Null
+    if let id = msg.get("id") {
+        if name.len() == 0 then return answers   // an answer to a request of ours: none are sent
+        request(mut allocator, mut documents, mut server, &mut answers, id, name, &params)
+    } else if let method = Method.parse(name) {
+        notification(mut allocator, mut documents, mut server, &mut answers, method, &params)
+    }
+    return answers
+}
+
+fn Method.parse(name: Str) -> ?Method {
+    return if name == {
+        "initialize"               => some(Method.Initialize)
+        "shutdown"                 => some(Method.Shutdown)
+        "exit"                     => some(Method.Exit)
+        "workspace/executeCommand" => some(Method.ExecuteCommand)
+        "workspace/symbol"         => some(Method.WorkspaceSymbol)
+        "textDocument/didOpen"     => some(Method.DidOpen)
+        "textDocument/didChange"   => some(Method.DidChange)
+        "textDocument/didClose"    => some(Method.DidClose)
+        else                       => none
+    }
+}
+
+fn request(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    answers:   *mut Array[Str],
+    id:        json::Value,
+    name:      Str,
+    params:    *json::Value,
+) {
+    let method = Method.parse(name)
+    if method == some(Method.Initialize) {
+        initialize(mut allocator, mut documents, mut server, params)
+        reply(mut allocator, mut answers, id, { mut w => capabilities(mut w, server.utf8) })
+        return
+    }
+    if (method == some(Method.ExecuteCommand)) and not server.shutdown {
+        if member[Str](params, mut allocator, "command") == some("pomar.runTest") {
+            let arguments       = member[Array[Str]](params, mut allocator, "arguments") orelse []
+            set server.test_run = some(TestRun(
+                file = if arguments.len() > 0 then arguments[0] else "",
+                name = if arguments.len() > 1 then arguments[1] else "",
+                id   = id,
+            ))
+            return
+        }
+        reply(mut allocator, mut answers, id, { mut w => json::null(mut w) })
+        return
+    }
+    if (method == some(Method.WorkspaceSymbol)) and not server.shutdown {
+        let query = member[Str](params, mut allocator, "query") orelse ""   // none: every name
+        reply(mut allocator, mut answers, id, { mut w =>
+            workspace_symbols(mut allocator, mut documents, mut w, mut server, query)
+        })
+        return
+    }
+    if server.shutdown {
+        reply_error(mut allocator, mut answers, id, ErrorCode.InvalidRequest, "the server is shutting down")
+        return
+    }
+    if method == some(Method.Shutdown) {
+        flush(mut allocator, mut server, mut answers)   // a change still waiting for its check: its diagnostics go out first
+        set server.shutdown = true
+        reply(mut allocator, mut answers, id, { mut w => json::null(mut w) })
+        return
+    }
+    answer(mut allocator, mut documents, mut server, mut answers, id, name, params)
+}
+
+// The client's position encoding and the workspace's folders.
+fn initialize(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    params:    *json::Value,
+) {
+    for folder in server.folders { folder.free(mut documents) }
+    mut server.folders.clear()
+    if position_encodings(mut allocator, params).contains("utf-8") {
+        set server.utf8 = true
+    }
+    // the list lives across messages: what it holds goes where it is, not in a message's arena
+    let folders: Array[Folder] = member[Array[Folder]](params, mut allocator, "workspaceFolders") orelse []
+    for folder in folders {
+        let folder_path = file_path(mut allocator, folder.uri) orelse continue
+        if server.folders.len() < server.folders.cap() {
+            if not mut server.folders.try_push(clone(mut documents, folder_path)) {
+                panic("folders full")
+            }
+        }
+    }
+    let root_uri  = member[Str](params, mut allocator, "rootUri")
+    let root_path = if let uri = root_uri then file_path(mut allocator, uri) else none
+    if let folder_path = root_path and (server.folders.len() == 0) {
+        if not mut server.folders.try_push(clone(mut documents, folder_path)) then panic("folders full")
+    }
+}
+
+// The rest ask about a file: its program, loaded and checked, answers.
+fn answer(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    answers:   *mut Array[Str],
+    id:        json::Value,
+    name:      Str,
+    params:    *json::Value,
+) {
+    let document = if let item = member[TextDocument](params, mut allocator, "textDocument") {
+        file_path(mut allocator, item.uri)
+    } else {
+        none
+    }
+    let loaded   = if let path = document then prepare(mut allocator, mut server, mut answers, path) else none
+    let lines    = Lines.from_text(mut allocator, if let file = loaded then file.text() else "", server.utf8)
+    let off      = lines.offset(Position.read(mut allocator, params))
+    let question = Question.parse(name) orelse {
+        reply_error(mut allocator, mut answers, id, ErrorCode.MethodNotFound, fmt(mut allocator, "no method ", name))
+        return
+    }
+    let file = loaded orelse {
+        reply(mut allocator, mut answers, id, { mut w => json::null(mut w) })
+        return
+    }
+    let here = Here(file = file, lines = lines, off = off)
+    if question as Question.{
+        Hover => {
+            reply(mut allocator, mut answers, id, { mut w => hover(mut allocator, mut w, &here) })
+        }
+        Definition => {
+            reply(mut allocator, mut answers, id, { mut w => definition(mut allocator, mut w, &here, server.utf8) })
+        }
+        References => {
+            let mine = {
+                let context = member[json::Value](params, mut allocator, "context") orelse json::Value.Null
+                member[bool](&context, mut allocator, "includeDeclaration")         orelse false
+            }
+            reply(mut allocator, mut answers, id, { mut w =>
+                references(mut allocator, mut w, &here, server.utf8, mine, local = false)
+            })
+        }
+        DocumentHighlight => {
+            reply(mut allocator, mut answers, id, { mut w =>
+                references(mut allocator, mut w, &here, server.utf8, mine = true, local = true)
+            })
+        }
+        PrepareRename => {
+            reply(mut allocator, mut answers, id, { mut w =>
+                if let token = here.file.token_at(here.off) and renamable(mut allocator, server, &here) {
+                    put_range(mut w, &here.lines, token.off, token.len)
+                } else {
+                    json::null(mut w)
+                }
+            })
+        }
+        Rename => {
+            let name = member[Str](params, mut allocator, "newName") orelse ""   // none: "" is no name
+            rename_or_refuse(mut allocator, server, mut answers, id, &here, name)
+        }
+        Completion => {
+            reply(mut allocator, mut answers, id, { mut w => completion(mut allocator, mut w, &here) })
+        }
+        DocumentSymbol => {
+            reply(mut allocator, mut answers, id, { mut w => symbols(mut allocator, mut w, &here) })
+        }
+        SignatureHelp => {
+            reply(mut allocator, mut answers, id, { mut w => signature_help(mut allocator, mut w, &here) })
+        }
+        InlayHint => {
+            let range       = Range.read(mut allocator, params)
+            let range_start = lines.offset(range.start)
+            let range_end   = lines.offset(range.end)
+            reply(mut allocator, mut answers, id, { mut w =>
+                inlay_hints(mut allocator, mut w, &here, range_start, range_end)
+            })
+        }
+        SemanticTokens => {
+            reply(mut allocator, mut answers, id, { mut w => semantic_tokens(mut allocator, mut w, &here) })
+        }
+        CodeAction => {
+            let range       = Range.read(mut allocator, params)
+            let range_start = lines.offset(range.start)
+            let range_end   = lines.offset(range.end)
+            reply(mut allocator, mut answers, id, { mut w =>
+                code_actions(mut allocator, mut documents, mut w, mut server, &here, range_start, range_end)
+            })
+        }
+        FoldingRange => {
+            reply(mut allocator, mut answers, id, { mut w => folding(mut allocator, mut w, &here) })
+        }
+        CodeLens => {
+            reply(mut allocator, mut answers, id, { mut w => code_lens(mut allocator, mut w, &here) })
+        }
+        TypeDefinition => {
+            reply(mut allocator, mut answers, id, { mut w =>
+                type_definition(mut allocator, mut w, &here, server.utf8)
+            })
+        }
+        Formatting => {
+            reply(mut allocator, mut answers, id, { mut w => formatting(mut w, &here) })
+        }
+    }
+}
+
+fn Question.parse(name: Str) -> ?Question {
+    return if name == {
+        "textDocument/hover"               => some(Question.Hover)
+        "textDocument/definition"          => some(Question.Definition)
+        "textDocument/references"          => some(Question.References)
+        "textDocument/documentHighlight"   => some(Question.DocumentHighlight)
+        "textDocument/prepareRename"       => some(Question.PrepareRename)
+        "textDocument/rename"              => some(Question.Rename)
+        "textDocument/completion"          => some(Question.Completion)
+        "textDocument/documentSymbol"      => some(Question.DocumentSymbol)
+        "textDocument/formatting"          => some(Question.Formatting)
+        "textDocument/signatureHelp"       => some(Question.SignatureHelp)
+        "textDocument/inlayHint"           => some(Question.InlayHint)
+        "textDocument/semanticTokens/full" => some(Question.SemanticTokens)
+        "textDocument/codeAction"          => some(Question.CodeAction)
+        "textDocument/foldingRange"        => some(Question.FoldingRange)
+        "textDocument/codeLens"            => some(Question.CodeLens)
+        "textDocument/typeDefinition"      => some(Question.TypeDefinition)
+        else                               => none
+    }
+}
+
+// The edits that rename what is at here to name, or why it can't be.
+fn rename_or_refuse(
+    allocator: *mut mem::Allocator,
+    server:    *Server,
+    answers:   *mut Array[Str],
+    id:        json::Value,
+    here:      *Here,
+    name:      Str,
+) {
+    if not renamable(mut allocator, server, here) {
+        reply_error(mut allocator, mut answers, id, ErrorCode.InvalidParams, "nothing to rename here")
+    } else if not is_name(name) {
+        reply_error(mut allocator, mut answers, id, ErrorCode.InvalidParams, fmt(mut allocator, name, " is not a name"))
+    } else if sees_too_little(mut allocator, server, here) {
+        reply_error(
+            mut allocator,
+            mut answers,
+            id,
+            ErrorCode.InvalidParams,
+            "no main here loads this file, so the other files that use this name can't be seen: rename it from a file of the program",
+        )
+    } else if let problem = here.file.rename_problem(here.off, name) {
+        reply_error(mut allocator, mut answers, id, ErrorCode.InvalidParams, fmt(mut allocator, problem))
+    } else if let problem = here.file.label_rename_problem(here.off, name) {
+        reply_error(mut allocator, mut answers, id, ErrorCode.InvalidParams, fmt(mut allocator, problem))
+    } else {
+        reply(mut allocator, mut answers, id, { mut w =>
+            rename(mut allocator, mut w, here, name, server.utf8)
+        })
+    }
+}
+
+fn notification(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    answers:   *mut Array[Str],
+    method:    Method,
+    params:    *json::Value,
+) {
+    if method as Method.{
+        Exit => {
+            set server.exit = true
+        }
+        DidOpen => {
+            let item     = member[TextDocument](params, mut allocator, "textDocument") orelse return
+            let document = file_path(mut allocator, item.uri) orelse return
+            pomarc::overlay(document, item.text orelse "")
+            let known = server.open.contains_where({ open => open.path == document })
+            if not known and (server.open.len() < server.open.cap()) {
+                let project = Root.project(mut allocator, mut server, document)
+                let opened  = OpenFile(path = clone(mut documents, document), pending = false, root = Root(
+                    file = clone(mut documents, project.file),
+                    dir  = clone(mut documents, project.dir),
+                ))
+                if not mut server.open.try_push(opened) then panic("open full")
+            }
+            mark_root(mut server, root_of(server, document))
+        }
+        DidChange => {
+            let changes  = member[Array[ContentChange]](params, mut allocator, "contentChanges") orelse return
+            let item     = member[TextDocument](params, mut allocator, "textDocument")           orelse return
+            let document = file_path(mut allocator, item.uri)                                    orelse return
+            // Ranges in one batch refer to the text left by the preceding edit.
+            let previous = pomarc::overlay_text(document)
+            let mut text = previous orelse ""
+            for change in changes {
+                if let range = change.range {
+                    let lines       = Lines.from_text(mut allocator, text, server.utf8)
+                    let range_start = lines.offset(range.start)
+                    let range_end   = max(range_start, lines.offset(range.end))
+                    let mut edited = String.with_cap(
+                        mut allocator,
+                        (range_start + change.text.len()) + (text.len() - range_end),
+                    )
+                    mut edited.push_str(mut allocator, text.slice(0, range_start))
+                    mut edited.push_str(mut allocator, change.text)
+                    mut edited.push_str(mut allocator, text.slice(range_end, text.len()))
+                    set text = edited.as_str()
+                } else {
+                    set text = change.text
+                }
+            }
+            if previous == some(text) then return
+            pomarc::overlay(document, text)
+            mark_root(mut server, root_of(server, document))
+        }
+        DidClose => {
+            let item       = member[TextDocument](params, mut allocator, "textDocument")   orelse return
+            let document   = file_path(mut allocator, item.uri)                            orelse return
+            let open_index = server.open.index_of_where({ open => open.path == document }) orelse return
+            let closed     = mut server.open.swap_remove(open_index)
+            pomarc::overlay_drop(document)
+            notify(mut allocator, mut answers, "textDocument/publishDiagnostics", { mut w =>
+                json::object(mut w, {
+                    json::field(mut w, "uri", file_uri(mut allocator, document))
+                    json::key(mut w, "diagnostics")
+                    json::array(mut w, {})
+                })
+            })
+            // Other documents in this program now see the closed file's disk contents.
+            mark_root(mut server, closed.root.file)
+            if server.root == document {
+                mut server.root.clear()
+            } else if server.root.len() > 0 {
+                mark_root(mut server, server.root.as_str())
+            }
+            closed.path.free(mut documents)
+            closed.root.file.free(mut documents)
+            if let dir = closed.root.dir {
+                dir.free(mut documents)
+            }
+        }
+        Initialize, Shutdown, ExecuteCommand, WorkspaceSymbol => {}   // requests, not notifications
+    }
+}
+
+// The check a change asked for, when nothing else is waiting: lsp.pmr calls it when no more input is
+// buffered, so a burst of keystrokes checks once.
+pub fn idle(allocator: *mut mem::Allocator, server: *mut Server) -> Array[Str] {
+    let mut answers = Array[Str].with_cap(mut allocator, 4)
+    flush(mut allocator, mut server, &mut answers)
+    return answers
+}
+
+fn capabilities(w: *mut json::Writer, utf8: bool) {
+    json::object(mut w, {
+        json::key(mut w, "capabilities")
+        json::object(mut w, {
+            json::field(mut w, "positionEncoding", if utf8 then "utf-8" else "utf-16")
+            json::key(mut w, "textDocumentSync")
+            json::object(mut w, {
+                json::field(mut w, "openClose", true)
+                json::field(mut w, "change", 2)   // the ranges that changed
+            })
+            json::field(mut w, "hoverProvider",              true)
+            json::field(mut w, "definitionProvider",         true)
+            json::field(mut w, "referencesProvider",         true)
+            json::field(mut w, "documentHighlightProvider",  true)
+            json::field(mut w, "documentSymbolProvider",     true)
+            json::field(mut w, "documentFormattingProvider", true)
+            json::field(mut w, "workspaceSymbolProvider",    true)
+            json::field(mut w, "inlayHintProvider",          true)
+            json::field(mut w, "foldingRangeProvider",       true)
+            json::field(mut w, "typeDefinitionProvider",     true)
+            json::key(mut w, "codeLensProvider")
+            json::object(mut w, { json::field(mut w, "resolveProvider", false) })
+            json::key(mut w, "executeCommandProvider")
+            json::object(mut w, {
+                json::key(mut w, "commands")
+                json::array(mut w, { json::write(mut w, "pomar.runTest") })
+            })
+            json::key(mut w, "codeActionProvider")
+            json::object(mut w, {
+                json::key(mut w, "codeActionKinds")
+                json::array(mut w, { json::write(mut w, "quickfix") })
+            })
+            json::key(mut w, "semanticTokensProvider")
+            json::object(mut w, {
+                json::key(mut w, "legend")
+                json::object(mut w, {
+                    json::key(mut w, "tokenTypes")
+                    json::array(mut w, { for x in TOKEN_TYPES { json::write(mut w, x) } })
+                    json::key(mut w, "tokenModifiers")
+                    json::array(mut w, { for x in TOKEN_MODS { json::write(mut w, x) } })
+                })
+                json::field(mut w, "full", true)
+            })
+            json::key(mut w, "signatureHelpProvider")
+            json::object(mut w, {
+                json::key(mut w, "triggerCharacters")
+                json::array(mut w, {
+                    json::write(mut w, "(")
+                    json::write(mut w, ",")
+                })
+                json::key(mut w, "retriggerCharacters")
+                json::array(mut w, { json::write(mut w, ")") })
+            })
+            json::key(mut w, "renameProvider")
+            json::object(mut w, { json::field(mut w, "prepareProvider", true) })
+            json::key(mut w, "completionProvider")
+            json::object(mut w, {
+                json::key(mut w, "triggerCharacters")
+                json::array(mut w, {
+                    json::write(mut w, ".")
+                    json::write(mut w, ":")
+                })
+            })
+        })
+        json::key(mut w, "serverInfo")
+        json::object(mut w, {
+            json::field(mut w, "name", "pomar-lsp")
+            json::field(mut w, "version", VERSION_RAW.trim())
+        })
+    })
+}
+
+fn reply(
+    allocator: *mut mem::Allocator,
+    answers:   *mut Array[Str],
+    id:        json::Value,
+    body:      #block(w: *mut json::Writer),
+) {
+    let mut w = json::Writer(mut allocator, 0)
+    json::object(&mut w, {
+        json::field(&mut w, "jsonrpc", "2.0")
+        json::field(&mut w, "id", id)
+        json::key(&mut w, "result")
+        body(&mut w)
+    })
+    mut answers.push(mut allocator, json::finish(&w))
+}
+
+fn reply_error(
+    allocator: *mut mem::Allocator,
+    answers:   *mut Array[Str],
+    id:        json::Value,
+    code:      ErrorCode,
+    message:   Str,
+) {
+    let mut w = json::Writer(mut allocator, 0)
+    json::object(&mut w, {
+        json::field(&mut w, "jsonrpc", "2.0")
+        json::field(&mut w, "id", id)
+        json::key(&mut w, "error")
+        json::object(&mut w, {
+            json::field(&mut w, "code", code)
+            json::field(&mut w, "message", message)
+        })
+    })
+    mut answers.push(mut allocator, json::finish(&w))
+}
+
+fn notify(allocator: *mut mem::Allocator, answers: *mut Array[Str], method: Str, body: #block(w: *mut json::Writer)) {
+    let mut w = json::Writer(mut allocator, 0)
+    json::object(&mut w, {
+        json::field(&mut w, "jsonrpc", "2.0")
+        json::field(&mut w, "method", method)
+        json::key(&mut w, "params")
+        body(&mut w)
+    })
+    mut answers.push(mut allocator, json::finish(&w))
+}
+
+// Member key of a message's object value read as a T; none when it is missing or does not fit, as a client
+// that keeps to the protocol never sends.
+fn member[T](value: *json::Value, allocator: *mut mem::Allocator, key: Str) -> ?T {
+    return json::read[?T](value, mut allocator, key) orelse none
+}
+
+// The client's position encodings, in its general capabilities; none listed when it names none.
+fn position_encodings(allocator: *mut mem::Allocator, params: *json::Value) -> Array[Str] {
+    let capabilities = member[json::Value](params, mut allocator, "capabilities")   orelse json::Value.Null
+    let general      = member[json::Value](&capabilities, mut allocator, "general") orelse json::Value.Null
+    return member[Array[Str]](&general, mut allocator, "positionEncodings")         orelse []
+}
+
+// The position a question is at; none given is the start of the file.
+fn Position.read(allocator: *mut mem::Allocator, params: *json::Value) -> Position {
+    return member[Position](params, mut allocator, "position") orelse Position(line = 0, character = 0)
+}
+
+// The range a question is about; none given is the start of the file.
+fn Range.read(allocator: *mut mem::Allocator, params: *json::Value) -> Range {
+    let start = Position(line = 0, character = 0)
+    return member[Range](params, mut allocator, "range") orelse Range(start = start, end = start)
+}

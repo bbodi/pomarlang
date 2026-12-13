@@ -1,0 +1,165 @@
+// Bindings to stb_image, which decodes PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PIC images into 8-bit pixels.
+// Image.load and Image.decode give an own Image: free it with image::free on every path.
+// The other functions are the raw stbi C calls, for 16-bit and float pixels and for other options.
+#c_source("c/impl_image.c", include = "c")
+
+#link("stbi_load_from_memory") pub #alloc extern fn load_from_memory(
+    buf:      *u8,
+    len:      i32,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut u8
+#link("stbi_load") pub #alloc extern fn load_c(
+    filename: *u8,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut u8
+#link("stbi_load_16_from_memory") pub #alloc extern fn load_16_from_memory(
+    buf:      *u8,
+    len:      i32,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut u16
+#link("stbi_load_16") pub #alloc extern fn load_16_c(
+    filename: *u8,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut u16
+#link("stbi_loadf_from_memory") pub #alloc extern fn loadf_from_memory(
+    buf:      *u8,
+    len:      i32,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut f32
+#link("stbi_loadf") pub #alloc extern fn loadf_c(
+    filename: *u8,
+    x:        *mut i32,
+    y:        *mut i32,
+    comp:     *mut i32,
+    req_comp: i32,
+) -> ?*mut f32
+#link("stbi_is_hdr_from_memory")    pub extern fn is_hdr_from_memory   (buf: *u8, len: i32) -> i32
+#link("stbi_is_16_bit_from_memory") pub extern fn is_16_bit_from_memory(buf: *u8, len: i32) -> i32
+#link("stbi_info_from_memory")      pub extern fn info_from_memory(
+    buf:  *u8,
+    len:  i32,
+    x:    *mut i32,
+    y:    *mut i32,
+    comp: *mut i32,
+) -> i32
+#link("stbi_info") pub #alloc extern fn info_c(filename: *u8, x: *mut i32, y: *mut i32, comp: *mut i32) -> i32
+#link("stbi_failure_reason")              pub extern fn failure_reason_c() -> ?*u8
+#link("stbi_image_free")                  pub extern fn image_free(p: *u8)
+#link("stbi_set_flip_vertically_on_load") pub extern fn set_flip_vertically_on_load(flag: i32)
+#link("stbi_set_unpremultiply_on_load")   pub extern fn set_unpremultiply_on_load(flag: i32)
+#link("stbi_convert_iphone_png_to_rgb")   pub extern fn convert_iphone_png_to_rgb(flag: i32)
+#link("stbi_zlib_decode_malloc")          pub #alloc extern fn zlib_decode_malloc(
+    buf:    *u8,
+    len:    i32,
+    outlen: *mut i32,
+) -> ?*mut u8
+#link("rt_strlen") extern fn c_strlen(p: *u8) -> int
+
+// The channel counts to ask for in req_comp or want. Ask for 0 to keep the file's own count.
+pub let GREY: i32       = 1
+pub let GREY_ALPHA: i32 = 2
+pub let RGB: i32        = 3
+pub let RGBA: i32       = 4
+
+// stb could not read or decode the image. reason is stb's failure message, or "empty input"
+// if decode got no bytes.
+pub error LoadFailed { reason: Str }
+
+// A decoded image of 8-bit pixels, rows top to bottom. Image is own: free it on every path.
+// The pixels live in memory that stb got from C's malloc, not in an allocator.
+pub own struct Image {
+    pixels:       *u8,   // malloc'd by stb, w * h * channels bytes, rows top to bottom
+    pub w:        int,
+    pub h:        int,
+    pub channels: int,
+}
+
+fn reason(allocator: *mut mem::Allocator) -> Str {
+    let message = (#unsafe failure_reason_c()) orelse return "unknown error"
+    return clone(mut allocator, #unsafe Str.from_ptr(message, #unsafe c_strlen(message)))
+}
+
+fn Image.wrap(
+    allocator: *mut mem::Allocator,
+    decoded:   ?*mut u8,
+    x:         i32,
+    y:         i32,
+    comp:      i32,
+    want:      int,
+) -> own Image | LoadFailed {
+    let pixels = decoded orelse return LoadFailed(reason = reason(mut allocator))
+    // with want = 0 the pixels have the file's channel count, else exactly want
+    let channel_count = if want == 0 then int(comp) else want
+    return Image(pixels = pixels, w = int(x), h = int(y), channels = channel_count)
+}
+
+// Decodes the bytes of an image file.
+// want is the channel count to get: 0 keeps the file's own, GREY to RGBA convert to that many.
+// The allocator holds only the text of a failure.
+pub #alloc fn Image.decode(allocator: *mut mem::Allocator, bytes: []u8, want: int) -> own Image | LoadFailed {
+    let mut x: i32               = 0
+    let mut y: i32               = 0
+    let mut component_count: i32 = 0
+    if bytes.len() == 0 then return LoadFailed(reason = "empty input")
+    let pixels = #alloc #unsafe load_from_memory(
+        bytes.ptr(),
+        #cast(i32, bytes.len()),
+        &mut x,
+        &mut y,
+        &mut component_count,
+        #cast(i32, want),
+    )
+    return Image.wrap(mut allocator, pixels, x, y, component_count, want)
+}
+
+// Reads an image file and decodes it. want works as in decode.
+// The allocator holds only a NUL-terminated copy of path and the text of a failure.
+pub #alloc fn Image.load(allocator: *mut mem::Allocator, path: Str, want: int) -> own Image | LoadFailed {
+    let mut x: i32          = 0
+    let mut y: i32          = 0
+    let mut components: i32 = 0
+    let path_bytes = path.to_cstr(mut allocator)
+    let pixels     = #alloc #unsafe load_c(path_bytes.ptr(), &mut x, &mut y, &mut components, #cast(i32, want))
+    return Image.wrap(mut allocator, pixels, x, y, components, want)
+}
+
+// The width, height and channel count of an image file's bytes, read without decoding the pixels.
+// Gives none if the bytes are empty or not an image stb knows.
+pub fn info(bytes: []u8) -> ?struct { w: int, h: int, channels: int } {
+    let mut x: i32          = 0
+    let mut y: i32          = 0
+    let mut components: i32 = 0
+    if bytes.len() == 0 then return none
+    if (#unsafe info_from_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut x, &mut y, &mut components)) == 0 {
+        return none
+    }
+    return some(struct(w = int(x), h = int(y), channels = int(components)))
+}
+
+// A view of the pixels, w * h * channels bytes, without a copy.
+// Unsafe: the view points into stb's memory, so it is garbage once the Image is freed, and nothing checks that.
+// Call it as #unsafe image::pixels(&img).
+pub #unsafe fn pixels(img: *Image) -> Array[u8] {
+    return #unsafe Array[u8].from_ptr(img.pixels, img.w * img.h * img.channels)
+}
+
+// Frees the pixels (stb's memory) and consumes the Image.
+pub fn free(img: own Image) {
+    #unsafe image_free(img.pixels)
+    #unsafe forget(own img)
+}

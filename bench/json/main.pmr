@@ -1,0 +1,113 @@
+// std/json speed: parse into a Value and encode it back, per file; then canada.json decoded into
+// structs and encoded back. One line per measurement: file, what, the best of RUNS rounds in microseconds.
+// bench/json/run.sh downloads the files and runs this.
+import "std/os"
+import "std/json"
+import "std/time"
+
+let RUNS = 20
+
+struct Geometry   { kind: Str, coordinates: Array[Array[Array[f64]]] }
+struct Feature    { kind: Str, name: Str, geometry: Geometry }
+struct Collection { kind: Str, features: Array[Feature] }
+
+#impl(json::from_json) fn read_geometry(value: *json::Value, allocator: *mut mem::Allocator) -> Geometry | json::Mismatch {
+    let kind        = json::read[Str](value, mut allocator, "type") orelse return
+    let coordinates = json::read[Array[Array[Array[f64]]]](value, mut allocator, "coordinates") orelse return
+    return Geometry(kind = kind, coordinates = coordinates)
+}
+
+#impl(json::from_json) fn read_feature(value: *json::Value, allocator: *mut mem::Allocator) -> Feature | json::Mismatch {
+    let kind     = json::read[Str](value, mut allocator, "type")          orelse return
+    let props    = value.get("properties")                                orelse json::Value.Null
+    let name     = json::read[Str](&props, mut allocator, "name")         orelse return
+    let geometry = json::read[Geometry](value, mut allocator, "geometry") orelse return
+    return Feature(kind = kind, name = name, geometry = geometry)
+}
+
+#impl(json::from_json) fn read_collection(value: *json::Value, allocator: *mut mem::Allocator) -> Collection | json::Mismatch {
+    let kind     = json::read[Str](value, mut allocator, "type")                orelse return
+    let features = json::read[Array[Feature]](value, mut allocator, "features") orelse return
+    return Collection(kind = kind, features = features)
+}
+
+#impl(json::to_json) fn write_json(geometry: Geometry, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "type", geometry.kind)
+        json::field(mut w, "coordinates", geometry.coordinates)
+    })
+}
+
+#impl(json::to_json) fn write_json(feature: Feature, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "type", feature.kind)
+        json::key(mut w, "properties")
+        json::object(mut w, { json::field(mut w, "name", feature.name) })
+        json::field(mut w, "geometry", feature.geometry)
+    })
+}
+
+#impl(json::to_json) fn write_json(collection: Collection, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "type", collection.kind)
+        json::field(mut w, "features", collection.features)
+    })
+}
+
+fn read_text(allocator: *mut mem::Allocator, path: Str) -> Str {
+    return os::read_text(mut allocator, path) orelse err { panic("cannot read ", path) }
+}
+
+#alloc fn main() {
+    let mut data_arena  = #alloc mem::Arena.create(256 * mem::MB, name = "data")
+    let mut data        = mut data_arena.allocator()
+    let mut round_arena = #alloc mem::Arena.create(1 * mem::GB, name = "round")
+    let mut round       = mut round_arena.allocator()
+    let dir = os::args()[0]
+    for name in ["twitter", "citm_catalog", "canada"] {
+        let text = read_text(&mut data, fmt(&mut data, dir, "/", name, ".json"))
+        let mut best_parse  = 1 << 62
+        let mut best_encode = 1 << 62
+        for _ in 0..RUNS {
+            let parse_started = time::Instant.now()
+            let document      = json::Value.parse(&mut round, text) orelse err {
+                panic(name, ": ", err.why, " at ", err.at)
+            }
+            let parse_nanos    = time::nanos(time::elapsed(parse_started))
+            let encode_started = time::Instant.now()
+            let encoded        = json::encode(&mut round, document)
+            let encode_nanos   = time::nanos(time::elapsed(encode_started))
+            if encoded.len() == 0 then panic("empty output")
+            if parse_nanos < best_parse {
+                set best_parse = parse_nanos
+            }
+            if encode_nanos < best_encode {
+                set best_encode = encode_nanos
+            }
+            mut round_arena.free_all()
+        }
+        println(name, " parse ", best_parse / 1000)
+        println(name, " encode ", best_encode / 1000)
+    }
+    let text = read_text(&mut data, fmt(&mut data, dir, "/canada.json"))
+    let mut best_decode = 1 << 62
+    let mut best_encode = 1 << 62
+    for _ in 0..RUNS {
+        let decode_started = time::Instant.now()
+        let collection     = json::decode[Collection](&mut round, text) orelse err { panic("decode canada") }
+        let decode_nanos   = time::nanos(time::elapsed(decode_started))
+        let encode_started = time::Instant.now()
+        let encoded        = json::encode(&mut round, collection)
+        let encode_nanos   = time::nanos(time::elapsed(encode_started))
+        if encoded.len() == 0 then panic("empty output")
+        if decode_nanos < best_decode {
+            set best_decode = decode_nanos
+        }
+        if encode_nanos < best_encode {
+            set best_encode = encode_nanos
+        }
+        mut round_arena.free_all()
+    }
+    println("canada typed_decode ", best_decode / 1000)
+    println("canada typed_encode ", best_encode / 1000)
+}

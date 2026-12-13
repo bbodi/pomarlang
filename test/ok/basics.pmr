@@ -1,0 +1,59 @@
+// Numbers, operators without precedence, widening, casts, control flow.
+let LIMIT               = 10
+#unsafe let mut counter = 0
+
+fn fib(index: int) -> int {
+    if index < 2 then return index
+    return fib(index - 1) + fib(index - 2)
+}
+
+fn bump() {
+    #unsafe set counter += 1
+}
+
+fn main() {
+    println("fib(20) = ", fib(20))
+    let a: u8 = 200
+    let b     = wrapping_add(a, 100)
+    println("u8 wrapped: ", b)
+    let negative: i32 = -7
+    println("i32: ", negative / 2, ", rem ", negative % 3)
+    let scaled = 1.5 * 4
+    println("float: ", scaled, " ", Fixed.from(2.0 / 3.0, 3))
+    let x = (3 + 4) * 2
+    println("parens: ", x)
+    println("shift ", 1 << 10, " ", 0xff & 0x0f, " ", 0b1010 | 1)
+    println("cast ", #cast(u8, 300 - 45), " ", #cast(int, 3.9))
+    let mut total = 0
+    for i in 0..LIMIT {
+        if (i % 2) == 0 then continue
+        set total += i
+    }
+    println("odd sum ", total)
+    let mut loop_count = 0
+    while loop_count < 5 {
+        bump()
+        set loop_count += 1
+    }
+    println("counter ", counter)
+    let mut steps = 0
+    loop {
+        set steps += 3
+        if steps > 20 then break
+    }
+    println("k ", steps)
+    let big = if steps > 10 then "big" else "small"
+    println(big, " ", (steps > 1) and (steps < 100), " ", not true)
+    println("min ", min(3, 4), " max ", max(2.5, 1.0), " abs ", abs(-9), " clamp ", clamp(15, 0, 10))
+    println("sqrt ", Fixed.from(sqrt(2.0), 4), " floor ", floor(2.7))
+    outer: for i in 0..5 {
+        for j in 0..5 {
+            if (i * j) == 6 {
+                println("found ", i, " ", j)
+                break outer
+            }
+        }
+    }
+    let letter = c'A'
+    println("byte ", letter, " hex ", Hex.from(255))
+}

@@ -1,0 +1,366 @@
+// the widgets of palette.pmr, toasts.pmr, slider.pmr and accordion.pmr, and breadcrumbs and status_bar, on a
+// headless terminal
+
+// what the widgets under test keep between frames, and what they said
+struct Bench {
+    palette: Palette,
+    picked:  ?int,
+    flag:    bool,
+    value:   f64,
+    count:   int,
+    open:    [3]bool,
+    section: int,
+    bodies:  Array[Rect],
+}
+
+fn Bench.make(allocator: *mut mem::Allocator) -> Bench {
+    return Bench(
+        palette = Palette(mut allocator, cap = 16),
+        picked  = none,
+        flag    = false,
+        value   = 5.0,
+        count   = 5,
+        open    = [true, false, false],
+        section = 0,
+        bodies  = [],
+    )
+}
+
+// feeds one event (none for "") and draws one frame, then the frame again asked for
+fn step(
+    allocator: *mut mem::Allocator,
+    terminal:  *mut Terminal,
+    bench:     *mut Bench,
+    draw:      *fn(*mut mem::Allocator, *mut Frame, *mut Bench),
+    event:     Str,
+) {
+    if event.len() > 0 {
+        feed(mut terminal, event)
+    }
+    let mut frame = Frame(mut allocator, mut terminal)
+    draw(mut allocator, &mut frame, mut bench)
+    show(&mut frame)
+    if terminal.again {
+        let mut next = Frame(mut allocator, mut terminal)
+        draw(mut allocator, &mut next, mut bench)
+        show(&mut next)
+    }
+}
+
+// ---- palette ----
+
+let FRUITS: Array[Str] = ["apple", "banana", "grape", "grapefruit", "orange"]
+
+fn palette_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    put(mut frame, 0, 0, "under")
+    if let i = palette(mut frame, mut allocator, FRUITS, &mut bench.palette, title = "fruit", width = 30, height = 7) {
+        set bench.picked = some(i)
+    }
+}
+
+#alloc fn test_palette_filters_and_picks() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "palette")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 34, 10, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "")
+    assert(dump(&terminal, &mut memory) == "under\n\n\n\n\n\n\n\n\n")
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "")
+    let opened = dump(&terminal, &mut memory)
+    assert(opened.contains("╭ fruit"))
+    assert(opened.contains("› type to search"))
+    assert(opened.contains("5/5"))
+    assert(opened.contains("banana"))
+    for key in ["g", "r", "f"] { step(&mut memory, &mut terminal, &mut bench, palette_draw, key) }
+    assert(bench.palette.query == "grf")
+    let typed = dump(&terminal, &mut memory)
+    assert(typed.contains("1/5") and typed.contains("grapefruit") and not typed.contains("banana"))
+    // backspace widens the matches again; the best match comes first
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\x7f")
+    assert(dump(&terminal, &mut memory).contains("2/5"))
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\x1b[B")
+    assert(bench.palette.list.sel == 1)
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\r")
+    assert(bench.picked == some(3))
+    assert(not bench.palette.open)
+    assert(bench.palette.query == "")
+    assert(dump(&terminal, &mut memory) == "under\n\n\n\n\n\n\n\n\n")
+    close(own terminal)
+}
+
+#alloc fn test_palette_closes_without_a_pick() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "palette esc")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 34, 10, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "x")
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\x1b")
+    assert((bench.picked == none) and (not bench.palette.open) and (bench.palette.query == ""))
+    // a click outside the box closes it too; a click on an item picks that item
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\x1b[<0;1;10M")
+    assert((bench.picked == none) and (not bench.palette.open))
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "")
+    // the box is 30 wide at x 2, from y 2: the list starts on its fourth row, so banana is on row 6
+    step(&mut memory, &mut terminal, &mut bench, palette_draw, "\x1b[<0;6;7M")
+    assert(bench.picked == some(1))
+    close(own terminal)
+}
+
+fn preview_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    let notes: []Str = ["red", "long and yellow", "small", "big", "round"]
+    if let i = palette(mut frame, mut allocator, FRUITS, &mut bench.palette, preview = notes, width = 34, height = 7) {
+        set bench.picked = some(i)
+    }
+}
+
+#alloc fn test_palette_preview() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "palette preview")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 34, 10, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, preview_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, preview_draw, "\x1b[B")
+    let screen = dump(&terminal, &mut memory)
+    assert(screen.contains("│ long and"))
+    assert(screen.contains("yellow"))
+    close(own terminal)
+}
+
+fn custom_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    let picked = palette_preview(mut frame, mut allocator, FRUITS, &mut bench.palette, width = 34, height = 7, { r, item =>
+        put(mut frame, r.x, r.y, fmt(mut allocator, "#${item} ${FRUITS[item].len()}"))
+    })
+    if let i = picked {
+        set bench.picked = some(i)
+    }
+}
+
+#alloc fn test_palette_preview_drawn_by_the_program() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "palette block")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 34, 10, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, custom_draw, "")
+    for key in ["o", "r"] { step(&mut memory, &mut terminal, &mut bench, custom_draw, key) }
+    // orange matches o..r best, as its first letter and next to each other
+    assert(dump(&terminal, &mut memory).contains("│ #4 6"))
+    step(&mut memory, &mut terminal, &mut bench, custom_draw, "\r")
+    assert(bench.picked == some(4))
+    close(own terminal)
+}
+
+fn modal_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    checkbox(mut frame, Rect(x = 0, y = 0, w = 10, h = 1), "flag", &mut bench.flag)
+    palette_draw(mut allocator, mut frame, mut bench)
+}
+
+#alloc fn test_palette_holds_the_keys_of_the_widgets_before_it() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "palette modal")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 34, 10, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    step(&mut memory, &mut terminal, &mut bench, modal_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, modal_draw, " ")
+    assert(bench.flag)
+    set bench.palette.open = true
+    step(&mut memory, &mut terminal, &mut bench, modal_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, modal_draw, " ")
+    assert(bench.flag and (bench.palette.query == " "))
+    close(own terminal)
+}
+
+// ---- toasts ----
+
+#alloc fn test_toast_stack_stacks_and_expires() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "toasts")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 12)
+    let mut stack    = ToastStack(&mut memory, cap = 3, room = 12)
+    mut stack.push("saved", 0.0)
+    mut stack.push("disk full", 1.0, kind = ToastKind.Error)
+    mut stack.push("synced", 2.0, kind = ToastKind.Success, life = 10.0)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    set frame.theme.danger = Style().fg(BLUE).bg(YELLOW)
+    assert(toast_stack(&mut frame, frame.area, &mut stack, 2.5) == 3)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "\n            • saved\n        ✗ disk full\n           ✓ synced")
+    let error_cell = terminal.front[(2 * 20) + 19]
+    assert((error_cell.fg == BLUE) and (error_cell.bg == YELLOW))
+    assert(terminal.front[(3 * 20) + 19].bg == GREEN)
+    // saved has lived its 3 seconds; the others move into the corner's order as they were
+    let mut later = Frame(&mut memory, &mut terminal)
+    assert(toast_stack(&mut later, later.area, &mut stack, 3.0, corner = Corner.TopLeft) == 2)
+    show(&mut later)
+    assert(dump(&terminal, &mut memory) == " ✓ synced\n ✗ disk full\n\n")
+    assert(stack.toast_count() == 2)
+    close(own terminal)
+}
+
+#alloc fn test_toast_stack_drops_the_oldest_when_full() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "toasts full")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 16, 2, max_width = 40, max_height = 12)
+    let mut stack    = ToastStack(&mut memory, cap = 2, room = 6)
+    mut stack.push("one", 0.0)
+    mut stack.push("two", 0.0)
+    // cut to the room of 6 bytes
+    mut stack.push("three!!", 0.0, style = some(Style().fg(RED)))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    // two rows, and only one of them fits in a one-row area
+    assert(toast_stack(&mut frame, Rect(x = 0, y = 1, w = 16, h = 1), &mut stack, 1.0) == 1)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "\n       • three!")
+    assert(terminal.front[16 + 15].fg == RED)
+    mut stack.clear_toasts()
+    assert(stack.toast_count() == 0)
+    close(own terminal)
+}
+
+// ---- slider and stepper ----
+
+fn slider_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    slider(mut frame, Rect(x = 0, y = 0, w = 11, h = 1), &mut bench.value, 0.0, 10.0, 1.0)
+    stepper(mut frame, mut allocator, Rect(x = 0, y = 1, w = 11, h = 1), &mut bench.count, 0, 20, step = 2)
+}
+
+#alloc fn test_slider_keys_and_mouse() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "slider")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 2, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "")
+    assert(dump(&terminal, &mut memory) == "━━━━━●─────\n[-]  5  [+]")
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[C")
+    assert(bench.value == 6.0)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[1;2C")
+    assert(bench.value == 10.0)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "h")
+    assert(bench.value == 9.0)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[H")
+    assert(bench.value == 0.0)
+    assert(dump(&terminal, &mut memory).starts_with("●──────────"))
+    // a press on the track, then a drag that goes past its end
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;4;1M")
+    assert(bench.value == 3.0)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<32;30;2M")
+    assert(bench.value == 10.0)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;10;1m")
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<32;2;1M")
+    assert(bench.value == 10.0)
+    // A new press outside all widgets also cancels a drag whose release was lost.
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;4;1M")
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;12;2M")
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<32;1;2M")
+    assert(bench.value == 3.0)
+    close(own terminal)
+}
+
+#alloc fn test_stepper_buttons_and_keys() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "stepper")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 2, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "")
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;10;2M")
+    assert(bench.count == 7)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<0;2;2M")
+    assert(bench.count == 5)
+    // the click gave it the focus: keys move it, ten steps with shift, kept to 0..20
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "+")
+    assert(bench.count == 7)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[1;2A")
+    assert(bench.count == 20)
+    step(&mut memory, &mut terminal, &mut bench, slider_draw, "\x1b[<65;5;2M")
+    assert(bench.count == 18)
+    assert(dump(&terminal, &mut memory).ends_with("[-] 18  [+]"))
+    close(own terminal)
+}
+
+// ---- breadcrumbs and status bar ----
+
+#alloc fn test_breadcrumbs_give_way_from_the_left() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "crumbs")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 24, 3, max_width = 40, max_height = 12)
+    let path: []Str = ["home", "docs", "guide", "tui.md"]
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(breadcrumbs(&mut frame, Rect(x = 0, y = 0, w = 24, h = 1), path, sep = "/") == none)
+    breadcrumbs(&mut frame, Rect(x = 0, y = 1, w = 18, h = 1), path)
+    breadcrumbs(&mut frame, Rect(x = 0, y = 2, w = 4, h = 1), path)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "home/docs/guide/tui.md\n… › guide › tui.md\ntui.")
+    assert(terminal.front[(1 * 24) + 12].attrs.has(Attr.Bold))
+    // a click on a part says which
+    feed(&mut terminal, "\x1b[<0;7;1M")
+    let mut clicked_frame = Frame(&mut memory, &mut terminal)
+    assert(breadcrumbs(&mut clicked_frame, Rect(x = 0, y = 0, w = 24, h = 1), path, sep = "/") == some(1))
+    close(own terminal)
+}
+
+#alloc fn test_status_bar_segments() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "status bar")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 24, 2, max_width = 40, max_height = 12)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    status_bar(
+        &mut frame,
+        Rect(x = 0, y = 0, w = 24, h = 1),
+        [span("NORMAL", style = Style().fg(GREEN))],
+        center = [span("a.pmr")],
+        right  = [span("1:1")],
+    )
+    // too narrow for the center, and right gives way to left
+    status_bar(&mut frame, Rect(x = 0, y = 1, w = 10, h = 1), [span("NORMAL")], center = [span("a.pmr")], right = [
+        span("12:40"),
+    ])
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "NORMAL   a.pmr       1:1\nNORMAL2:40")
+    assert(terminal.front[0].fg == GREEN)
+    assert(terminal.front[0].attrs.has(Attr.Reverse))
+    assert(terminal.front[8].attrs.has(Attr.Reverse))
+    close(own terminal)
+}
+
+// ---- accordion ----
+
+let SECTIONS: Array[Str] = ["General", "Colors", "Keys"]
+
+fn accordion_draw(allocator: *mut mem::Allocator, frame: *mut Frame, bench: *mut Bench) {
+    let r            = Rect(x = 0, y = 0, w = 12, h = 6)
+    set bench.bodies = accordion(mut frame, mut allocator, r, SECTIONS, &mut bench.open, [2, 1, 3], &mut bench.section)
+    for i, body in bench.bodies {
+        if body.h > 0 {
+            put(mut frame, body.x + 2, body.y, fmt(mut allocator, "body ${i}"))
+        }
+    }
+}
+
+#alloc fn test_accordion_opens_and_closes() {
+    let mut arena    = #alloc mem::Arena.create(32 * mem::MB, name = "accordion")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 6, max_width = 40, max_height = 12)
+    let mut bench    = Bench.make(&mut memory)
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, "")
+    assert(dump(&terminal, &mut memory) == "▾ General\n  body 0\n\n▸ Colors\n▸ Keys\n")
+    assert((bench.bodies[0].y == 1) and (bench.bodies[0].h == 2) and (bench.bodies[1].h == 0))
+    // down to Colors, open it; then a click on General's header closes General
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, "j")
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, " ")
+    assert(bench.open[1] and (bench.section == 1))
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, "\x1b[<0;3;1M")
+    assert((not bench.open[0]) and (bench.section == 0))
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, "")
+    assert(dump(&terminal, &mut memory) == "▸ General\n▾ Colors\n  body 1\n▸ Keys\n\n")
+    // Keys opened past the bottom: its body is cut to the rows left
+    step(&mut memory, &mut terminal, &mut bench, accordion_draw, "\x1b[<0;3;4M")
+    assert(bench.open[2] and (bench.bodies[2].y == 4) and (bench.bodies[2].h == 2))
+    close(own terminal)
+}

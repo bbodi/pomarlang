@@ -1,0 +1,25 @@
+// Explicit grow preserves elements and arena-backed views of the previous buffer.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut numbers      = Array[int].with_cap(&mut memory, 3)
+    mut numbers.grow(&mut memory, 16)
+    for i in 0..10 { push(&mut numbers, &mut memory, i) }
+    println("pushed ", numbers.len(), " cap ", numbers.cap(), " ", numbers[0], " ", numbers[9])
+    let old = numbers.slice(0, 3)   // a view of the buffer as it is now
+    mut numbers.grow(&mut memory, 32)
+    for i in 10..20 { push(&mut numbers, &mut memory, i) }
+    println("old view ", old[0], " ", old[2], " new ", numbers[19], " cap ", numbers.cap())
+    let mut z = Array[int].with_cap(&mut memory, 0)
+    mut z.grow(&mut memory, 8)
+    push(&mut z, &mut memory, 7)
+    insert_at(&mut z, &mut memory, 0, 6)
+    println("from zero ", z.len(), " cap ", z.cap(), " ", z[0], " ", z[1])
+    mut z.grow(&mut memory, 100)
+    resize(&mut z, &mut memory, 100)
+    println("resized ", z.len(), " cap ", z.cap(), " ", z[1], " ", z[99])
+    let mut words = Array[Str].with_cap(&mut memory, 1)
+    mut words.grow(&mut memory, 8)
+    for i in 0..5 { push(&mut words, &mut memory, fmt(&mut memory, "s", i)) }
+    println(words)
+}

@@ -1,0 +1,60 @@
+import "std/iterator"
+import "std/json"
+import "lib/open_hooks" as hooks
+import "lib/other_hooks"
+
+struct Distance { value: int }
+struct Other    { value: int }
+
+#impl(hooks::size) fn length(distance: Distance) -> int { return distance.value }
+#impl(hooks::element) fn first(items: Array[Distance]) -> Distance { return items[0] }
+#impl(hooks::load) fn Distance.load(number: int) -> ?Distance { return Distance(value = number) }
+#impl(op::mul) fn scale(distance: Distance, factor: int) -> Distance { return Distance(value = distance.value * factor) }
+
+// This name alone has no effect on operators.
+fn op_mul(distance: Distance, other: Other) -> int { return distance.value + other.value }
+
+#impl(other_hooks::size) fn doubled(distance: Distance) -> int { return distance.value * 2 }
+
+// The editor sees a type-parameter member here before any instance selects a function.
+fn length_of[T](value: T) -> int { return value.length() }
+
+struct Tagged { label: hooks::Label }
+
+#impl(json::to_json) fn write_label(label: hooks::Label, w: *mut json::Writer) {
+    json::write(mut w, label == hooks::Label.Last)
+}
+
+#impl(json::from_json) fn read_label(v: *json::Value, allocator: *mut mem::Allocator) -> hooks::Label | json::Mismatch {
+    let last = json::from_json[bool](v, mut allocator) orelse return
+    return if last then hooks::Label.Last else hooks::Label.First
+}
+
+fn size_of[T](value: T) -> int { return hooks::size(value) }
+
+#alloc fn main() {
+    let distance = hooks::load[Distance](6) orelse panic("missing distance")
+    let times: *fn(Distance, int) -> Distance = scale
+    let mut arena  = #alloc mem::Arena.create(65536, name = "test")
+    let mut memory = mut arena.allocator()
+    let mut items  = Array[Distance].with_cap(&mut memory, 1)
+    mut items.push(&mut memory, distance)
+    let encoded = json::encode(&mut memory, Tagged(label = hooks::Label.Last))
+    let parsed  = json::decode[Tagged](&mut memory, encoded) orelse panic("decode failed")
+    assert(parsed.label == hooks::Label.Last)
+    assert(hooks::element(items) == distance)
+    assert(iterator::iter("abc").count() == 3)
+    assert(size_of(distance) == 6)
+    assert(hooks::size(value = distance) == 6)
+    assert((distance * 2).value == op::mul(distance, 2).value)
+    assert(distance.scale(3).value == times(distance, 3).value)
+    assert(op_mul(distance, Other(value = 2)) == 8)
+    assert(other_hooks::size(distance) == 12)
+    assert(fmt(&mut memory, Box[int](value = 7)) == "7")
+    println("declared hooks ok")
+}
+
+#impl(op::eq) fn equals(left: Distance, right: Distance) -> bool { return left.value == right.value }
+
+struct Box[T] { value: T }
+#impl(core::fmt) fn format[T](box: Box[T], w: *mut Writer) { mut w.write(box.value) }

@@ -1,0 +1,11 @@
+// --release --stack-trace: a panic in a thread prints the thread's chain, and nothing of main's
+import "std/thread"
+fn deep(x: int) -> int {
+    if x == 0 then panic("bottom of the thread")
+    return deep(x - 1) + 1
+}
+fn work(x: int) -> int { return deep(x) }
+#alloc fn main() {
+    let own worker = #alloc thread::spawn(work, 3)
+    println(thread::join(own worker))
+}

@@ -1,0 +1,43 @@
+// std/time: Instant and Duration in whole nanoseconds, with the operators and printing
+import "std/time"
+fn main() {
+    let start = time::Instant.now()
+    let mut spins = 0
+    while start.elapsed() < time::Duration.from_ms(2) { set spins += 1 }   // sleep does nothing under wasm: spin
+    let took = time::Instant.now() - start
+    println("waited at least 2ms: ", took >= time::Duration.from_ms(2), " ", took.ms() >= 2.0, " ", spins > 0)
+    println("elapsed grows: ", start.elapsed() >= took)
+    println("later: ", (start + took) > start)
+    let duration = time::Duration.from_ms(1520)
+    println(
+        duration,
+        " ",
+        time::Duration.from_us(12500),
+        " ",
+        time::Duration.from_nanos(830),
+        " ",
+        time::Duration.from_secs(2.001),
+        " ",
+        time::Duration.from_secs(0.0),
+    )
+    println(
+        duration + time::Duration.from_ms(480),
+        " ",
+        duration - time::Duration.from_ms(1520),
+        " ",
+        -duration,
+        " ",
+        (duration * 2) / 4,
+    )
+    println(duration.nanos(), " ", duration.us(), " ", duration.ms(), " ", duration.secs())
+    println(
+        duration == time::Duration.from_us(1520000),
+        " ",
+        duration != time::Duration.from_ms(1),
+        " ",
+        duration < time::Duration.from_secs(1.0),
+        " ",
+        time::Duration.from_ms(1) <= time::Duration.from_us(1000),
+    )
+    println(time::Duration.from_secs(90.0), " ", time::Duration.from_nanos(1000))
+}

@@ -1,0 +1,42 @@
+// std/log to a file: 8 threads log at once and every line arrives whole; the path may come from an arena
+import "std/log"
+import "std/os"
+import "std/thread"
+
+fn work(id: int) -> int {
+    for i in 0..300 { log::info("thread ${id} line ${i} end") }
+    return id
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    log::set_time(false)
+    let path = fmt(&mut memory, os::temp_dir(&mut memory), "/pomar_log_file_test_${os::pid()}.log")
+    let _ = os::remove_file(path)
+    // the path given dies with its arena; log keeps its own copy
+    let mut path_arena  = #alloc mem::Arena.create(4 * mem::KB, name = "path")
+    let mut path_memory = mut path_arena.allocator()
+    log::to_file(fmt(&mut path_memory, path)) orelse panic("to_file failed")
+    mut path_arena.free_all()
+    let own threads = Array[own thread::Thread[int]].with_cap(&mut memory, 8)
+    for k in 0..8 { push(&mut threads, &mut memory, own #alloc thread::spawn(work, k)) }
+    for worker in consume(own threads) { thread::join(own worker) }
+    log::to_stderr()
+    log::info("back on stderr")
+    let text = Str.from_bytes(os::read_file(&mut memory, path) orelse { panic("no log file") })
+    let mut lines = 0
+    let mut whole = 0
+    for line in text.split("\n") {
+        if line.len() == 0 then continue
+        set lines += 1
+        if line.starts_with("INFO  test/ok/log_file.pmr:") and
+            (line.index_of(" thread ") != none) and
+            line.ends_with(" end") {
+            set whole += 1
+        }
+    }
+    println(lines, " lines, ", whole, " whole")
+    let _ = os::remove_file(path)
+}

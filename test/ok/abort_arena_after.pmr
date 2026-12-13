@@ -1,0 +1,12 @@
+// An abort with an arena in use still flushes earlier output and reports the panic.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let tmp = Array[int].with_cap(&mut memory, 2)
+    println("in arena ", tmp.cap())
+    let mut temp_scope = tmp
+    push(&mut temp_scope, &mut memory, 1)
+    println(temp_scope[3])
+    println("unreachable")
+}

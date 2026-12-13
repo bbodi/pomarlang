@@ -1,0 +1,27 @@
+// std/time on windows: the wall clock and the time zone from kernel32.
+
+#link("GetSystemTimePreciseAsFileTime") extern fn win_file_time(out: *mut int)
+#link("GetTimeZoneInformation")         extern fn win_time_zone(out: *mut u8) -> u32
+
+// a FILETIME counts 100ns from 1601; this many of them lie before 1970
+let EPOCH_1970 = 116444736000000000
+
+fn wall_nanos() -> int {
+    let mut filetime = 0
+    #unsafe win_file_time(&mut filetime)
+    return (filetime - EPOCH_1970) * 100
+}
+
+// TIME_ZONE_INFORMATION: Bias at 0, StandardBias at 84, DaylightBias at 168, all minutes west of UTC;
+// the call returns 2 while daylight saving time is on
+fn zone_offset() -> int {
+    let mut b = [172]u8(fill = 0)
+    let r     = #unsafe win_time_zone(&mut b[0])
+    let extra = if r == 2 then le32(&b, 168) else le32(&b, 84)
+    return -(le32(&b, 0) + extra) * 60
+}
+
+fn le32(b: *[172]u8, offset: int) -> int {
+    let value = int(b[offset]) | (int(b[offset + 1]) << 8) | (int(b[offset + 2]) << 16) | (int(b[offset + 3]) << 24)
+    return if value >= 2147483648 then value - 4294967296 else value
+}

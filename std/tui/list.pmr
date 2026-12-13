@@ -1,0 +1,321 @@
+import "std/unicode"
+import "std/utf8"
+
+// ---- widgets that take focus ----
+
+let NO_STRS: Array[Str] = []
+
+// The selected item (sel) and the first item shown (top).
+// Start with ListState().
+// When the list has a filter, sel and top count the items that pass it, not the program's own item numbers:
+// see filtered.
+pub struct ListState { pub sel: int, pub top: int }
+
+// A new list state, with the first item selected.
+pub fn ListState() -> ListState { return ListState.with_fields(sel = 0, top = 0) }
+
+// How well text contains the letters of pat in order, ignoring case. Returns none when it does not match, and
+// otherwise a score of 0 or more.
+// The letters need not be next to each other. The score is higher for letters that follow each other directly
+// and for letters that start a word (at the start of text, or after a space, _, -, . or /).
+// An empty pat matches every text.
+pub fn fuzzy(pat: Str, text: Str) -> ?int {
+    let mut score     = 0
+    let mut pat_at    = 0
+    let mut last      = -2
+    let mut prev: u32 = c' '
+    let mut position  = 0
+    for code_point in text.chars() {
+        if pat_at < pat.len() {
+            let decoded = utf8::decode(pat, pat_at)
+            if unicode::lower(code_point) == unicode::lower(decoded.code_point) {
+                set score += 10
+                if position == (last + 1) {
+                    set score += 15
+                }
+                if (position == 0) or
+                    (if prev == {
+                        c' ', c'_', c'-', c'.', c'/' => true
+                        else => false
+                    }) {
+                    set score += 10
+                }
+                set last = position
+                set pat_at += decoded.size
+            } else if last >= 0 {
+                set score -= 1
+            }
+        }
+        set prev = code_point
+        set position += 1
+    }
+    if pat_at < pat.len() then return none
+    return max(score, 0)
+}
+
+// The indexes of the items that match filter (see fuzzy), in the order a list shows them.
+// That is the program's own order, or with rank the best match first.
+// The selected item of a filtered list is items[filtered(...)[state.sel]].
+// cost: an Array of int in allocator; scratch remains until the allocator is reset or freed
+pub fn filtered(allocator: *mut mem::Allocator, items: []Str, filter: Str, rank: bool = false) -> Array[int] {
+    let mut out = Array[int].with_cap(mut allocator, len(items))
+    if filter.len() == 0 {
+        for i in 0..len(items) { mut out.push(mut allocator, i) }
+        return out
+    }
+    let mut scores = Array[int].with_len(mut allocator, len(items))
+    for i, item in items {
+        let score     = fuzzy(filter, item) orelse continue
+        set scores[i] = score
+        mut out.push(mut allocator, i)
+    }
+    if rank {
+        mut out.stable_sort(mut allocator, { first, second => scores[first] > scores[second] })
+    }
+    return out
+}
+
+// Draws items in r, one per line, with the item at state.sel highlighted. Returns true when enter is pressed.
+// When the list has the focus, up and down (j, k), home, end, pgup and pgdown move the selection.
+// A click or the wheel moves it too.
+//
+// With a filter, only the items that match it (as fuzzy does) are shown, with the matched letters drawn in the
+// hit style. With rank, the best match comes first.
+// An item takes height lines: its own lines (it may hold \n), then the lines of desc[i] in the theme's muted style, so an item
+// can have a title and a description. When desc is given, the height is at least 2.
+// cost: the indexes of the items shown, in allocator; scratch remains until the allocator is reset or freed
+pub fn list(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    items:     []Str,
+    state:     *mut ListState,
+    filter: Str        = "",
+    rank:   bool       = false,
+    height: int        = 1,
+    desc:   Slice[Str] = NO_STRS,
+    hit:    ?Style     = none,
+) -> bool {
+    let hit = hit orelse frame.theme.hit
+    let mut unchecked = [1]bool(fill = false)
+    return list_view(
+        mut allocator,
+        mut frame,
+        r,
+        items,
+        desc,
+        mut state,
+        filter,
+        rank,
+        height,
+        hit,
+        &mut unchecked,
+        boxes = false,
+    )
+}
+
+// A list whose items have a box in front, [x] or [ ]. Space flips the box of the selected item, and so does a
+// click on a box. Returns true when enter is pressed.
+// checked[i] is the flag of items[i]. The program owns the flags, and the slice needs at least as many
+// entries as items. Everything else is as in list, which also describes the options.
+// cost: the indexes of the items shown, in allocator; scratch remains until the allocator is reset or freed
+pub fn checklist(
+    frame:       *mut Frame,
+    allocator:   *mut mem::Allocator,
+    r:           Rect,
+    items:       []Str,
+    mut checked: []mut bool,
+    state:       *mut ListState,
+    filter: Str        = "",
+    rank:   bool       = false,
+    height: int        = 1,
+    desc:   Slice[Str] = NO_STRS,
+    hit:    ?Style     = none,
+) -> bool {
+    let hit = hit orelse frame.theme.hit
+    return list_view(
+        mut allocator,
+        mut frame,
+        r,
+        items,
+        desc,
+        mut state,
+        filter,
+        rank,
+        height,
+        hit,
+        mut checked,
+        boxes = true,
+    )
+}
+
+fn list_view(
+    allocator: *mut mem::Allocator,
+    frame:     *mut Frame,
+    r:         Rect,
+    items:     []Str,
+    desc:      Slice[Str],
+    state:     *mut ListState,
+    filter:    Str,
+    rank:      bool,
+    height:    int,
+    hit:       Style,
+    mut marks: []mut bool,
+    boxes:     bool,
+) -> bool {
+    let focused     = focusable(mut frame, r)
+    let view        = filtered(mut allocator, items, filter, rank = rank)
+    let item_height = max(height, if len(desc) > 0 then 2 else 1)
+    let prefix      = if boxes then 4 else 0
+    // space flips the selected item's box; a click on a box flips its item's
+    if boxes and (len(view) > 0) {
+        let selected = clamp(state.sel, 0, len(view) - 1)
+        if focused and pressed(mut frame, Key.Space) {
+            if view[selected] < len(marks) {
+                set marks[view[selected]] = not marks[view[selected]]
+            }
+        } else if not frame.used {
+            if let event = frame.event {
+                if event as Event.Mouse {
+                    if (event.kind == MouseKind.Down) and
+                        (event.button == 0) and
+                        (event.x >= r.x) and
+                        (event.x < (r.x + 3)) and
+                        (event.y >= r.y) and
+                        (event.y < (r.y + r.h)) {
+                        let row_index = state.top + ((event.y - r.y) / item_height)
+                        if (row_index < len(view)) and (view[row_index] < len(marks)) {
+                            set marks[view[row_index]] = not marks[view[row_index]]
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let enter = navigate(mut frame, focused, r, 0, len(view), item_height, &mut state.sel, &mut state.top)
+    let shown = max(r.h / item_height, 1)
+    for i in state.top..min(state.top + shown, len(view)) {
+        let orig = view[i]
+        let row  = Rect(x = r.x, y = r.y + ((i - state.top) * item_height), w = r.w, h = item_height)
+        let base = if i == state.sel {
+            (if focused then frame.theme.selected else frame.theme.selected_idle)
+        } else {
+            Style()
+        }
+        if i == state.sel {
+            fill(mut frame, row, base)
+        }
+        let x = if boxes {
+            put_in(mut frame, r.x, row.y, if (orig < len(marks)) and marks[orig] then "[x] " else "[ ] ", base, row)
+        } else {
+            r.x
+        }
+        let mut line = 0
+        // the matched letters of the first line, in order
+        for part in split_byte(items[orig], c'\n') {
+            if line < item_height {
+                if line == 0 {
+                    draw_matched(mut frame, x, row.y, part, filter, base, mixed(base, hit), row)
+                } else {
+                    put_in(mut frame, r.x + prefix, row.y + line, part, mixed(base, frame.theme.muted), row)
+                }
+            }
+            set line += 1
+        }
+        if orig < len(desc) {
+            for part in split_byte(desc[orig], c'\n') {
+                if line < item_height {
+                    put_in(mut frame, r.x + prefix, row.y + line, part, mixed(base, frame.theme.muted), row)
+                }
+                set line += 1
+            }
+        }
+    }
+    return enter
+}
+
+// base with what hit sets over it: its colors where it has some, both attributes
+fn mixed(base: Style, hit: Style) -> Style {
+    return Style.with_fields(
+        fg              = if hit.fg != DEFAULT then hit.fg else base.fg,
+        bg              = if hit.bg != DEFAULT then hit.bg else base.bg,
+        attrs           = base.attrs.union(hit.attrs),
+        underline_style = if hit.attrs.has(Attr.Underline) then hit.underline_style else base.underline_style,
+        underline_color = if hit.underline_color != DEFAULT then hit.underline_color else base.underline_color,
+        link            = if hit.link != 0 then hit.link else base.link,
+    )
+}
+
+// s from x, the letters of filter that fuzzy matched in it (the first of each, in order) in hit
+fn draw_matched(frame: *mut Frame, x: int, y: int, text: Str, filter: Str, base: Style, hit: Style, clip: Rect) {
+    let mut cursor    = x
+    let mut filter_at = 0
+    let mut offset    = 0
+    while offset < text.len() {
+        let stop       = char_end(text, offset)
+        let code_point = utf8::decode(text, offset).code_point
+        let mut style = base
+        if filter_at < filter.len() {
+            let decoded = utf8::decode(filter, filter_at)
+            if unicode::lower(code_point) == unicode::lower(decoded.code_point) {
+                set style = hit
+                set filter_at += decoded.size
+            }
+        }
+        if cursor >= (clip.x + clip.w) then break
+        set cursor = put_text_char_in(mut frame, cursor, y, text.slice(offset, stop), style, clip)
+        set offset = stop
+    }
+}
+
+// Draws options as a group of radio buttons: (•) for options[*sel] and ( ) for the others.
+// Returns true when *sel changed.
+// The buttons are one per row, or side by side with horizontal. When the group has the focus, up and down
+// (k, j) change *sel, or left and right (h, l) with horizontal. A click on an option selects it too.
+pub fn radio(frame: *mut Frame, r: Rect, options: []Str, sel: *mut int, horizontal: bool = false) -> bool {
+    let focused = focusable(mut frame, r)
+    let was     = *sel
+    let count   = len(options)
+    if focused {
+        let back = if horizontal {
+            (pressed(mut frame, Key.Left) or pressed(mut frame, Key.H))
+        } else {
+            (pressed(mut frame, Key.Up) or pressed(mut frame, Key.K))
+        }
+        if back {
+            set *sel -= 1
+        } else if (if horizontal {
+            (pressed(mut frame, Key.Right) or pressed(mut frame, Key.L))
+        } else {
+            (pressed(mut frame, Key.Down) or pressed(mut frame, Key.J))
+        }) {
+            set *sel += 1
+        }
+    }
+    // where each option goes
+    let mut x = r.x
+    for i, option in options {
+        let box = if horizontal {
+            Rect(x = x, y = r.y, w = str_width(option) + 4, h = 1)
+        } else {
+            Rect(x = r.x, y = r.y + i, w = r.w, h = 1)
+        }
+        if clicked(mut frame, box) {
+            set *sel = i
+        }
+        set x += box.w + 2
+    }
+    set *sel = clamp(*sel, 0, max(count - 1, 0))
+    set x    = r.x
+    for i, option in options {
+        let chosen  = i == *sel
+        let style   = if chosen and focused then frame.theme.selected else frame.theme.text
+        let y       = if horizontal         then r.y else r.y + i
+        let label_x = put_in(mut frame, x, y, if chosen then "(•) " else "( ) ", style, r)
+        let end     = put_in(mut frame, label_x, y, option, style, r)
+        if horizontal {
+            set x = end + 2
+        }
+    }
+    return *sel != was
+}

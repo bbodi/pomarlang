@@ -1,0 +1,159 @@
+// stb: build an image, pack and write it as PNG, read it back, draw text with a font, decode a sound.
+// Run from examples/vendor. The text needs a TrueType font; without one that step is skipped.
+import "std/os"
+import "vendor/stb/image"
+import "vendor/stb/image_write"
+import "vendor/stb/rect_pack"
+import "vendor/stb/truetype"
+import "vendor/stb/vorbis"
+
+fn checksum(data: []u8) -> int {
+    let mut h = 17
+    for byte in data { set h = ((h * 31) + int(byte)) % 1000003 }
+    return h
+}
+
+fn gradient(allocator: *mut mem::Allocator, w: int, h: int) -> Array[u8] {
+    let mut pixels = Array[u8].with_cap(mut allocator, w * h * 3)
+    for y in 0..h {
+        for x in 0..w {
+            mut pixels.push(mut allocator, #cast(u8, (x * 255) / (w - 1)))
+            mut pixels.push(mut allocator, #cast(u8, (y * 255) / (h - 1)))
+            mut pixels.push(mut allocator, #cast(u8, ((x ^ y) * 4) % 256))
+        }
+    }
+    return pixels
+}
+
+#alloc fn png_roundtrip(allocator: *mut mem::Allocator) {
+    let pixels = gradient(mut allocator, 64, 32)
+    let png    = #alloc image_write::encode_png(mut allocator, 64, 32, 3, pixels) orelse {
+        println("encode failed")
+        return
+    }
+    let own img = #alloc image::Image.decode(mut allocator, png, 0) orelse err {
+        println("decode failed: ", err.reason)
+        return
+    }
+    println("png: ", img.w, "x", img.h, ", ", img.channels, " channels")
+    let back = #unsafe image::pixels(&img)
+    println("pixels equal: ", checksum(back) == checksum(pixels), ", checksum ", checksum(back))
+    image::free(own img)
+    // asking for RGBA converts while decoding
+    let own rgba = #alloc image::Image.decode(mut allocator, png, image::RGBA) orelse err {
+        println("rgba decode failed: ", err.reason)
+        return
+    }
+    println("as rgba: ", (#unsafe image::pixels(&rgba)).len(), " bytes")
+    image::free(own rgba)
+    let bad = Array[u8].with_len(mut allocator, 16)
+    let own garbage = #alloc image::Image.decode(mut allocator, bad, 0) orelse err {
+        println("garbage: ", err.reason)
+        return
+    }
+    image::free(own garbage)
+}
+
+fn atlas(allocator: *mut mem::Allocator) {
+    let mut rects = Array[rect_pack::Rect].with_cap(mut allocator, 6)
+    let sizes = [6]int[20, 12, 30, 8, 16, 24]
+    for i in 0..6 { mut rects.push(mut allocator, rect_pack::Rect(i, sizes[i], 10 + (sizes[i] / 2))) }
+    let fit = rect_pack::pack(mut allocator, 96, 64, &mut rects)
+    println("atlas fits: ", fit)
+    for rect in rects { println("  rect ", rect.id, " at ", rect.x, ",", rect.y, " size ", rect.w, "x", rect.h) }
+}
+
+#alloc fn text(allocator: *mut mem::Allocator) {
+    let font = truetype::Font.load_system(mut allocator, "") orelse {
+        println("text: no font, skipped")
+        return
+    }
+    let w                 = 200
+    let h                 = 48
+    let pixel_height: f32 = 32.0
+    let gray              = {
+        let mut canvas = Array[u8].with_len(mut allocator, w * h)
+        #alloc truetype::draw_text(mut allocator, &font, &mut canvas, w, h, 6, 34, "Pomar stb", pixel_height)
+        canvas
+    }
+    let mut ink = 0
+    for value in gray {
+        if value > 127 {
+            set ink += 1
+        }
+    }
+    println("text: ink drawn: ", ink > 100)
+    let width = truetype::text_width(&font, "Pomar stb", truetype::scale(&font, pixel_height))
+    println("text: fits in canvas: ", width < 188.0)
+    let path = "stb_text.png"
+    #alloc image_write::write_png(mut allocator, path, w, h, 1, gray) orelse {
+        println("text: write failed")
+        return
+    }
+    let own back = #alloc image::Image.load(mut allocator, path, 0) orelse {
+        println("text: reload failed")
+        return
+    }
+    println(
+        "text: png ",
+        back.w,
+        "x",
+        back.h,
+        ", ",
+        back.channels,
+        " channel, same pixels: ",
+        checksum((#unsafe image::pixels(&back))) == checksum(gray),
+    )
+    image::free(own back)
+    os::remove_file(path) orelse println("cannot remove ", path)
+}
+
+#alloc fn sound(allocator: *mut mem::Allocator) {
+    let bytes = os::read_file(mut allocator, "data/stb/tone.ogg") orelse {
+        println("sound: tone.ogg not found (run from examples/vendor)")
+        return
+    }
+    let audio = #alloc vorbis::Audio.decode(mut allocator, bytes) orelse {
+        println("sound: decode failed")
+        return
+    }
+    let peak = {
+        let mut loudest = 0
+        for sample in audio.samples { set loudest = max(loudest, abs(int(sample))) }
+        loudest
+    }
+    println(
+        "sound: ",
+        audio.channels,
+        " channel, ",
+        audio.sample_rate,
+        " Hz, ",
+        audio.frames,
+        " frames, loud: ",
+        peak > 1000,
+    )
+    // the same through the streaming reader, in blocks
+    let own stream = #alloc vorbis::Stream.open(bytes) orelse _ {
+        println("stream open failed")
+        return
+    }
+    let mut buf    = Array[i16].with_len(mut allocator, 1024)
+    let mut total  = 0
+    let mut frames = vorbis::read(&stream, &mut buf)
+    while frames > 0 {
+        set total += frames
+        set frames = vorbis::read(&stream, &mut buf)
+    }
+    println("sound: streamed ", total, " frames")
+    vorbis::close(own stream)
+}
+
+#alloc fn main() {
+    let mut image_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "image_memory")
+    let mut image_memory       = mut image_memory_arena.allocator()
+
+    #alloc png_roundtrip(&mut image_memory)
+    atlas(&mut image_memory)
+    #alloc text(&mut image_memory)
+    #alloc sound(&mut image_memory)
+}

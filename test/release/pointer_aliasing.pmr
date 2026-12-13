@@ -1,0 +1,47 @@
+fn update_word(word: *u32, state: *mut u8) -> u32 {
+    set *#cast(*mut u32, state) = 0x11111111
+    assert(*word == 0x11111111)
+    let mut bytes = #unsafe Array[u8].from_ptr(state, #sizeof(u32))
+    clear_second_byte(&mut bytes)
+    assert(popcount(*word) == 6)
+    set *state = 0
+    return *#cast(*u32, state)
+}
+
+fn clear_second_byte(mut bytes: []mut u8) {
+    assert(bytes[1] == 0x11)
+    set bytes[1] = 0
+}
+
+#alloc fn main() {
+    let mut word: u32 = 0
+    let value = update_word(&word, mut #cast(*mut u8, &mut word))
+    assert(value == word)
+    assert(*#cast(*u8, &word) == 0)
+    assert(popcount(word) == 4)
+
+    let bits: u32 = 0x3f800000
+    let mut number: f32 = 0.0
+    #unsafe mem::copy(mut #cast(*mut u8, &mut number), #cast(*u8, &bits), #sizeof(f32))
+    assert(number == #bitcast(f32, bits))
+
+    let mut arena     = #alloc mem::Arena.create(mem::MB, name = "aliasing")
+    let mut allocator = mut arena.allocator()
+    let address = {
+        let mut first = #unsafe mem::alloc[u32](&mut allocator, 1)
+        set *first = bits
+        assert(*first == bits)
+        #cast(int, first)
+    }
+    mut arena.free_all()
+    let mut second = #unsafe mem::alloc[f32](&mut allocator, 1)
+    assert(#cast(int, second) == address)
+    assert(*second == 0.0)
+    #unsafe mem::write(second, 2.5)
+    assert(#unsafe mem::move_out(second) == 2.5)
+
+    // A pool can also initialize a vacated slot without another allocation.
+    let mut reused = #cast(*mut u32, second)
+    #unsafe mem::write(reused, bits)
+    assert(*reused == bits)
+}

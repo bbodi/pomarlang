@@ -1,0 +1,32 @@
+// 06_http_server: a multi-threaded HTTP server using http::serve[S] with explicit shared state.
+//
+// Run:  pomar run examples/06_http_server.pmr
+// Test: curl http://127.0.0.1:8080/
+//       curl http://127.0.0.1:8080/health
+
+import "std/http"
+import "std/thread"
+
+struct AppState {
+    hits: thread::AtomicInt,
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB, name = "server")
+    let mut allocator = mut arena.allocator()
+    let state = AppState(hits = thread::AtomicInt(0))
+
+    println("listening on http://127.0.0.1:8080")
+    #alloc http::serve(&mut allocator, "127.0.0.1", 8080, &state, handle_request) orelse err {
+        println("server failed: ${err}")
+    }
+}
+
+fn handle_request(state: *AppState, req: *http::Request, allocator: *mut mem::Allocator) -> http::Response {
+    if req.path == "/health" {
+        return http::Response.text(mut allocator, 200, "ok\n")
+    }
+    let count = state.hits.add(1) + 1
+    let body  = fmt(mut allocator, "hello from pomarlang! (${req.method} ${req.path}, hit #${count})\n")
+    return http::Response.text(mut allocator, 200, body)
+}

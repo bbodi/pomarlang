@@ -1,0 +1,27 @@
+// The Nothing | E rules follow the call wherever it is: a dot-call, a mut call and a name. A ?E field is an
+// ordinary optional: it holds an error, and orelse runs on its none.
+error Full  { size: int }
+struct Tank { size: int, last: ?Full }
+
+fn check(tank: *Tank) -> Nothing | Full {
+    if tank.size > 9 then return Full(size = tank.size)
+}
+fn fill(tank: *mut Tank, amount: int) -> Nothing | Full {
+    set tank.size += amount
+    return check(tank)
+}
+
+fn main() {
+    let mut tank = Tank(size = 1, last = none)
+    tank.check()                         // error: this may fail and must be handled
+    mut tank.fill(3)                     // error: this may fail and must be handled
+    if let err = tank.check() {}         // error: Nothing | Full has no value to bind
+    if let err = mut tank.fill(3) {}     // error: Nothing | Full has no value to bind
+    let held = tank.check()
+    if let failure = held {}             // error: Nothing | Full has no value to bind
+    set tank.last = tank.check()         // error: expected ?Full, found Nothing | Full
+    tank.check()         orelse return
+    mut tank.fill(3)     orelse err { set tank.last = err }
+    let last = tank.last orelse return   // no error: orelse would run when nothing failed
+    println(last.size)
+}

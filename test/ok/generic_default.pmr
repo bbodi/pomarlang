@@ -1,0 +1,29 @@
+// A generic function's defaults are checked in each instance, so a call may leave them out.
+struct Pair { a: int, b: int }
+
+fn twice   (x: int)                           -> int  { return x * 2 }
+fn run  [T](user: T, width: int = 5)          -> int  { return width }
+fn scale[T](user: T, factor: f64 = 1.5)       -> f64  { return factor }
+fn label[T](user: T, name: Str = "none")      -> Str  { return name }
+fn size [T](user: T, bytes: int = #sizeof(T)) -> int  { return bytes }
+fn same [T](user: T, other: ?T = none)        -> bool { return other == none }
+fn calls[T](user: T, count: int = twice(21))  -> int  { return count }
+fn small[T](user: T, b: u8 = 200)             -> u8   { return b }
+fn where[T](user: T, loc: SourceCodeLocation = #caller_location) -> int { return loc.line }
+// a default that makes an instance, which has a default of its own
+fn outer(count: int = run(1.5)) -> int { return count }
+
+fn main() {
+    println(run(1.5))
+    println(run("text"))
+    println(run(1.5, width = 9))
+    println(scale(1))
+    println(label(true))
+    println(size(Pair(a = 1, b = 2)))
+    println(size(u8(1)))
+    println(same(Pair(a = 1, b = 2)))
+    println(calls(1.5))
+    println(small(1.5))
+    println(where(1.5))
+    println(outer())
+}

@@ -1,0 +1,14 @@
+fn test_big_glyph_finds_every_character_of_the_font() {
+    let b = BIG_FONT.as_bytes()
+    for code in 32..127 {
+        let character = u8(code)
+        let glyph     = big_glyph(character)
+        let upper     = if (character >= c'a') and (character <= c'z') then character - 32 else character
+        // the glyph's own character heads it, or ? for one the font lacks
+        assert((b[glyph - 2] == upper) or (b[glyph - 2] == c'?'))
+        assert(b[glyph - 1] == c'\n')
+        assert(b[glyph + 5] == c'\n')
+    }
+    assert(big_glyph(c'a') == big_glyph(c'A'))
+    assert(big_glyph(c'~') != big_glyph(c'?'))
+}

@@ -1,0 +1,13 @@
+// set m[k] = own v for a key that is there would lose the old value: a panic.
+own struct Conn { fd: int }
+fn close(conn: own Conn) { #unsafe forget(own conn) }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own conns = Map[Str, own Conn].with_cap(&mut memory, 4)
+    set conns["a"] = own Conn(fd = 1)
+    println("one")
+    set conns["a"] = own Conn(fd = 2)
+    for k, conn in consume(own conns) { close(own conn) }
+}

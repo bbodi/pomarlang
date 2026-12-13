@@ -1,0 +1,20 @@
+// What thread::detach refuses: a thread whose own result nobody would take, and one that may point into
+// the caller's frame after it returns.
+import "std/thread"
+
+own struct Ticket { id: int }
+fn Ticket.issue(id: int) -> own Ticket { return Ticket(id = id) }
+fn bump(count: *mut int) -> int {
+    set *count += 1
+    return *count
+}
+fn work(x: int) -> int { return x }
+
+#alloc fn main() {
+    thread::detach(own #alloc thread::spawn(Ticket.issue, 1))    // error: cannot detach own Thread[own Ticket]: its result is own, so join it
+    let mut count = 0
+    thread::detach(own #alloc thread::spawn(bump, &mut count))   // error: this points into a local variable
+    let own later = #alloc thread::spawn(bump, &mut count)
+    thread::detach(own later)                                    // error: this points into a local variable
+    thread::detach(own #alloc thread::spawn(work, 1))            // fine: a plain result, nothing on the stack
+}

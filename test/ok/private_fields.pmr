@@ -1,0 +1,53 @@
+// A field marked pub is open to every module; the rest are private to the module that declares the struct.
+import "lib/fields_lib"
+
+struct Mine { a: int, b: Str }   // same module: every field is open
+
+fn main() {
+    // pub fields: read, write, take the address
+    let mut ship = fields_lib::make_ship("ann", 10)
+    println(ship.health, " ", fields_lib::name_of(&ship))
+    set ship.health += 5
+    let mut health = &mut ship.health
+    set *health = *health + 1
+    println(ship.health)
+    fields_lib::rename(&mut ship, "bea")
+    println(fields_lib::name_of(&ship), " ", fields_lib::name_len(&ship))
+
+    // every field pub: the literal is allowed from here
+    let pos = fields_lib::Pos(x = 1, y = 2)
+    println(pos.x, " ", pos.y)
+
+    // a chain through pub fields
+    let outer = fields_lib::Outer(mid = fields_lib::Inner(value = 7), tag = 1)
+    println(outer.mid.value, " ", outer.tag)
+
+    // a private field in the middle of a chain is read inside its module
+    let fleet = fields_lib::make_fleet("zed", 3)
+    println(fleet.size, " ", fields_lib::flagship_hp(&fleet), " ", fields_lib::flagship_name(&fleet))
+
+    // a generic struct: visibility is the declaring module's, wherever the instance is made
+    let crate_int = fields_lib::Crate.from(42, "answer")
+    println(crate_int.item, " ", fields_lib::label_of(&crate_int))
+    let crate_str = fields_lib::Crate.from("x", "str")
+    println(crate_str.item, " ", fields_lib::label_of(&crate_str))
+
+    // enum payload fields and error fields are public
+    let msg = fields_lib::Msg.welcome(9, "kim")
+    if msg as fields_lib::Msg.{
+        Welcome => println(msg.id, " ", msg.nick)
+        Quit    => println("quit")
+    }
+    let r = fields_lib::missing("/x")
+    if let _ = r {
+        println("ok")
+    } else failure {
+        println(failure.path)
+    }
+
+    // this module's own struct, and an anonymous struct
+    let mine = Mine(a = 1, b = "two")
+    println(mine.a, " ", mine.b)
+    let anon = struct(lo = 1, hi = 2)
+    println(anon.lo, " ", anon.hi)
+}

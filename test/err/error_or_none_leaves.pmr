@@ -1,0 +1,57 @@
+// A bare orelse return hands up what failed, so where it cannot, it is refused: it never drops an error unseen,
+// and a none never becomes success. if let _ = on a Nothing | E with no else would drop the error the same way.
+error Small { size: int }
+
+fn check(size: int) -> Nothing | Small {
+    if size > 9 then return Small(size = size)
+}
+fn half(size: int) -> int | Small {
+    if size > 9 then return Small(size = size)
+    return size / 2
+}
+fn find(size: int) -> ?int {
+    if size > 9 then return none
+    return some(size)
+}
+
+// in Nothing there is nowhere to hand the error up
+fn drops_nothing_error(size: int) {
+    check(size) orelse return   // error: orelse return here drops the Small: this function returns Nothing
+}
+fn drops_value_error(size: int) {
+    let halved = half(size) orelse return   // error: orelse return here drops the Small: this function returns Nothing
+    println(halved)
+}
+
+// in Nothing | F a none would return success
+fn none_succeeds(size: int) -> Nothing | Small {
+    let found = find(size) orelse return   // error: orelse return on ?int would succeed with none: this function returns Nothing | Small
+    println(found)
+}
+
+fn if_let_no_else(size: int) {
+    if let _ = check(size) {   // error: if let _ = ... with no else drops the Small
+        println("fits")
+    }
+}
+
+// the forms that say what becomes of the failure compile
+fn handled(size: int) -> Nothing | Small {
+    check(size)            orelse _ { return }
+    let found = find(size) orelse { return }
+    if let _ = check(found) {
+        println("fits")
+    } else err {
+        println(err)
+    }
+    let _ = check(found)
+    check(found) orelse return
+}
+
+fn main() {
+    drops_nothing_error(1)
+    drops_value_error(1)
+    let _ = none_succeeds(1)
+    if_let_no_else(1)
+    let _ = handled(1)
+}

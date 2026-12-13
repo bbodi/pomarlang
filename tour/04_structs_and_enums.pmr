@@ -1,0 +1,55 @@
+// 04: structs and tagged enums
+//
+// pomar run tour/04_structs_and_enums.pmr
+
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+// Constructors that create a value are written on the type name.
+fn Point.origin() -> Point {
+    return Point(x = 0.0, y = 0.0)
+}
+
+// An enum can hold a closed set of variants, each with its own fields.
+enum Shape {
+    Circle { center: Point, radius: f64 },
+    Rect { width: f64, height: f64 },
+    Empty,
+}
+
+struct Drawing {
+    primary: Shape,
+}
+
+fn main() {
+    let origin = Point.origin()
+    let shapes = [3]Shape[
+        Shape.Circle(center = origin, radius = 3.0),
+        Shape.Rect(width = 4.0, height = 5.0),
+        Shape.Empty,
+    ]
+
+    for shape in shapes {
+        let size = area(shape)
+        println("area = ", Fixed.from(size, 2))
+    }
+
+    // `if let s = expr as Enum.{ ... }` binds the value once into a local
+    // and matches every variant.
+    let drawing = Drawing(primary = Shape.Rect(width = 6.0, height = 2.5))
+    if let shape = drawing.primary as Shape.{
+        Circle => println("circle r=", Fixed.from(shape.radius, 1))
+        Rect   => println("rect ", Fixed.from(shape.width, 1), "x", Fixed.from(shape.height, 1))
+        Empty  => println("empty")
+    }
+}
+
+fn area(shape: Shape) -> f64 {
+    return if shape as Shape.{
+        Circle => (shape.radius * shape.radius) * 3.14159
+        Rect   => shape.width * shape.height
+        Empty  => 0.0
+    }
+}

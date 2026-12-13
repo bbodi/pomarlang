@@ -1,0 +1,45 @@
+// std/os: pipe, readable, pid; a thread writing to the pipe
+import "std/os"
+import "std/thread"
+
+own struct Writer { file: own os::File }
+
+// writes after a moment and closes its end
+fn write_later(w: own Writer) -> int {
+    let own file = own w.file
+    os::sleep(0.05)
+    os::write(&mut file, "x") orelse panic("write")
+    os::close(own file)
+    return 1
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    println("pid ok ", os::pid() > 0)
+
+    let own pipe = os::Pipe() orelse err { panic("pipe failed") }
+    let mut buf  = Array[u8].with_len(&mut memory, 16)
+    println("empty readable ", os::readable(&pipe.read))
+    os::write(&mut pipe.write, "hi") orelse panic("write failed")
+    println("readable after write ", os::readable(&pipe.read))
+    let first_count = os::read(&mut pipe.read, &mut buf) orelse err { panic("read failed") }
+    println("read ", first_count, " ", Str.from_bytes(buf.slice(0, first_count)))
+    println("drained readable ", os::readable(&pipe.read))
+
+    // the writer on a thread: readable turns true when it has written, and stays true once it has closed
+    let own writer_thread = #alloc thread::spawn(write_later, own Writer(file = own pipe.write))
+    let mut waited        = 0
+    while not os::readable(&pipe.read) {
+        os::sleep(0.001)
+        set waited += 1
+    }
+    println("waited ", waited > 0)
+    let thread_count = os::read(&mut pipe.read, &mut buf) orelse err { panic("read failed") }
+    println("from thread ", Str.from_bytes(buf.slice(0, thread_count)))
+    thread::join(own writer_thread)
+    println("closed readable ", os::readable(&pipe.read))
+    let end = os::read(&mut pipe.read, &mut buf) orelse err { panic("read failed") }
+    println("end ", end)
+    os::close(own pipe.read)
+}

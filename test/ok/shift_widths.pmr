@@ -1,0 +1,80 @@
+// Shifts by 0 and by width-1 at every width, the count's type, and the type of the result (the left operand's).
+fn main() {
+    let one16: u16 = 1
+    let top16: u16 = 32768
+    println("u16 ", one16 << 0, " ", one16 << 15, " ", top16 >> 15, " ", top16 >> 0)
+    println("u16 logical ", 0xff00 >> 8, " ", #cast(u16, 65535) >> 1)
+    let all16: u16 = 65535
+    println("u16 all ", all16 >> 1, " ", all16 >> 15)
+
+    let one_i8: i8 = 1
+    let max_i8: i8 = 127
+    println("i8 ", one_i8 << 0, " ", one_i8 << 6, " ", max_i8 >> 7, " ", max_i8 >> 0)
+    let half_i8: i8 = 64
+    println("i8 more ", half_i8 >> 6, " ", half_i8 >> 0)
+    let a16: i16 = 1
+    let b16: i16 = 32767
+    println("i16 ", a16 << 0, " ", a16 << 14, " ", b16 >> 15, " ", b16 >> 0)
+    let a32: i32 = 1
+    let b32: i32 = 2147483647
+    println("i32 ", a32 << 0, " ", a32 << 30, " ", b32 >> 31, " ", b32 >> 0)
+    let a64: i64 = 1
+    let b64: i64 = 9223372036854775807
+    println("i64 ", a64 << 0, " ", a64 << 62, " ", b64 >> 63, " ", b64 >> 0)
+
+    // shifting by 0 keeps negative values as they are
+    let min_i8: i8       = -128
+    let minus_one_i8: i8 = -1
+    let n16: i16         = -32768
+    let n32: i32         = -2147483648
+    let n64: i64         = -9223372036854775807 - 1
+    println(
+        "negative by 0 ",
+        min_i8 >> 0,
+        " ",
+        minus_one_i8 >> 0,
+        " ",
+        minus_one_i8 << 0,
+        " ",
+        n16 >> 0,
+        " ",
+        n32 >> 0,
+        " ",
+        n64 >> 0,
+        " ",
+        n64 << 0,
+    )
+
+    // unsigned right shifts are logical
+    let u32max: u32 = 4294967295
+    let u64max: u64 = 18446744073709551615
+    println("logical ", u32max >> 31, " ", u32max >> 1, " ", u64max >> 63, " ", u64max >> 1)
+    let x64: u64 = 1
+    println("u64 ", x64 << 63, " ", (x64 << 63) >> 63)
+
+    // the count may be any integer type; the result keeps the left type (#bitcast checks the size)
+    let c_u64: u64 = 7
+    let c_i32: i32 = 7
+    let c_u8: u8   = 7
+    let c_i8: i8   = 7
+    let ones8: u8  = 1
+    println("u8 << u64 ", #bitcast(u8, ones8 << c_u64))
+    println("u8 << i32 ", #bitcast(u8, ones8 << c_i32))
+    println("u8 << i8 ",  #bitcast(u8, ones8 << c_i8))
+    let hi8: u8 = 128
+    println("u8 >> u8 ",  #bitcast(u8, hi8 >> c_u8))
+    println("i16 << u8 ", #bitcast(i16, a16 << c_u8))
+    println("u64 >> u8 ", #bitcast(u64, u64max >> c_u8))
+    println("i32 >> i8 ", #bitcast(i32, b32 >> c_i8))
+    let wide = 1
+    println("int << u8 ", #bitcast(i64, wide << c_u8))
+
+    // a literal on the left takes the context's type
+    let r: u8        = 1 << 7
+    let top_bit: u32 = 1 << 31
+    println("literal ", r, " ", top_bit)
+
+    // a shifted value converts back
+    let packed: u16 = 0xabcd
+    println("bytes ", u8(packed >> 8), " ", u8(packed & 0xff))
+}

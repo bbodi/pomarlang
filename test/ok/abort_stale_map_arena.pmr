@@ -1,0 +1,11 @@
+// A pointer to a Map value kept across a put that grows the Map traps at its next read, in an arena too.
+#alloc fn main() {
+    let mut store_arena = #alloc mem::Arena.create(64 * mem::KB, name = "store")
+    let mut store       = mut store_arena.allocator()
+    let mut table       = Map[int, int].with_cap(&mut store, 1)
+    set table[1] = 5
+    let first    = &mut table[1]
+    println(*first)
+    for key in 2..100 { mut table.put(&mut store, key, key) }
+    println(*first)
+}

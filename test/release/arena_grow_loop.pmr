@@ -1,0 +1,20 @@
+// Growing an Array in a loop and freeing the arena each round: the arena never holds more than in round 0.
+#alloc fn main() {
+    let mut loop_arena = #alloc mem::Arena.create(64 * mem::KB, name = "loop")
+    let mut memory     = mut loop_arena.allocator()
+    let mut first_peak = 0
+    for i in 0..1000 {
+        let mut a = Array[int].with_cap(&mut memory, 1)
+        for j in 0..64 {
+            if a.len() == a.cap() {
+                mut a.grow(&mut memory, 2 * a.cap())
+            }
+            push(&mut a, &mut memory, j)
+        }
+        if i == 0 {
+            set first_peak = loop_arena.usage().peak
+        }
+        mut loop_arena.free_all()
+    }
+    println("peak grew by ", loop_arena.usage().peak - first_peak, ", used ", loop_arena.usage().used)
+}

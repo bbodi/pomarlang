@@ -1,0 +1,84 @@
+// An untyped constant arm of an if let or an if x as V takes the number type of the other arm, as with if:
+// on a ?i32 the value is an i32 whichever arm holds the constant.
+enum Shape { Empty, Circle { radius: i32 }, Square { side: f32 } }
+
+fn width(value: i32) -> i32 { return value }
+fn scale(value: f32) -> f32 { return value }
+
+fn let_then_typed(first: ?i32) -> i32 {
+    let found_width = if let found = first {
+        found
+    } else {
+        7
+    }
+    return width(found_width)
+}
+
+fn let_else_typed(first: ?i32, other: i32) -> i32 {
+    let found_width = if let found = first {
+        7
+    } else {
+        other
+    }
+    return width(found_width)
+}
+
+fn as_then_typed(shape: Shape) -> i32 {
+    let radius = if shape as Shape.Circle {
+        shape.radius
+    } else {
+        7
+    }
+    return width(radius)
+}
+
+fn as_else_typed(shape: Shape, other: i32) -> i32 {
+    let radius = if shape as Shape.Circle {
+        7
+    } else {
+        other
+    }
+    return width(radius)
+}
+
+fn as_float(shape: Shape) -> f32 {
+    let side = if shape as Shape.Square {
+        shape.side
+    } else {
+        0.5
+    }
+    return scale(side)
+}
+
+// a chain: the constant first, the typed arm deeper in the else
+fn chain(first: ?i32, second: ?i32) -> i32 {
+    let chosen = if let found = first {
+        1
+    } else if let other = second {
+        other
+    } else {
+        3
+    }
+    return width(chosen)
+}
+
+// both arms constant: int, as for if
+fn both_constant(first: ?i32) -> int {
+    let chosen = if let found = first {
+        1
+    } else {
+        2
+    }
+    return chosen * 1000000000000
+}
+
+fn main() {
+    let circle = Shape.Circle(radius = 4)
+    println(let_then_typed(some(5)), " ", let_then_typed(none))
+    println(let_else_typed(some(5), 2), " ", let_else_typed(none, 2))
+    println(as_then_typed(circle), " ", as_then_typed(Shape.Empty))
+    println(as_else_typed(circle, 2), " ", as_else_typed(Shape.Empty, 2))
+    println(as_float(Shape.Square(side = 1.5)), " ", as_float(Shape.Empty))
+    println(chain(some(9), some(8)), " ", chain(none, some(8)), " ", chain(none, none))
+    println(both_constant(none))
+}

@@ -1,0 +1,38 @@
+import "../pomarc/pomarc"
+
+#alloc fn test_idle_checks_each_changed_root_once() {
+    let mut arena  = #alloc mem::Arena.create(8 * mem::MB, name = "messages")
+    let mut memory = mut arena.allocator()
+    let mut server = Server(&mut memory, "std")
+    let first  = """{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr","text":"fn first() {}"}}}"""
+    let second = """{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///pomar-review/second.pmr","text":"fn second() {}"}}}"""
+    let edit   = """{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr"},"contentChanges":[{"text":"fn first() { missing() }"}]}}"""
+    handle(&mut memory, &mut memory, &mut server, first)
+    handle(&mut memory, &mut memory, &mut server, second)
+    handle(&mut memory, &mut memory, &mut server, edit)
+    let answers = idle(&mut memory, &mut server)
+    assert(answers.len() == 2)
+    assert(answers.contains_where({ answer => answer.contains("first.pmr") and answer.contains("missing") }))
+    assert(answers.contains_where({ answer => answer.contains("second.pmr") }))
+    assert(idle(&mut memory, &mut server).is_empty())
+    handle(&mut memory, &mut memory, &mut server, edit)
+    assert(idle(&mut memory, &mut server).is_empty())
+    let undo = """{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr"},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":" "},{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"text":""}]}}"""
+    handle(&mut memory, &mut memory, &mut server, undo)
+    assert(idle(&mut memory, &mut server).is_empty())
+    pomarc::overlay_drop("/pomar-review/first.pmr")
+    pomarc::overlay_drop("/pomar-review/second.pmr")
+}
+
+// A test-only module (no flow.pmr beside it) resolves its imports from the project's main folder.
+#alloc fn test_test_only_module_finds_its_project() {
+    let mut arena  = #alloc mem::Arena.create(8 * mem::MB, name = "roots")
+    let mut memory = mut arena.allocator()
+    let mut server = Server(&mut memory, "std")
+    let cwd      = os::cwd(&mut memory) orelse panic("no cwd")
+    let project  = slashpath::join(&mut memory, cwd, "test/project_blackbox")
+    let document = slashpath::join(&mut memory, project, "tests/flow_test.pmr")
+    let root     = Root.project(&mut memory, &mut server, document)
+    assert(root.file == document)
+    assert(root.dir == some(project))
+}

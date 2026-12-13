@@ -1,0 +1,57 @@
+// a list of runtime values, and a local [N]T, are memory of the frame: a []T of them does not leave the function
+struct Request { parts: []Str }
+error Bad      { code: int }
+#unsafe let mut KEPT: []Str = []
+// a global is constant data: it cannot hold what a call that runs code gives
+let STARTED: []Str = [started(), "x"]               // error: must be a compile-time constant
+let NAMED          = Request(parts = [started()])   // error: must be a compile-time constant
+let POINTED: *Str  = &started()                     // error: must be a compile-time constant
+
+#unsafe let mut tick = 0
+fn started() -> Str {
+    #unsafe set tick += 1
+    return "s"
+}
+
+fn listed(root: Str) -> []Str {
+    return [root, "bin"]   // error: this points into a local variable, which ends with the function
+}
+
+fn local_array(depth: int) -> []int {
+    let pair = [depth, 2]
+    return pair   // error: this points into a local variable, which ends with the function
+}
+
+fn in_a_field(root: Str) -> Request {
+    return Request(parts = [root, "etc"])   // error: this points into a local variable, which ends with the function
+}
+
+fn chosen(root: Str, deep: bool) -> []Str {
+    return if deep then [root] else ["a", "b"]   // error: this points into a local variable, which ends with the function
+}
+
+fn maybe(depth: int) -> ?[]int {
+    return [depth, 1]   // error: this points into a local variable, which ends with the function
+}
+
+fn either(depth: int) -> []int | Bad {
+    return [depth, 2]   // error: this points into a local variable, which ends with the function
+}
+
+fn maybe_either(depth: int) -> ?([]int | Bad) {
+    return [depth, 3]   // error: this points into a local variable, which ends with the function
+}
+
+fn either_maybe(depth: int) -> (?[]int) | Bad {
+    return [depth, 4]   // error: this points into a local variable, which ends with the function
+}
+
+fn stored(root: Str) {
+    #unsafe set KEPT = [root, "x"]   // error: a pointer into a local variable cannot be stored here: it would outlive the function
+}
+
+fn through(request: *mut Request, root: Str) {
+    set request.parts = [root]   // error: a pointer into a local variable cannot be stored here: it would outlive the function
+}
+
+fn main() {}

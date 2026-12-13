@@ -1,0 +1,211 @@
+// Fragment shaders on the terminal, two pixels a cell with tui::draw_shader: a ray-marched torus turning above a
+// checkered floor, a tunnel, and a plasma. Smoothest with --release, in a terminal with 24-bit colors.
+//
+//     build/pomar run examples/tui/shader.pmr --release
+//
+// 1 2 3 pick a scene, m, space or tab go to the next, q, esc or ctrl+c quit.
+import "./theme"
+import "std/math"
+import "std/tui"
+
+use tui
+
+enum Scene { Torus, Tunnel, Plasma }
+
+// Frames counted over the last second, for the rate shown.
+struct Meter { frames: int, since: f64, fps: int }
+
+struct App { scene: Scene, meter: Meter }
+
+// What a pixel's color depends on besides its place: the picture's size in pixels and the torus's turn.
+struct View { w: f64, h: f64, sin_a: f64, cos_a: f64, sin_b: f64, cos_b: f64 }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, mouse = false) orelse err {
+        eprintln("shader: ", err.why)
+        return
+    }
+    let mut app = App(scene = Scene.Torus, meter = Meter(frames = 0, since = 0.0, fps = 0))
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    if pressed(mut frame, Key.Digit1) {
+        set app.scene = Scene.Torus
+    }
+    if pressed(mut frame, Key.Digit2) {
+        set app.scene = Scene.Tunnel
+    }
+    if pressed(mut frame, Key.Digit3) {
+        set app.scene = Scene.Plasma
+    }
+    if pressed(mut frame, Key.M) or pressed(mut frame, Key.Space) or pressed(mut frame, Key.Tab) {
+        set app.scene = Scene((int(app.scene) + 1) % #enum_count(Scene))
+    }
+    animate(mut frame, fps = 60)
+    count_frame(&mut app.meter, frame.time)
+    let area  = frame.area
+    let stage = Rect(x = 0, y = 0, w = area.w, h = max(area.h - 1, 1))
+    let time  = frame.time
+    let view  = View(
+        w     = f64(stage.w),
+        h     = f64(stage.h * 2),
+        sin_a = sin(time * 0.7),
+        cos_a = cos(time * 0.7),
+        sin_b = sin(time * 1.1),
+        cos_b = cos(time * 1.1),
+    )
+    if app.scene as Scene.{
+        Torus  => draw_shader(mut frame, stage, { x, y, now => torus(view, f64(x), f64(y), now) })
+        Tunnel => draw_shader(mut frame, stage, { x, y, now => tunnel(view, f64(x), f64(y), now) })
+        Plasma => draw_shader(mut frame, stage, { x, y, now => plasma(view, f64(x), f64(y), now) })
+    }
+    footer(mut allocator, mut frame, app, stage)
+    return false
+}
+
+fn count_frame(meter: *mut Meter, time: f64) {
+    set meter.frames += 1
+    if (time - meter.since) >= 1.0 {
+        set meter.fps    = meter.frames
+        set meter.frames = 0
+        set meter.since  = time
+    }
+}
+
+fn footer(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, stage: Rect) {
+    let y = frame.area.h - 1
+    if y <= 0 then return
+    fill(mut frame, Rect(x = 0, y = y, w = frame.area.w, h = 1), Style().bg(theme::bar()).fg(RESET))
+    let name = if app.scene as Scene.{
+        Torus  => "torus"
+        Tunnel => "tunnel"
+        Plasma => "plasma"
+    }
+    let x    = badge(mut frame, 0, y, "shader", style = Style().fg(theme::cream()).bg(theme::purple()).bold())
+    let info = fmt(mut allocator, " ${name} · ${stage.w}×${stage.h * 2} px · ${app.meter.fps} fps")
+    tui::put(mut frame, x, y, info, style = theme::colored(theme::text()))
+    let keys = ["1-3", "scene", "space", "next", "q", "quit"]
+    // "1-3 scene • space next • q quit" is 31 cells
+    help(
+        mut frame,
+        Rect(x = frame.area.w - 32, y = y, w = 32, h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+}
+
+// ---- the shaders ----
+
+// a color from channels of 0 to 1
+fn shade(red: f64, green: f64, blue: f64) -> u32 {
+    return rgb(
+        int(clamp(red, 0.0, 1.0) * 255.0),
+        int(clamp(green, 0.0, 1.0) * 255.0),
+        int(clamp(blue, 0.0, 1.0) * 255.0),
+    )
+}
+
+// four waves of the pixel's place and the time, summed, as a hue
+fn plasma(view: View, x: f64, y: f64, time: f64) -> u32 {
+    let u     = x / view.h
+    let v     = y / view.h
+    let value = sin((u * 6.0) + time) +
+        sin(((v * 5.0) - time) * 1.3) +
+        sin(((u + v) * 4.0) + (time * 0.7)) +
+        sin((hypot((u - 0.9) - sin(time * 0.5), v - 0.5) * 9.0) - (time * 2.0))
+    let angle = value * math::PI
+    return shade(0.5 + (0.5 * sin(angle)), 0.5 + (0.5 * sin(angle + 2.1)), 0.5 + (0.5 * sin(angle + 4.2)))
+}
+
+// a checkered wall around the eye, rushing past, darker with depth
+fn tunnel(view: View, x: f64, y: f64, time: f64) -> u32 {
+    let u        = (x - (view.w / 2.0)) / view.h
+    let v        = (y - (view.h / 2.0)) / view.h
+    let distance = max(0.0001, hypot(u, v))
+    let depth    = (0.3 / distance) + (time * 1.5)
+    let angle    = (atan2(v, u) / math::PI) + (time * 0.1)
+    let check    = (int(floor(depth * 4.0)) + int(floor(angle * 8.0))) & 1
+    let light    = min(1.0, distance * 2.2)
+    let stripe   = 0.5 + (0.5 * sin(depth * 2.0))
+    if check == 1 then return shade(light * 0.2, light * (0.5 + (stripe * 0.4)), light)
+    return shade(light * 0.9, light * 0.25 * stripe, light * 0.6)
+}
+
+// how far a point is from the scene: a torus turned about x then y, over a floor
+fn distance_to(view: View, x: f64, y: f64, z: f64) -> f64 {
+    let y1   = (y * view.cos_a) - (z * view.sin_a)
+    let z1   = (y * view.sin_a) + (z * view.cos_a)
+    let x2   = (x * view.cos_b) + (z1 * view.sin_b)
+    let z2   = (z1 * view.cos_b) - (x * view.sin_b)
+    let ring = hypot(x2, z2) - 1.0
+    let tube = hypot(ring, y1) - 0.38
+    return min(tube, y + 1.3)
+}
+
+// A ray from the eye through the pixel, stepped by the distance to the scene until it hits: the torus in colors
+// that turn around it, the floor in checks, or the sky.
+fn torus(view: View, x: f64, y: f64, time: f64) -> u32 {
+    let across    = (x - (view.w / 2.0)) / view.h
+    let rise      = (((view.h / 2.0) - y) / view.h) - 0.18
+    let length    = sqrt((across * across) + (rise * rise) + 1.96)
+    let ray       = Vec3(x = across / length, y = rise / length, z = 1.4 / length)
+    let travelled = march(view, ray) orelse return shade(0.05 + (rise * 0.1), 0.06 + (rise * 0.15), 0.12 + (rise * 0.3))
+    let hit       = at_distance(ray, travelled)
+    // the surface's normal, from how the distance changes around the hit
+    let nudge    = 0.002
+    let normal_x = distance_to(view, hit.x + nudge, hit.y, hit.z) - distance_to(view, hit.x - nudge, hit.y, hit.z)
+    let normal_y = distance_to(view, hit.x, hit.y + nudge, hit.z) - distance_to(view, hit.x, hit.y - nudge, hit.z)
+    let normal_z = distance_to(view, hit.x, hit.y, hit.z + nudge) - distance_to(view, hit.x, hit.y, hit.z - nudge)
+    let size     = max(0.000001, sqrt((normal_x * normal_x) + (normal_y * normal_y) + (normal_z * normal_z)))
+    let diffuse  = max(0.0, ((normal_x * 0.6) + (normal_y * 0.7) - (normal_z * 0.4)) / size)
+    let fog      = exp(0.0 - (travelled * 0.12))
+    if hit.y < -1.29 {
+        let check = (int(floor(hit.x * 1.5)) + int(floor((hit.z * 1.5) + time))) & 1
+        let light = (if check == 1 then 0.55 else 0.2) * (0.4 + (diffuse * 0.6)) * fog
+        return shade(light * 0.9, light * 0.85, light)
+    }
+    let hue      = atan2(hit.z, hit.x) + time
+    let specular = pow(diffuse, 24.0)
+    return shade(
+        (((0.5 + (0.5 * sin(hue))) * diffuse) + 0.08 + specular) * fog,
+        (((0.5 + (0.5 * sin(hue + 2.1))) * diffuse) + 0.08 + specular) * fog,
+        (((0.5 + (0.5 * sin(hue + 4.2))) * diffuse) + 0.12 + specular) * fog,
+    )
+}
+
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// the point travelled along the ray from the eye, which sits rise and back from the torus
+fn at_distance(ray: Vec3, travelled: f64) -> Vec3 {
+    return Vec3(x = ray.x * travelled, y = (ray.y * travelled) + 0.9, z = (ray.z * travelled) - 4.2)
+}
+
+// how far the ray goes before it touches the scene, none when it misses it in 64 steps or 12 units
+fn march(view: View, ray: Vec3) -> ?f64 {
+    let mut travelled = 0.0
+    for _ in 0..64 {
+        if travelled >= 12.0 then return none
+        let point = at_distance(ray, travelled)
+        let near  = distance_to(view, point.x, point.y, point.z)
+        if near < 0.002 then return some(travelled)
+        set travelled += near
+    }
+    return none
+}

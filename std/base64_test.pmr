@@ -1,0 +1,19 @@
+#alloc fn test_base64_padding_and_binary() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    let plain               = "foobar"
+    let vectors: Array[Str] = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    for i, expected in vectors {
+        let prefix = plain.slice(0, i)
+        assert(encode(prefix, &mut memory) == expected)
+        let bytes = decode(expected, &mut memory) orelse panic("valid base64 rejected")
+        assert(Str.from_bytes(bytes) == prefix)
+    }
+    let bytes: [3]u8 = [0xFB, 0xFF, 0xFF]
+    assert(encode(bytes, &mut memory) == "+///")
+    for invalid in ["AA", "A===", "====", "=AAA", "AA=A", "AA?A", "A AA", "AB==", "AAB="] {
+        if let _ = decode(invalid, &mut memory) {
+            panic("accepted ", invalid)
+        }
+    }
+}

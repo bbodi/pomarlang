@@ -1,0 +1,55 @@
+// A value or an error, T | E, is own by what it holds, as ?T is. One of plain parts is a plain value: bound with let,
+// handled with orelse and if let with no own, kept in a plain struct, copied. One that holds an own
+// part is own and says so.
+error Odd { number: int }
+own struct Ticket { number: int }
+
+fn redeem(ticket: own Ticket) -> int {
+    let number = ticket.number
+    #unsafe forget(own ticket)
+    return number
+}
+
+fn half(number: int) -> int | Odd {
+    if number % 2 != 0 then return Odd(number = number)
+    return number / 2
+}
+
+fn Ticket.issue(number: int) -> own Ticket | Odd {
+    if number % 2 != 0 then return Odd(number = number)
+    return Ticket(number = number)
+}
+
+struct Answer { asked: int, half: int | Odd }
+
+fn show(result: int | Odd) {
+    if let value = result {
+        println("half ${value}")
+    } else failure {
+        println("odd ${failure.number}")
+    }
+}
+
+fn main() {
+    let first = half(8)
+    let value = first orelse panic("8 is even")
+    println("value ${value}")
+
+    let second = half(3)
+    let copy   = second   // a copy, both are read
+    show(second)
+    show(copy)
+
+    let answer = Answer(asked = 6, half = half(6))
+    show(answer.half)
+    show(answer.half)
+
+    let own held = Ticket.issue(4)
+    let own kept = own held orelse panic("4 is even")
+    println("ticket ${redeem(own kept)}")
+    if let lost = Ticket.issue(5) {
+        println("ticket ${redeem(own lost)}")
+    } else failure {
+        println("odd ${failure.number}")
+    }
+}

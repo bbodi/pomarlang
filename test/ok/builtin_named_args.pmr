@@ -1,0 +1,26 @@
+// A builtin takes named arguments as any function does, by the names of its std declaration (test/err has the bare calls).
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let seen = {
+        let mut made = Map[int, bool].with_cap(&mut memory, 1)
+        let _        = mut made.put(&mut memory, 1, val = true)
+        let _        = mut made.put(&mut memory, key = 2, val = false)
+        let _        = mut made.put(&mut memory, 1, val = false)
+        made
+    }
+    let mut full = Map[int, bool].with_cap(&mut memory, 0)
+    let tried    = mut full.try_put(key = 3, val = true)
+    let items = {
+        let mut made = Array[int].with_cap(&mut memory, 1)
+        mut made.push(&mut memory, x = 3)
+        mut made.push(&mut memory, x = 4)
+        made
+    }
+    let text = {
+        let mut made = String.with_cap(&mut memory, 1)
+        mut made.push(&mut memory, byte = c'a')
+        made
+    }
+    println(seen[1], " ", seen[2], " ", tried, " ", seen.len(), " ", items[0], items[1], " ", text)
+}

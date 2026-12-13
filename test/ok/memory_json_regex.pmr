@@ -1,0 +1,38 @@
+import "std/json"
+import "std/regex"
+
+#alloc fn main() {
+    let mut tiny_arena = #alloc mem::Arena.create(64, name = "tiny")
+    let mut tiny       = mut tiny_arena.allocator()
+    if let value = json::Value.parse(&mut tiny, "[1,2,3]") {
+        panic("JSON unexpectedly fit in a tiny memory")
+    } else failure {
+        assert(failure.why == "JSON does not fit in the allocator")
+    }
+    mut tiny_arena.free_all()
+    if let expression = regex::Regex.compile(&mut tiny, "a(b|c)+") {
+        panic("regex unexpectedly fit in a tiny memory")
+    } else failure {
+        assert(failure.why == "expression does not fit in the allocator")
+    }
+
+    // Printing a Value streams into the writer even when the only memory is full.
+    mut tiny_arena.free_all()
+    let full = Array[u8].with_len(&mut tiny, 64)
+    assert(full.len() == 64)
+    let printable: json::Value = json::Value.Text("no allocation")
+    println(printable)
+
+    let mut temporary_memory_arena = #alloc mem::Arena.create(16 * mem::KB, name = "temporary_memory")
+    let mut temporary_memory       = mut temporary_memory_arena.allocator()
+    for cycle in 0..10000 {
+        let value = json::Value.parse(&mut temporary_memory, "{\"items\":[1,2,3],\"name\":\"a\\nb\"}") orelse err {
+            panic(err.why)
+        }
+        assert(value.len() == 2)
+        let expression = regex::Regex.compile(&mut temporary_memory, "(?i)[a-z]+") orelse err { panic(err.why) }
+        assert(expression.is_match(&mut temporary_memory, "ABC"))
+        mut temporary_memory_arena.free_all()
+    }
+    println("checked memories and 10000 resets")
+}

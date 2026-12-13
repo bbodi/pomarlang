@@ -1,0 +1,134 @@
+// for mut x in a, no mark on a: x is the loop's writable copy of an element, to write through the *mut it holds.
+// The array itself is only read; for mut slot in &mut a stays the way to change a cell.
+import "std/thread"
+
+struct Group {
+    distance: int,
+}
+
+struct Band {
+    first: int,
+    group: *mut Group,
+}
+
+struct Holder {
+    groups: Array[*mut Group],
+    table:  Map[int, *mut Group],
+    bands:  Array[Band],
+    maybe:  Array[?*mut Group],
+    views:  Array[[]mut int],
+    queue:  thread::Channel[*mut Group],
+}
+
+fn add(group: *mut Group, amount: int) {
+    set group.distance += amount
+}
+
+fn widen(mut band: Band) {
+    set band.first *= 2   // widen's own copy
+    set band.group.distance += band.first
+}
+
+fn through_holder(holder: *mut Holder) {
+    for mut group in holder.groups {
+        set group.distance += 1
+        add(mut group, 10)
+    }
+    for i, mut group in holder.groups {
+        set group.distance += i * 100
+    }
+    for key, mut group in holder.table {
+        set group.distance += key
+    }
+    for mut band in holder.bands {
+        set band.group.distance += band.first
+        add(mut band.group, 3)
+        widen(mut band)   // the copy lends its *mut to a mut parameter
+    }
+    for mut view in holder.views {
+        let mut writable = view   // a view the copy holds is written through a let mut of it
+        set writable[0] += 1
+    }
+    for mut slot in holder.maybe {
+        if let mut group = slot {
+            set group.distance += 5000
+        }
+    }
+}
+
+fn through_fixed(groups: *mut [2]*mut Group) {
+    for mut group in groups {
+        set group.distance += 20000
+    }
+}
+
+fn through_view(mut groups: []mut *mut Group) {
+    for mut group in groups {
+        set group.distance += 300000
+    }
+}
+
+fn through_channel(queue: *mut thread::Channel[*mut Group]) {
+    for mut group in queue {
+        set group.distance += 4000000
+    }
+}
+
+// a Channel is received from, so a read-only place still lends the message's *mut
+fn through_read_only_channel(reader: *Holder, queue: *thread::Channel[*mut Group], holder: *mut Holder) {
+    for mut group in reader.queue { set group.distance += 1 }
+    for mut group in queue { set group.distance += 1 }
+    let kept = holder.queue
+    for mut group in kept { set group.distance += 1 }
+}
+
+fn run(memory: *mut mem::Allocator, near: *mut Group, far: *mut Group) {
+    let mut holder = Holder(
+        groups = Array[*mut Group].with_cap(mut memory, 2),
+        table  = Map[int, *mut Group].with_cap(mut memory, 4),
+        bands  = Array[Band].with_cap(mut memory, 1),
+        maybe  = Array[?*mut Group].with_cap(mut memory, 2),
+        views  = Array[[]mut int].with_cap(mut memory, 1),
+        queue  = thread::Channel[*mut Group].make(mut memory, 4),
+    )
+    let mut counts = Array[int].with_cap(mut memory, 2)
+    mut counts.push(mut memory, 40)
+    mut counts.push(mut memory, 2)
+    mut holder.views.push(mut memory, mut counts.slice(0, 2))
+    mut holder.groups.push(mut memory, near)
+    mut holder.groups.push(mut memory, far)
+    mut holder.table.put(mut memory, 7, far)
+    mut holder.bands.push(mut memory, Band(first = 1000, group = near))
+    mut holder.maybe.push(mut memory, none)
+    mut holder.maybe.push(mut memory, some(far))
+    through_holder(&mut holder)
+    holder.queue.send(mut near)
+    holder.queue.send(mut far)
+    holder.queue.send(mut near)
+    holder.queue.close()
+    through_read_only_channel(&holder, &holder.queue, &mut holder)
+    println(near.distance, " ", far.distance, " ", counts[0])
+
+    let mut pair = [2]*mut Group[near, far]
+    through_fixed(&mut pair)
+    through_view(&mut pair)
+    println(near.distance, " ", far.distance)
+
+    let mut queue = thread::Channel[*mut Group].make(mut memory, 2)
+    queue.send(mut near)
+    queue.send(mut far)
+    queue.close()
+    through_channel(&mut queue)
+    println(near.distance, " ", far.distance)
+
+    // the copy changes nothing in the array: both cells still hold the pointers put in
+    println(holder.groups[0] == near, " ", holder.groups[1] == far)
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(64 * mem::KB, name = "for_mut_copy")
+    let mut memory = mut arena.allocator()
+    let mut near   = Group(distance = 0)
+    let mut far    = Group(distance = 0)
+    run(&mut memory, &mut near, &mut far)
+}

@@ -1,0 +1,58 @@
+// set m[k] = v through a *mut Map makes the key, as on the Map itself
+struct Bag { counts: Map[Str, int], items: Array[int] }
+
+fn put_new(counts: *mut Map[Str, int], key: Str, value: int) {
+    set counts[key] = value
+}
+
+fn bump(counts: *mut Map[Str, int], key: Str) {
+    set counts[key] += 1
+}
+
+fn read(counts: *Map[Str, int], key: Str) -> int {
+    return counts[key]
+}
+
+fn put_field(bag: *mut Bag, key: Str, value: int) {
+    set bag.counts[key] = value
+}
+
+fn put_behind(outer: *mut *mut Map[Str, int], key: Str, value: int) {
+    let mut inner = *outer
+    set inner[key] = value
+}
+
+fn set_item(items: *mut Array[int], slot: int, value: int) {
+    set items[slot] = value
+    set items[slot] += 1
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut counts    = Map[Str, int].with_cap(&mut allocator, 16)
+    put_new(&mut counts, "a", 1)
+    put_new(&mut counts, "b", 2)
+    put_new(&mut counts, "a", 5)
+    bump(&mut counts, "b")
+    println(read(counts, "a"), " ", read(counts, "b"), " ", counts.len())
+    let mut direct = &mut counts
+    set direct["c"] = 7
+    set direct["c"] += 1
+    println(counts["c"])
+    let mut outer = &mut direct
+    put_behind(mut outer, "d", 9)
+    println(counts["d"], " ", counts.len())
+    set direct[{
+        set direct["inner"] = 10
+        "outer"
+    }] = 11
+    println(counts["inner"], " ", counts["outer"])
+    let mut bag = Bag(
+        counts = Map[Str, int].with_cap(&mut allocator, 8),
+        items  = Array[int].with_len(&mut allocator, 3),
+    )
+    put_field(&mut bag, "x", 3)
+    set_item(&mut bag.items, 1, 40)
+    println(bag.counts["x"], " ", bag.items[1])
+}

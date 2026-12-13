@@ -1,0 +1,124 @@
+// A package installer: packages install one by one under a spinner, each finished one joins the log above with a
+// check mark, and a gradient bar eases toward the count.
+//
+//     build/pomar run examples/tui/install.pmr
+import "./theme"
+import "std/os"
+import "std/rand"
+import "std/tui"
+import "std/utf8"
+
+use tui
+
+let PACKAGES: Array[Str] = [
+    "vegeutils",      "libgardening",   "currykit",                                  "spicerack",     "fullenglish",     "eggy",
+    "bad-kitty",      "chai",           "hojicha",                                   "libtacos",      "babys-monads",    "libpurring",
+    "currywurst-dev", "xmodmeow",       "licorice-utils",                            "cashew-apple",  "rock-lobster",    "standmixer",
+    "coffee-CUPS",    "libesszet",      "zeichenorientierte-benutzerschnittstellen", "schnurrkit",    "old-socks-devel",
+    "jalapeño",       "molasses-utils", "xkohlrabi",                                 "party-gherkin", "snow-peas",       "libyuzu",
+]
+
+struct App {
+    current: int,
+    // when the current package started and how long it takes
+    began:    f64,
+    takes:    f64,
+    shown:    f64,
+    rng:      rand::Rng,
+    start:    f64,
+    finished: f64,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, mouse = false) orelse err {
+        eprintln("install: ", err.why)
+        return
+    }
+    let now = os::now()
+    let mut app = App(
+        current  = 0,
+        began    = now,
+        takes    = 0.5,
+        shown    = 0.0,
+        rng      = rand::Rng(42),
+        start    = now,
+        finished = 0.0,
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = some(1.0 / 30.0))
+        tick(&mut app)
+        let quit = draw(&mut frame_memory, &mut frame, &app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn tick(app: *mut App) {
+    let now   = os::now()
+    let total = len(PACKAGES)
+    if (app.current < total) and ((now - app.began) >= app.takes) {
+        set app.current += 1
+        set app.began = now
+        set app.takes = rand::float_range(&mut app.rng, 0.15, 0.9)
+        if app.current == total {
+            set app.finished = now
+        }
+    }
+    // the bar follows the count with a spring's ease
+    let target = f64(app.current) / f64(total)
+    set app.shown += (target - app.shown) * 0.18
+}
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) -> bool {
+    let total = len(PACKAGES)
+    let now   = os::now()
+    let area  = inset(frame.area, 1)
+    let done  = app.current == total
+    // the log: the last ones that fit above the status line
+    let room = max(area.h - 3, 0)
+    let from = max(app.current - room, 0)
+    for i in from..app.current {
+        let y = area.y + (i - from)
+        let x = tui::put(mut frame, area.x, y, "✓ ", style = theme::colored(theme::green()).bold())
+        tui::put(mut frame, x, y, PACKAGES[i], style = theme::colored(theme::text()))
+    }
+    let y = (area.y + area.h) - 2
+    if done {
+        let secs = app.finished - app.start
+        let x    = tui::put(mut frame, area.x, y, "Done! ", style = theme::colored(theme::green()).bold())
+        tui::put(
+            mut frame,
+            x,
+            y,
+            fmt(mut allocator, "Installed ", total, " packages in ", Fixed.from(secs, 1), "s. Press q to leave."),
+            style = theme::colored(theme::dim()),
+        )
+    } else {
+        let x  = spinner(mut frame, area.x, y, Spinner.Dot, now - app.start, style = theme::colored(theme::pink()))
+        let x2 = tui::put(mut frame, x + 1, y, "Installing ", style = theme::colored(theme::dim()))
+        // the name types itself in
+        let name  = PACKAGES[app.current]
+        let typed = min(int(((now - app.began) * 60.0)), name.len())
+        tui::put(mut frame, x2, y, utf8::truncate(name, typed), style = theme::colored(theme::pink()).bold())
+    }
+    let count = fmt(mut allocator, " ", app.current, "/", total)
+    let pad   = str_width(count)
+    let w     = min(area.w - pad, 60)
+    gauge(
+        mut frame,
+        Rect(x = area.x, y = y + 1, w = w, h = 1),
+        app.shown,
+        style        = theme::colored(theme::indigo()),
+        gradient_end = theme::pink(),
+    )
+    tui::put(mut frame, area.x + w, y + 1, count, style = theme::colored(theme::dim()))
+    return pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc)
+}

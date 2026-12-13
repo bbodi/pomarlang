@@ -1,0 +1,334 @@
+// pomar-lsp: a language server for pomarlang, on stdin and stdout.
+//
+//     pomar build tools/lsp/lsp.pmr -o pomar-lsp --release
+//     pomar-lsp [--std dir] [--version] [--help]
+//
+// It answers hover, definition, type definition, references, highlights, rename, completion, signature
+// help, document and workspace symbols, formatting, folding, inlay hints (the types of lets that write
+// none) and semantic tokens (highlighting by what each name is, comments and literals too: no grammar
+// needed). Quick fixes: parentheses for mixed operators, let mut, let own, the &mut or mut a call wants (mut x.f()
+// on a receiver, (&mut x).f() rewritten so, #unsafe before a global's mut, a mut dropped where nothing is written),
+// a name misspelt, a std import, or an explicit mutation mark. A _test
+// file has code lenses that run its tests. Each open file's errors come as you type, checked from the main file of
+// its project, so a module sees all its users.
+//
+// std is POMAR_STD, else --std, else a std folder beside or above this program, else the one of the
+// pomar on PATH.
+//
+// Neovim, for one:
+//
+//     vim.filetype.add({ extension = { pmr = "pomar" } })
+//     vim.lsp.config("pomar", { cmd = { "pomar-lsp" }, filetypes = { "pomar" }, root_markers = { ".git" } })
+//     vim.lsp.enable("pomar")
+//
+// Mutable variables and the keywords mut, set and own carry the "modification" modifier, which themes
+// leave uncoloured. To see every write in red:
+//
+//     vim.api.nvim_set_hl(0, "@lsp.mod.modification.pomar", { fg = "#ff5555" })
+//
+// or in VS Code, "editor.semanticTokenColorCustomizations": { "rules": { "*.modification": "#ff5555" } }.
+//
+// #alloc, and a name that is an arena, a heap or an Allocator, carry the "memory" modifier. To see
+// that memory in blue: vim.api.nvim_set_hl(0, "@lsp.mod.memory.pomar", { fg = "#5555ff" }), or
+// "editor.semanticTokenColorCustomizations": { "rules": { "*.memory": "#5555ff" } }.
+//
+// Each message is read, answered and forgotten in an arena of its own; server.pmr and the other files of
+// this module (the folder lsp/ is one module, as lsp.pmr names it) do the answering.
+import "std/json"
+import "std/os"
+import "std/heap"
+import "../pomarc/pomarc"
+import "std/path"        // only for a link target, which is written the way this OS writes it
+import "std/slashpath"   // the server keeps every path with '/' (kept_path), as pomarc splits on '/'
+
+// A message body past this is not read: the 64 MB message arena holds the body, its JSON tree and the answers.
+let MAX_BODY = 16 * mem::MB
+
+// How long a change waits for more typing before its check: 6 looks, 5 ms apart.
+let PAUSE_STEPS = 6
+let PAUSE_STEP  = 0.005
+
+// The file the Makefile gives the compiler as its version too, with its newline: a global is data, so
+// the readers trim it
+let VERSION_RAW = Str.from_bytes(#embed("../../VERSION"))
+
+let USAGE = "usage: pomar-lsp [--std dir]   a language server for pomarlang on stdin and stdout, for an editor to start\n       pomar-lsp --version      print the version\n"
+
+// What has been read from stdin and not yet used: buf[start..end].
+struct Reader { buf: Array[u8], start: int, end: int }
+
+#alloc fn main() {
+    // an editor starts it with no flag; on a terminal it would wait for a message on stdin
+    if os::args().contains("--version") {
+        println("pomar-lsp ${VERSION_RAW.trim()}")
+        os::exit(0)
+    }
+    if os::args().contains("--help") or os::args().contains("-h") {
+        print(USAGE)
+        os::exit(0)
+    }
+    let mut server_memory_arena     = #alloc mem::Arena.create(1 * mem::MB, name = "server_memory")
+    let mut server_memory           = mut server_memory_arena.allocator()
+    let mut documents_heap          = #alloc heap::Heap.create(1 * mem::GB, name = "documents")
+    let mut documents               = mut documents_heap.allocator()
+    let mut messages_arena          = #alloc mem::Arena.create(64 * mem::MB, name = "messages")
+    let mut subprocess_errors_arena = #alloc mem::Arena.create(16 * mem::MB, name = "subprocess_errors")
+    let mut subprocess_errors       = mut subprocess_errors_arena.allocator()
+
+    let mut compiler_arena = #alloc mem::Arena.create(256 * mem::MB, name = "compiler")
+    let mut compiler       = mut compiler_arena.allocator()
+    let mut compiler_bytes = Array[u8].with_len(&mut compiler, 256 * mem::MB)
+    pomarc::set_memory(&mut compiler_bytes) orelse err {
+        panic("cannot initialize compiler memory: ", err)
+    }
+    let mut syntax_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "syntax cache")
+    let mut syntax_memory = mut syntax_arena.allocator()
+    let mut syntax_bytes  = Array[u8].with_len(&mut syntax_memory, 32 * mem::MB)
+    pomarc::set_syntax_memory(&mut syntax_bytes)
+    let std = find_std(&mut server_memory) orelse {
+        eprintln("pomar-lsp: no std folder found; set POMAR_STD or pass --std dir")
+        ""   // the server still runs: what needs no std still answers
+    }
+    let own input       = #unsafe os::File.from_handle(0, "stdin")
+    let own output      = #unsafe os::File.from_handle(1, "stdout")
+    let mut server      = Server(&mut server_memory, std)
+    let mut reader      = Reader(buf = Array[u8].with_len(&mut server_memory, 65536), start = 0, end = 0)
+    let mut test_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "test output")
+    let mut test_memory = mut test_arena.allocator()
+    let mut queue       = Array[QueuedTest].with_cap(&mut documents, 4)
+    let mut connected   = true
+    while connected and not server.exit {
+        if queue.len() == 0 {
+            set connected = receive(
+                &mut server,
+                &mut messages_arena,
+                &mut documents,
+                &mut input,
+                &mut output,
+                &mut reader,
+                &mut queue,
+            )
+            continue
+        }
+        let queued = mut queue.remove_at(0)
+        let test   = TestRun(
+            file = queued.file,
+            name = queued.name,
+            id   = json::Value.parse(&mut test_memory, queued.id) orelse panic("invalid queued request id"),
+        )
+        let replies = if server.shutdown {
+            let mut cancelled = Array[Str].with_cap(&mut test_memory, 1)
+            reply_error(
+                &mut test_memory,
+                &mut cancelled,
+                test.id,
+                ErrorCode.InvalidRequest,
+                "the server is shutting down",
+            )
+            cancelled
+        } else {
+            run_test(&mut test_memory, &mut subprocess_errors, pomar_exe(&mut test_memory, &server), test, {
+                if (reader.start < reader.end) or os::readable(&input) {
+                    set connected = receive(
+                        &mut server,
+                        &mut messages_arena,
+                        &mut documents,
+                        &mut input,
+                        &mut output,
+                        &mut reader,
+                        &mut queue,
+                    )
+                }
+                connected and not server.exit and not server.shutdown
+            })
+        }
+        if connected and not server.exit {
+            send(&mut test_memory, &mut output, replies)
+        }
+        queued.file.free(&mut documents)
+        queued.name.free(&mut documents)
+        queued.id.free(&mut documents)
+        mut test_arena.free_all()
+        mut subprocess_errors_arena.free_all()
+    }
+    os::close(own input)
+    os::close(own output)
+    os::exit(if server.exit and not server.shutdown then 1 else 0)   // an exit with no shutdown before it is 1
+}
+
+// The std folder: see the top of the file. none when there is none.
+fn find_std(allocator: *mut mem::Allocator) -> ?Str {
+    if let std_dir = os::getenv(mut allocator, "POMAR_STD") { return some(absolute(mut allocator, std_dir)) }
+    let args = os::args()
+    for i, arg in args {
+        if (arg == "--std") and ((i + 1) < args.len()) then return some(absolute(mut allocator, args[i + 1]))
+    }
+    if let exe = os::executable(mut allocator) {
+        let mut folder = slashpath::dir(mut allocator, kept_path(mut allocator, exe))
+        for _ in 0..6 {
+            if os::is_file(slashpath::join(mut allocator, folder, "std/core.pmr")) {
+                return some(slashpath::join(mut allocator, folder, "std"))
+            }
+            set folder = slashpath::dir(mut allocator, folder)
+        }
+    } else {}                                                // no path to this program: look on PATH
+    let dirs = os::getenv(mut allocator, "PATH") orelse ""   // no PATH: no folder to look in
+    for dir in dirs.split(if build::WINDOWS then ";" else ":") {
+        let mut pomar = slashpath::join(
+            mut allocator,
+            kept_path(mut allocator, dir),
+            if build::WINDOWS then "pomar.exe" else "pomar",
+        )
+        if not os::is_file(pomar) then continue
+        if os::is_symlink(pomar) {
+            if let target = os::read_link(mut allocator, pomar) {
+                set pomar = if path::is_abs(target) then target else path::join(mut allocator, dir, target)
+            } else {}   // a link that can't be read: its own path
+        }
+        let std = slashpath::join(
+            mut allocator,
+            slashpath::dir(mut allocator, slashpath::dir(mut allocator, absolute(mut allocator, pomar))),
+            "std",
+        )
+        if os::is_file(slashpath::join(mut allocator, std, "core.pmr")) then return some(std)
+    }
+    return none
+}
+
+fn absolute(allocator: *mut mem::Allocator, location: Str) -> Str {
+    return kept_path(mut allocator, os::abs_path(mut allocator, location) orelse location)
+}
+
+// The queue owns these strings across message-arena resets. IDs retain their JSON type and spelling.
+struct QueuedTest { file: Str, name: Str, id: Str }
+
+fn receive(
+    server:    *mut Server,
+    arena:     *mut mem::Arena,
+    documents: *mut mem::Allocator,
+    input:     *mut os::File,
+    output:    *mut os::File,
+    reader:    *mut Reader,
+    queue:     *mut Array[QueuedTest],
+) -> bool {
+    let mut messages = mut arena.allocator()
+    let body = read_message(&mut messages, mut input, mut reader) orelse return false
+    send(&mut messages, mut output, handle(&mut messages, mut documents, mut server, body))
+    if let test = server.test_run {
+        mut queue.push(mut documents, QueuedTest(
+            file = clone(mut documents, test.file),
+            name = clone(mut documents, test.name),
+            id   = clone(mut documents, json::encode(&mut messages, test.id)),
+        ))
+        set server.test_run = none
+    }
+    if (reader.start == reader.end) and
+        not (server.open.contains_where({ open => open.pending }) and more_comes(input)) {
+        send(&mut messages, mut output, idle(&mut messages, mut server))
+    }
+    mut arena.free_all()
+    return true
+}
+
+// Does input have bytes within PAUSE_STEPS * PAUSE_STEP seconds? The end of input counts: the next read sees it.
+fn more_comes(input: *os::File) -> bool {
+    for _ in 0..PAUSE_STEPS {
+        if os::readable(input) then return true
+        os::sleep(PAUSE_STEP)
+    }
+    return os::readable(input)
+}
+
+// The next message's body, in allocator; none at the end of input.
+fn read_message(allocator: *mut mem::Allocator, input: *mut os::File, reader: *mut Reader) -> ?Str {
+    let mut found_end = header_end(reader)
+    while found_end == none {
+        if not fill(mut input, mut reader) then return none
+        set found_end = header_end(reader)
+    }
+    let end_of_header = found_end orelse return   // the loop above ends only when it is found
+    // the last Content-Length header counts, also when it is no number
+    let mut declared_length: ?int = none
+    for line in (Str.from_bytes(reader.buf.slice(reader.start, end_of_header))).split("\r\n") {
+        let header = line.split_once(":") orelse continue
+        if header.before.trim().equal_fold_ascii("content-length") {
+            set declared_length = header.after.trim().parse_int()
+        }
+    }
+    set reader.start   = end_of_header + 4
+    let content_length = declared_length orelse return
+    if content_length < 0 then return none
+    if content_length > MAX_BODY {
+        // its bytes are read and dropped: the message after it is the next one
+        if not skip(mut input, mut reader, content_length) then return none
+        return read_message(mut allocator, mut input, mut reader)
+    }
+    let mut body = Array[u8].with_len(mut allocator, content_length)
+    let have = min(content_length, reader.end - reader.start)
+    for i in 0..have { set body[i] = reader.buf[reader.start + i] }
+    set reader.start += have
+    let mut got = have
+    while got < content_length {
+        let mut rest = mut body.slice(got, content_length)
+        let bytes_read = os::read(mut input, &mut rest) orelse 0   // a read error ends the input, as its end does
+        if bytes_read <= 0 then return none
+        set got += bytes_read
+    }
+    return some(Str.from_bytes(body))
+}
+
+// Drops the next count bytes of the input; false when it ends before them.
+fn skip(input: *mut os::File, reader: *mut Reader, count: int) -> bool {
+    let buffered = min(count, reader.end - reader.start)
+    set reader.start += buffered
+    let mut left = count - buffered
+    if left > 0 {   // the buffer is used up: the reads below go through it
+        set reader.start = 0
+        set reader.end   = 0
+    }
+    while left > 0 {
+        let mut room = mut reader.buf.slice(0, min(left, reader.buf.len()))
+        let bytes_read = os::read(mut input, &mut room) orelse 0   // a read error ends the input, as its end does
+        if bytes_read <= 0 then return false
+        set left -= bytes_read
+    }
+    return true
+}
+
+// The index of "\r\n\r\n" in the buffered bytes; none while it has not come.
+fn header_end(reader: *Reader) -> ?int {
+    let mut cursor = reader.start
+    while (cursor + 3) < reader.end {
+        if (reader.buf[cursor] == c'\r') and
+            (reader.buf[cursor + 1] == c'\n') and
+            (reader.buf[cursor + 2] == c'\r') and
+            (reader.buf[cursor + 3] == c'\n') {
+            return some(cursor)
+        }
+        set cursor += 1
+    }
+    return none
+}
+
+// Reads more into the buffer; false at the end of input.
+fn fill(input: *mut os::File, reader: *mut Reader) -> bool {
+    if reader.start > 0 {   // move what is left to the front
+        for i in 0..(reader.end - reader.start) { set reader.buf[i] = reader.buf[reader.start + i] }
+        set reader.end -= reader.start
+        set reader.start = 0
+    }
+    if reader.end == reader.buf.len() then return false        // a header this long is no header
+    let mut room = mut reader.buf.slice(reader.end, reader.buf.len())
+    let bytes_read = os::read(mut input, &mut room) orelse 0   // a read error ends the input, as its end does
+    if bytes_read <= 0 then return false
+    set reader.end += bytes_read
+    return true
+}
+
+fn send(allocator: *mut mem::Allocator, output: *mut os::File, bodies: []Str) {
+    for message in bodies {
+        let head = fmt(mut allocator, "Content-Length: ", message.len(), "\r\n\r\n")
+        os::write(mut output, head)    orelse os::exit(1)
+        os::write(mut output, message) orelse os::exit(1)
+    }
+}

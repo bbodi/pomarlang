@@ -1,0 +1,48 @@
+// 09: generics and [T, m]
+//
+// pomar run tour/09_generics.pmr
+//
+// Type parameters can be unconstrained, or restricted to `plain` (copyable)
+// or `own` (linear). A lowercase `m` parameter stands for read-only or `mut`,
+// inferred from the call site.
+
+struct Pair[plain T] {
+    first:  T,
+    second: T,
+}
+
+fn swap[plain T](pair: Pair[T]) -> Pair[T] {
+    return Pair(first = pair.second, second = pair.first)
+}
+
+own struct Token {
+    label: Str,
+}
+
+fn discard_token(token: own Token) {
+    println("discarded token: ${token.label}")
+    #unsafe forget(own token)
+}
+
+fn pass_through[own T](value: own T) -> own T {
+    return own value
+}
+
+// One function serves both read-only and mutable callers.
+fn pick[T, m](items: *m [3]T, index: int) -> *m T {
+    return &m items[index]
+}
+
+fn main() {
+    let flipped = swap(Pair(first = 10, second = 20))
+    println("swapped pair: (${flipped.first}, ${flipped.second})")
+
+    let own token = pass_through(own Token(label = "alpha"))
+    discard_token(own token)
+
+    let mut items = [3]int[10, 20, 30]
+    let read_ptr = pick(&items, 0)
+    let mut write_ptr = pick(&mut items, 2)
+    set *write_ptr += *read_ptr
+    println("items[2] = ${items[2]}")
+}

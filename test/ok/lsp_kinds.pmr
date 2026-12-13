@@ -1,0 +1,134 @@
+// The kinds the language server gives what the compiler names, each at least once: semantic token types and
+// modifiers, document and workspace symbol kinds, completion item kinds. On test/lib/marks.pmr (a global
+// let mut) and test/lib/variants.pmr (an import, enums and their variants). Completion lists the prelude
+// too, so of the functions, types and keywords it prints only that there are some.
+import "../../tools/lsp"
+import "std/heap"
+import "std/json"
+import "std/os"
+import "../../tools/pomarc/pomarc"
+
+// the answers to one request, the repo's folder written as $ROOT
+fn send(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    body:      Str,
+) -> Array[Str] {
+    let mut answers = Array[Str].with_cap(mut allocator, 4)
+    mut answers.extend_as(mut allocator, lsp::handle(mut allocator, mut documents, mut server, body), { message =>
+        message.replace(mut allocator, root, "$ROOT")
+    })
+    mut answers.extend_as(mut allocator, lsp::idle(mut allocator, mut server), { message =>
+        message.replace(mut allocator, root, "$ROOT")
+    })
+    return answers
+}
+
+fn request(allocator: *mut mem::Allocator, root: Str, method: Str, file: Str, more: Str) -> Str {
+    return """{"jsonrpc":"2.0","id":1,"method":"METHOD","params":{"textDocument":{"uri":"file://ROOT/FILE"}MORE}}"""
+        .replace(mut allocator, "METHOD", method)
+        .replace(mut allocator, "ROOT", root)
+        .replace(mut allocator, "FILE", file)
+        .replace(mut allocator, "MORE", more)
+}
+
+fn ask(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    method:    Str,
+    file:      Str,
+    more:      Str,
+) {
+    println("--- ", method, " ", file)
+    for answer in send(
+        mut allocator,
+        mut documents,
+        mut server,
+        root,
+        request(mut allocator, root, method, file, more),
+    ) {
+        println(answer)
+    }
+}
+
+// a plain completion at line and character: the items that are neither functions, types nor keywords, and whether
+// there are any of those
+fn complete(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    root:      Str,
+    file:      Str,
+    line:      int,
+    character: int,
+) {
+    println("--- textDocument/completion ", file, " ", line, ":", character)
+    let more    = fmt(mut allocator, ",\"position\":{\"line\":${line},\"character\":${character}}")
+    let answers = send(
+        mut allocator,
+        mut documents,
+        mut server,
+        root,
+        request(mut allocator, root, "textDocument/completion", file, more),
+    )
+    let reply = json::Value.parse(mut allocator, answers[answers.len() - 1]) orelse panic("bad JSON")
+    let items = reply.get("result") orelse panic("no result")
+    let mut functions = 0
+    let mut types     = 0
+    let mut keywords  = 0
+    for item in json::items(&items) {
+        let label = (item.get("label") orelse panic("no label")).as_str() orelse ""
+        let kind  = (item.get("kind") orelse panic("no kind")).as_int()   orelse 0
+        if kind == {
+            3    => set functions += 1
+            22   => set types += 1
+            14   => set keywords += 1
+            else => println(label, " ", kind)
+        }
+    }
+    println("functions ", functions > 0, ", types ", types > 0, ", keywords ", keywords > 0)
+}
+
+#alloc fn main() {
+    let mut memory_arena   = #alloc mem::Arena.create(64 * mem::MB, name = "memory")
+    let mut memory         = mut memory_arena.allocator()
+    let mut documents_heap = #alloc heap::Heap.create(16 * mem::MB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let mut compiler_arena = #alloc mem::Arena.create(256 * mem::MB, name = "compiler")
+    let mut compiler       = mut compiler_arena.allocator()
+    let mut compiler_bytes = Array[u8].with_len(&mut compiler, 256 * mem::MB)
+    pomarc::set_memory(&mut compiler_bytes) orelse err { panic("cannot set the compiler's memory: ", err) }
+
+    let root = os::cwd(&mut memory) orelse panic("no cwd")
+    let mut server = lsp::Server(&mut memory, fmt(&mut memory, root, "/std"))
+    send(
+        &mut memory,
+        &mut documents,
+        &mut server,
+        root,
+        """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://ROOT/test/lib"}}""".replace(
+            &mut memory,
+            "ROOT",
+            root,
+        ),
+    )
+    for file in ["test/lib/marks.pmr", "test/lib/variants.pmr"] {
+        ask(&mut memory, &mut documents, &mut server, root, "textDocument/semanticTokens/full", file, "")
+        ask(&mut memory, &mut documents, &mut server, root, "textDocument/documentSymbol", file, "")
+    }
+    complete(&mut memory, &mut documents, &mut server, root, "test/lib/marks.pmr", 11, 4)
+    complete(&mut memory, &mut documents, &mut server, root, "test/lib/variants.pmr", 23, 4)
+    for query in ["log", "Color"] {
+        println("--- workspace/symbol ", query)
+        let body = """{"jsonrpc":"2.0","id":1,"method":"workspace/symbol","params":{"query":"QUERY"}}""".replace(
+            &mut memory,
+            "QUERY",
+            query,
+        )
+        for answer in send(&mut memory, &mut documents, &mut server, root, body) { println(answer) }
+    }
+}

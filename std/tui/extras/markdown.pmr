@@ -1,0 +1,739 @@
+import "std/tui"
+import "std/utf8"
+
+// ---- markdown ----
+
+// One piece of a laid-out Markdown line: text in one style, and the url it links to.
+pub struct MdSpan { pub text: Str, pub style: tui::Style, pub url: ?Str }
+
+// One line of a laid-out Markdown document. fill is a background across the whole column, for code blocks; DEFAULT
+// for none.
+pub struct MdLine { pub spans: Array[MdSpan], pub fill: u32 }
+
+// How a Markdown document looks: the styles of its parts, and the colors of the code in fenced blocks.
+// MarkdownStyle() is a look in 24-bit colors on a dark background; set its fields to change a part.
+pub struct MarkdownStyle {
+    pub body: tui::Style,
+    // **bold** text's color, over the style of what holds it
+    pub strong: u32,
+    // a first-level heading, as a badge; the second level; the levels below it
+    pub title:         tui::Style,
+    pub heading:       tui::Style,
+    pub minor_heading: tui::Style,
+    pub inline_code:   tui::Style,
+    pub link:          tui::Style,
+    pub image:         tui::Style,
+    pub quote:         tui::Style,
+    pub quote_bar:     tui::Style,
+    pub bullet:        tui::Style,
+    pub rule:          tui::Style,
+    pub table_head:    tui::Style,
+    pub table_lines:   tui::Style,
+    // a fenced block's background, and its code: plain text, comments, strings, numbers, keywords, module names,
+    // calls, capitalized names and operators
+    pub code_bg:      u32,
+    pub code:         tui::Style,
+    pub code_comment: tui::Style,
+    pub code_string:  tui::Style,
+    pub code_number:  tui::Style,
+    pub code_keyword: tui::Style,
+    pub code_module:  tui::Style,
+    pub code_call:    tui::Style,
+    pub code_type:    tui::Style,
+    pub code_op:      tui::Style,
+}
+
+// The default look of laid-out Markdown, in 24-bit colors.
+pub fn MarkdownStyle() -> MarkdownStyle {
+    return MarkdownStyle.with_fields(
+        body          = fg(0xC6C6C6),
+        strong        = tui::hex_rgb(0xEEEEEE),
+        title         = fg(0xFFFF87).bg(tui::hex_rgb(0x5F5FFF)).bold(),
+        heading       = fg(0x00AFFF).bold(),
+        minor_heading = fg(0x5FAFFF).bold(),
+        inline_code   = fg(0xFF5F87).bg(tui::hex_rgb(0x303030)),
+        link          = fg(0x00AF87).underline(),
+        image         = fg(0x777777).italic(),
+        quote         = fg(0x8A8A8A).italic(),
+        quote_bar     = fg(0xAD58B4),
+        bullet        = fg(0xEE6FF8),
+        rule          = fg(0x585858),
+        table_head    = fg(0xEE6FF8).bold(),
+        table_lines   = fg(0x585858),
+        code_bg       = tui::hex_rgb(0x262626),
+        code          = fg(0xD0D0D0),
+        code_comment  = fg(0x676767).italic(),
+        code_string   = fg(0xC69669),
+        code_number   = fg(0x6EEFC0),
+        code_keyword  = fg(0x00AAFF),
+        code_module   = fg(0xB294BB),
+        code_call     = fg(0x00D787),
+        code_type     = fg(0xFFAF5F),
+        code_op       = fg(0xEF8080),
+    )
+}
+
+fn fg(hex: int) -> tui::Style { return tui::Style().fg(tui::hex_rgb(hex)) }
+
+// Draws the laid-out lines from lines[top] on, one a row of r, cut to r. A line's links go out as OSC 8 hyperlinks.
+// Lay the document out once per width with markdown_lines, and draw only what shows each frame.
+// cost: no allocation
+pub fn draw_markdown(frame: *mut tui::Frame, r: tui::Rect, lines: []MdLine, top: int = 0) {
+    tui::clipped(mut frame, r, {
+        for row in 0..r.h {
+            let index = top + row
+            if index >= len(lines) then break
+            if index >= 0 {
+                draw_md_line(mut frame, r.x, r.y + row, r.w, lines[index])
+            }
+        }
+    })
+}
+
+fn draw_md_line(frame: *mut tui::Frame, x: int, y: int, w: int, line: MdLine) {
+    if line.fill != tui::DEFAULT {
+        tui::fill(mut frame, tui::Rect(x = x, y = y, w = w, h = 1), tui::Style().bg(line.fill))
+    }
+    let mut cursor = x
+    for span in line.spans {
+        let style  = if let url = span.url then span.style.linked(mut frame, url) else span.style
+        set cursor = tui::put(mut frame, cursor, y, span.text, style = style)
+    }
+}
+
+// Lays out Markdown source in lines at most width cells wide, to draw with draw_markdown.
+// It knows headings (# to ######), paragraphs, **bold**, *italic* and _italic_, ~~struck~~, `code`, [links](url) and
+// <https://autolinks>, images as their alt text, block quotes, lists (-, *, + and 1.) nested by their indent,
+// rules, tables (with :-: alignment, the columns cut to fit) and code fenced with ``` or ~~~, colored as code. A
+// code line wider than width is cut when drawn, not wrapped.
+// The spans' text is views into src, or text made in allocator, so src must outlive the lines.
+// cost: the lines, their spans and the text they make in allocator; scratch remains until the allocator is reset or
+// freed. Keep the result while src and width stay the same.
+pub fn markdown_lines(
+    allocator: *mut mem::Allocator,
+    src:       Str,
+    width:     int,
+    look: MarkdownStyle = MarkdownStyle(),
+) -> Array[MdLine] {
+    let width = max(width, 1)
+    let mut out = Array[MdLine].with_cap(mut allocator, (src.len() / 40) + 16)
+    let source_lines = src.lines_collect(mut allocator)
+    let count        = len(source_lines)
+    let mut cursor = 0
+    while cursor < count {
+        let trimmed = source_lines[cursor].trim()
+        if let fence = fence_of(trimmed) {
+            set cursor = code_block(mut allocator, &mut out, source_lines, cursor, fence, look)
+            continue
+        }
+        if trimmed.len() == 0 {
+            blank(mut allocator, &mut out)
+            set cursor += 1
+            continue
+        }
+        let level = hashes(trimmed)
+        if level > 0 {
+            heading(mut allocator, &mut out, trimmed.slice(level, trimmed.len()).trim(), level, width, look)
+            blank(mut allocator, &mut out)
+            set cursor += 1
+            continue
+        }
+        if is_rule(trimmed) {
+            plain(mut allocator, &mut out, [md_span("─".repeat(mut allocator, width), look.rule)])
+            set cursor += 1
+            continue
+        }
+        if trimmed.starts_with(">") {
+            set cursor = quote(mut allocator, &mut out, source_lines, cursor, width, look)
+            continue
+        }
+        if let item = list_item(source_lines[cursor]) {
+            list_entry(mut allocator, &mut out, item, width, look)
+            set cursor += 1
+            continue
+        }
+        if trimmed.starts_with("|") {
+            let from = cursor
+            while (cursor < count) and source_lines[cursor].trim().starts_with("|") { set cursor += 1 }
+            md_table(mut allocator, &mut out, source_lines.slice(from, cursor), width, look)
+            continue
+        }
+        set cursor = paragraph(mut allocator, &mut out, source_lines, cursor, width, look)
+    }
+    return out
+}
+
+fn md_span(text: Str, style: tui::Style) -> MdSpan { return MdSpan(text = text, style = style, url = none) }
+
+// ---- blocks ----
+
+// the fence a line opens a code block with: three or more ` or ~, all of them, or none. Only a fence of the same
+// character and at least as long closes it, so a block can show a shorter fence inside
+fn fence_of(trimmed: Str) -> ?Str {
+    if not (trimmed.starts_with("```") or trimmed.starts_with("~~~")) then return none
+    let mark = trimmed.as_bytes()[0]
+    let size = trimmed.as_bytes().index_of_where({ byte => byte != mark }) orelse trimmed.len()
+    return some(trimmed.slice(0, size))
+}
+
+// a fenced code block from source_lines[open], up to its closing fence or the end; where the next block starts
+fn code_block(
+    allocator:    *mut mem::Allocator,
+    out:          *mut Array[MdLine],
+    source_lines: []Str,
+    open:         int,
+    fence:        Str,
+    look:         MarkdownStyle,
+) -> int {
+    let lang  = source_lines[open].trim().slice(fence.len(), source_lines[open].trim().len()).trim()
+    let shell = if lang == {
+        "sh", "bash", "shell", "zsh", "console" => true
+        else => false
+    }
+    filled(mut allocator, mut out, look.code_bg)
+    let mut cursor = open + 1
+    while (cursor < len(source_lines)) and not source_lines[cursor].trim().starts_with(fence) {
+        let mut spans = Array[MdSpan].with_cap(mut allocator, 8)
+        mut spans.push(mut allocator, md_span("  ", tui::Style()))
+        highlight(mut allocator, &mut spans, source_lines[cursor].trim_suffix("\r"), shell, look)
+        mut out.push(mut allocator, MdLine(spans = spans, fill = look.code_bg))
+        set cursor += 1
+    }
+    filled(mut allocator, mut out, look.code_bg)
+    blank(mut allocator, mut out)
+    return cursor + 1
+}
+
+// a heading of level 1 to 6: the first on a badge, the others after their hashes, wrapped
+fn heading(
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[MdLine],
+    text:      Str,
+    level:     int,
+    width:     int,
+    look:      MarkdownStyle,
+) {
+    if level == 1 {
+        plain(mut allocator, mut out, [md_span(fmt(mut allocator, " ${text} "), look.title)])
+        return
+    }
+    let style = if level == 2 then look.heading else look.minor_heading
+    let mut spans = Array[MdSpan].with_cap(mut allocator, 8)
+    mut spans.push(mut allocator, md_span(fmt(mut allocator, "#".repeat(mut allocator, level), " "), look.heading))
+    inline(mut allocator, &mut spans, text, style, look)
+    wrap(mut allocator, mut out, spans, width, [], [])
+}
+
+// the hashes that open a heading: 1 to 6 of them and a space, else 0
+fn hashes(text: Str) -> int {
+    let mut count = 0
+    while (count < text.len()) and (text.as_bytes()[count] == c'#') { set count += 1 }
+    if (count == 0) or (count > 6) or (count >= text.len()) or (text.as_bytes()[count] != c' ') then return 0
+    return count
+}
+
+fn is_rule(trimmed: Str) -> bool {
+    return if trimmed == {
+        "---", "***", "___" => true
+        else                => false
+    }
+}
+
+// the lines of a block quote from source_lines[from], joined and wrapped behind a bar; where the next block starts
+fn quote(
+    allocator:    *mut mem::Allocator,
+    out:          *mut Array[MdLine],
+    source_lines: []Str,
+    from:         int,
+    width:        int,
+    look:         MarkdownStyle,
+) -> int {
+    let mut parts = Array[Str].with_cap(mut allocator, 8)
+    let end = {
+        let mut cursor = from
+        while (cursor < len(source_lines)) and source_lines[cursor].trim().starts_with(">") {
+            mut parts.push(mut allocator, source_lines[cursor].trim().trim_prefix(">").trim())
+            set cursor += 1
+        }
+        cursor
+    }
+    let text = join(parts, mut allocator, " ")
+    let mut spans = Array[MdSpan].with_cap(mut allocator, 8)
+    inline(mut allocator, &mut spans, text, look.quote, look)
+    let bar = [md_span("│ ", look.quote_bar)]
+    wrap(mut allocator, mut out, spans, width, bar, bar)
+    return end
+}
+
+// A list item: the spaces before its marker, its number for an ordered one (with its dot), and its text.
+struct Item { indent: int, number: ?Str, text: Str }
+
+// "- x", "* x", "+ x" or "12. x", after any indent
+fn list_item(line: Str) -> ?Item {
+    let indent = {
+        let mut indent = 0
+        while (indent < line.len()) and (line.as_bytes()[indent] == c' ') { set indent += 1 }
+        indent
+    }
+    if (indent + 1) >= line.len() then return none
+    let byte   = line.as_bytes()[indent]
+    let bullet = if byte == {
+        c'-', c'*', c'+' => true
+        else             => false
+    }
+    if bullet and (line.as_bytes()[indent + 1] == c' ') {
+        return some(Item(indent = indent, number = none, text = line.slice(indent + 2, line.len()).trim()))
+    }
+    let digits_end = {
+        let mut digits_end = indent
+        while (digits_end < line.len()) and is_digit(line.as_bytes()[digits_end]) { set digits_end += 1 }
+        digits_end
+    }
+    if (digits_end > indent) and
+        ((digits_end + 1) < line.len()) and
+        (line.as_bytes()[digits_end] == c'.') and
+        (line.as_bytes()[digits_end + 1] == c' ') {
+        return some(Item(
+            indent = indent,
+            number = some(line.slice(indent, digits_end + 1)),
+            text   = line.slice(digits_end + 2, line.len()).trim(),
+        ))
+    }
+    return none
+}
+
+// an item behind its marker, indented as deep as its source, its wrapped lines under its text
+fn list_entry(allocator: *mut mem::Allocator, out: *mut Array[MdLine], item: Item, width: int, look: MarkdownStyle) {
+    let mark  = item.number orelse "•"
+    let first = [
+        md_span(" ".repeat(mut allocator, item.indent + 2), tui::Style()),
+        md_span(fmt(mut allocator, mark, " "), look.bullet),
+    ]
+    let rest = [md_span(" ".repeat(mut allocator, item.indent + 3 + tui::str_width(mark)), tui::Style())]
+    let mut spans = Array[MdSpan].with_cap(mut allocator, 8)
+    inline(mut allocator, &mut spans, item.text, look.body, look)
+    wrap(mut allocator, mut out, spans, width, first, rest)
+}
+
+// a paragraph from source_lines[from]: its lines up to a blank or the next block, joined and wrapped; where the next
+// block starts
+fn paragraph(
+    allocator:    *mut mem::Allocator,
+    out:          *mut Array[MdLine],
+    source_lines: []Str,
+    from:         int,
+    width:        int,
+    look:         MarkdownStyle,
+) -> int {
+    let count = len(source_lines)
+    let mut parts = Array[Str].with_cap(mut allocator, 8)
+    let end = {
+        let mut cursor = from
+        while (cursor < count) and (source_lines[cursor].trim().len() > 0) {
+            mut parts.push(mut allocator, source_lines[cursor].trim())
+            set cursor += 1
+            if (cursor < count) and (not continues(source_lines[cursor])) then break
+        }
+        cursor
+    }
+    let text = join(parts, mut allocator, " ")
+    let mut spans = Array[MdSpan].with_cap(mut allocator, 8)
+    inline(mut allocator, &mut spans, text, look.body, look)
+    wrap(mut allocator, mut out, spans, width, [], [])
+    return end
+}
+
+// whether the line after a paragraph's line carries the paragraph on, or starts a block of its own
+fn continues(line: Str) -> bool {
+    let trimmed = line.trim()
+    if (trimmed.len() == 0) or
+        (fence_of(trimmed) != none) or
+        trimmed.starts_with(">") or
+        trimmed.starts_with("|") or
+        (hashes(trimmed) > 0) {
+        return false
+    }
+    return list_item(line) == none
+}
+
+// one blank line, unless the last line is one already or there is none yet
+fn blank(allocator: *mut mem::Allocator, out: *mut Array[MdLine]) {
+    let last = out.last() orelse return
+    if (len(last.spans) == 0) and (last.fill == tui::DEFAULT) then return
+    mut out.push(mut allocator, MdLine(spans = Array[MdSpan].with_cap(mut allocator, 0), fill = tui::DEFAULT))
+}
+
+// an Array of its own, with room to add to
+fn copy_spans(allocator: *mut mem::Allocator, spans: []MdSpan, room: int) -> Array[MdSpan] {
+    let mut copy = Array[MdSpan].with_cap(mut allocator, len(spans) + room)
+    mut copy.extend(mut allocator, spans)
+    return copy
+}
+
+fn plain(allocator: *mut mem::Allocator, out: *mut Array[MdLine], spans: []MdSpan) {
+    mut out.push(mut allocator, MdLine(spans = copy_spans(mut allocator, spans, 0), fill = tui::DEFAULT))
+}
+
+// an empty line in a code block's background
+fn filled(allocator: *mut mem::Allocator, out: *mut Array[MdLine], fill: u32) {
+    mut out.push(mut allocator, MdLine(spans = Array[MdSpan].with_cap(mut allocator, 0), fill = fill))
+}
+
+// ---- inline: **bold**, *italic*, ~~struck~~, `code`, [links](url) ----
+
+// What the markers met so far turned on.
+struct Marks { bold: bool, italic: bool, strike: bool }
+
+fn inline(allocator: *mut mem::Allocator, out: *mut Array[MdSpan], text: Str, base: tui::Style, look: MarkdownStyle) {
+    let bytes = text.as_bytes()
+    let mut marks  = Marks(bold = false, italic = false, strike = false)
+    let mut start  = 0
+    let mut cursor = 0
+    while cursor < text.len() {
+        let byte = bytes[cursor]
+        let next = if (cursor + 1) < text.len() then bytes[cursor + 1] else 0
+        if byte == c'`' {
+            if let closing = find_from(text, cursor + 1, "`") {
+                styled(mut allocator, mut out, text.slice(start, cursor), base, marks, look)
+                mut out.push(mut allocator, md_span(text.slice(cursor + 1, closing), look.inline_code))
+                set cursor = closing + 1
+                set start  = cursor
+                continue
+            }
+        }
+        if ((byte == c'*') and (next == c'*')) or ((byte == c'~') and (next == c'~')) {
+            styled(mut allocator, mut out, text.slice(start, cursor), base, marks, look)
+            if byte == c'*' {
+                set marks.bold = not marks.bold
+            } else {
+                set marks.strike = not marks.strike
+            }
+            set cursor += 2
+            set start = cursor
+            continue
+        }
+        // an _ inside a word (snake_case) is a letter, not a marker
+        if (byte == c'*') or
+            ((byte == c'_') and ((cursor == 0) or (bytes[cursor - 1] == c' ') or (not is_alnum(next)))) {
+            styled(mut allocator, mut out, text.slice(start, cursor), base, marks, look)
+            set marks.italic = not marks.italic
+            set cursor += 1
+            set start = cursor
+            continue
+        }
+        if (byte == c'<') and (text.slice(cursor + 1, text.len()).starts_with("http")) {
+            if let close = find_from(text, cursor + 1, ">") {
+                styled(mut allocator, mut out, text.slice(start, cursor), base, marks, look)
+                let url = text.slice(cursor + 1, close)
+                mut out.push(mut allocator, MdSpan(text = url, style = look.link, url = some(url)))
+                set cursor = close + 1
+                set start  = cursor
+                continue
+            }
+        }
+        if (byte == c'[') or ((byte == c'!') and (next == c'[')) {
+            if let end = link_end(mut allocator, mut out, text, start, cursor, base, marks, look) {
+                set cursor = end
+                set start  = cursor
+                continue
+            }
+        }
+        set cursor += 1
+    }
+    styled(mut allocator, mut out, text.slice(start, text.len()), base, marks, look)
+}
+
+// A [label](url) or an image's ![alt](url) at cursor, its label (or alt text) added after the text from start;
+// where it ends, or none when it is not one.
+fn link_end(
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[MdSpan],
+    text:      Str,
+    start:     int,
+    cursor:    int,
+    base:      tui::Style,
+    marks:     Marks,
+    look:      MarkdownStyle,
+) -> ?int {
+    let image = text.as_bytes()[cursor] == c'!'
+    let open  = if image then cursor + 1 else cursor
+    let close = find_from(text, open, "](")     orelse return none
+    let end   = find_from(text, close + 2, ")") orelse return none
+    styled(mut allocator, mut out, text.slice(start, cursor), base, marks, look)
+    let label = text.slice(open + 1, close)
+    if image {
+        mut out.push(mut allocator, md_span(fmt(mut allocator, "Image: ", label), look.image))
+    } else {
+        mut out.push(mut allocator, MdSpan(text = label, style = look.link, url = some(text.slice(close + 2, end))))
+    }
+    return some(end + 1)
+}
+
+// text in base, with what the marks turned on
+fn styled(
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[MdSpan],
+    text:      Str,
+    base:      tui::Style,
+    marks:     Marks,
+    look:      MarkdownStyle,
+) {
+    if text.len() == 0 then return
+    let mut style = base
+    if marks.bold {
+        set style = style.bold().fg(look.strong)
+    }
+    if marks.italic {
+        set style = style.italic()
+    }
+    if marks.strike {
+        set style = style.strike()
+    }
+    mut out.push(mut allocator, md_span(text, style))
+}
+
+fn find_from(text: Str, from: int, needle: Str) -> ?int {
+    if from >= text.len() then return none
+    let found = text.slice(from, text.len()).index_of(needle) orelse return none
+    return some(from + found)
+}
+
+// ---- wrapping ----
+
+// spans broken into lines between words, each line led by first (the first) or rest (the others); the leaders
+// take cells off the width
+fn wrap(
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[MdLine],
+    spans:     []MdSpan,
+    width:     int,
+    first:     []MdSpan,
+    rest:      []MdSpan,
+) {
+    let room = max(width - max(md_width(first), md_width(rest)), 1)
+    let bare: Array[tui::Span] = spans.iter().map_into_array(mut allocator, { span =>
+        tui::Span(text = span.text, style = span.style)
+    })
+    let lines = tui::wrap_spans(mut allocator, bare, room)
+    if len(lines) == 0 {
+        if len(first) > 0 {
+            plain(mut allocator, mut out, first)
+        }
+        return
+    }
+    let links = spans.contains_where({ span => span.url != none })
+    for k, piece in lines {
+        let mut line = copy_spans(mut allocator, if k == 0 then first else rest, len(piece))
+        for part in piece {
+            let url = if links then url_of(spans, part.text) else none
+            mut line.push(mut allocator, MdSpan(text = part.text, style = part.style, url = url))
+        }
+        mut out.push(mut allocator, MdLine(spans = line, fill = tui::DEFAULT))
+    }
+}
+
+// The url of the span a wrapped part comes from. wrap_spans gives parts as views into the spans' text and drops
+// which span each is from, so the part's bytes say it.
+fn url_of(spans: []MdSpan, part: Str) -> ?Str {
+    let at = #cast(u64, part.ptr())
+    for span in spans {
+        let from = #cast(u64, span.text.ptr())
+        if (at >= from) and (at < (from + u64(span.text.len()))) then return span.url
+    }
+    return none
+}
+
+fn md_width(spans: []MdSpan) -> int {
+    let mut total = 0
+    for span in spans { set total += tui::str_width(span.text) }
+    return total
+}
+
+// ---- tables ----
+
+// How a table's column lines up its cells, from the :-- line under the header.
+enum ColumnAlign { Left, Center, Right }
+
+fn md_table(allocator: *mut mem::Allocator, out: *mut Array[MdLine], rows: []Str, width: int, look: MarkdownStyle) {
+    let mut cells  = Array[Array[Str]].with_cap(mut allocator, len(rows))
+    let mut widths = Array[int].with_cap(mut allocator, 8)
+    let mut aligns = Array[ColumnAlign].with_cap(mut allocator, 8)
+    for source in rows {
+        let trimmed = source.trim().trim_prefix("|").trim_suffix("|")
+        let parts   = trimmed.split_collect(mut allocator, "|")
+        // the |---|:-:| line under the header says how each column lines up
+        if trimmed.trim_chars("|-: ").len() == 0 {
+            set aligns = parts.iter().map_into_array(mut allocator, { part => ColumnAlign.of(part.trim()) })
+            continue
+        }
+        let mut row = Array[Str].with_cap(mut allocator, len(parts))
+        for k, part in parts {
+            let cell = part.trim()
+            mut row.push(mut allocator, cell)
+            if k >= len(widths) {
+                mut widths.push(mut allocator, 0)
+            }
+            set widths[k] = max(widths[k], tui::str_width(cell))
+        }
+        mut cells.push(mut allocator, row)
+    }
+    // narrower columns, the widest first, until the table fits; a cell too wide is cut with an ellipsis
+    let seams = 3 * max(len(widths) - 1, 0)
+    loop {
+        let total = widths.sum() + seams
+        if (total <= width) or (len(widths) == 0) then break
+        let widest = widths.index_of(widths.max_of() orelse break) orelse break
+        if widths[widest] <= 3 then break
+        set widths[widest] -= 1
+    }
+    for row_number, row in cells {
+        let style = if row_number == 0 then look.table_head else look.body
+        let mut spans = Array[MdSpan].with_cap(mut allocator, 3 * len(row))
+        for k, cell in row {
+            if k > 0 {
+                mut spans.push(mut allocator, md_span(" │ ", look.table_lines))
+            }
+            let align = if k < len(aligns) then aligns[k] else ColumnAlign.Left
+            aligned(mut allocator, &mut spans, fit(mut allocator, cell, widths[k]), widths[k], align, style)
+        }
+        mut out.push(mut allocator, MdLine(spans = spans, fill = tui::DEFAULT))
+        if row_number == 0 {
+            let mut under = Array[MdSpan].with_cap(mut allocator, 2 * len(widths))
+            for k, column_width in widths {
+                if k > 0 {
+                    mut under.push(mut allocator, md_span("─┼─", look.table_lines))
+                }
+                mut under.push(mut allocator, md_span("─".repeat(mut allocator, column_width), look.table_lines))
+            }
+            mut out.push(mut allocator, MdLine(spans = under, fill = tui::DEFAULT))
+        }
+    }
+}
+
+// :-- left, :-: center, --: right
+fn ColumnAlign.of(marker: Str) -> ColumnAlign {
+    let left  = marker.starts_with(":")
+    let right = marker.ends_with(":")
+    if left and right then return ColumnAlign.Center
+    return if right then ColumnAlign.Right else ColumnAlign.Left
+}
+
+// a cell padded with spaces to w cells, lined up as align says
+fn aligned(
+    allocator: *mut mem::Allocator,
+    spans:     *mut Array[MdSpan],
+    cell:      Str,
+    w:         int,
+    align:     ColumnAlign,
+    style:     tui::Style,
+) {
+    let room   = max(w - tui::str_width(cell), 0)
+    let before = if align as ColumnAlign.{
+        Left   => 0
+        Center => room / 2
+        Right  => room
+    }
+    if before > 0 {
+        mut spans.push(mut allocator, md_span(" ".repeat(mut allocator, before), style))
+    }
+    mut spans.push(mut allocator, md_span(cell, style))
+    mut spans.push(mut allocator, md_span(" ".repeat(mut allocator, room - before), style))
+}
+
+// text cut to w cells, with … for what was cut
+fn fit(allocator: *mut mem::Allocator, text: Str, w: int) -> Str {
+    if tui::str_width(text) <= w then return text
+    let mut cells = 0
+    let mut end   = 0
+    while end < text.len() {
+        let decoded = utf8::decode(text, end)
+        let cell_w  = tui::width(decoded.code_point)
+        if (cells + cell_w) > (w - 1) then break
+        set cells += cell_w
+        set end   += max(decoded.size, 1)
+    }
+    return fmt(mut allocator, text.slice(0, end), "…")
+}
+
+// ---- code ----
+
+let KEYWORDS: Array[Str] = [
+    "fn",     "let",    "mut",      "set",    "if",   "then",    "else",  "for",   "in",    "while",  "loop",
+    "return", "break",  "continue", "import", "pub",  "struct",  "enum",  "error", "own",   "static",
+    "as",     "orelse", "and",      "or",     "not",  "arena",   "true",  "false", "none",  "some",   "ok",
+    "err",    "func",   "var",      "const",  "type", "package", "defer", "go",    "range", "match",
+]
+
+// one line of code colored by its words: keywords, module names, calls, capitalized names, strings, numbers,
+// operators and comments (// and, in shell code, #)
+fn highlight(allocator: *mut mem::Allocator, out: *mut Array[MdSpan], line: Str, shell: bool, look: MarkdownStyle) {
+    let bytes = line.as_bytes()
+    let mut cursor = 0
+    let mut start  = 0
+    while cursor < line.len() {
+        let byte = bytes[cursor]
+        let next = if (cursor + 1) < line.len() then bytes[cursor + 1] else 0
+        if ((byte == c'/') and (next == c'/')) or (shell and (byte == c'#')) {
+            code_span(mut allocator, mut out, line.slice(start, cursor), look.code)
+            code_span(mut allocator, mut out, line.slice(cursor, line.len()), look.code_comment)
+            return
+        }
+        let token = token_end(line, cursor)
+        if token == cursor {
+            set cursor += 1
+            continue
+        }
+        code_span(mut allocator, mut out, line.slice(start, cursor), look.code)
+        code_span(mut allocator, mut out, line.slice(cursor, token), token_style(line, cursor, token, look))
+        set cursor = token
+        set start  = cursor
+    }
+    code_span(mut allocator, mut out, line.slice(start, line.len()), look.code)
+}
+
+// where the string, number, word or operator at cursor ends; cursor for plain text
+fn token_end(line: Str, cursor: int) -> int {
+    let bytes = line.as_bytes()
+    let byte  = bytes[cursor]
+    if byte == c'"' {
+        let mut scan = cursor + 1
+        while (scan < line.len()) and (bytes[scan] != c'"') { set scan += if bytes[scan] == c'\\' then 2 else 1 }
+        return min(scan + 1, line.len())
+    }
+    if is_digit(byte) and ((cursor == 0) or (not ident_byte(bytes[cursor - 1]))) {
+        let mut scan = cursor
+        while (scan < line.len()) and (is_alnum(bytes[scan]) or (bytes[scan] == c'.') or (bytes[scan] == c'_')) {
+            set scan += 1
+        }
+        return scan
+    }
+    if is_alpha(byte) or (byte == c'_') {
+        let mut scan = cursor
+        while (scan < line.len()) and ident_byte(bytes[scan]) { set scan += 1 }
+        return scan
+    }
+    return if "=+-*/<>!&|%".contains_byte(byte) then cursor + 1 else cursor
+}
+
+// the style of the token line[from..to]
+fn token_style(line: Str, from: int, to: int, look: MarkdownStyle) -> tui::Style {
+    let bytes = line.as_bytes()
+    let byte  = bytes[from]
+    if byte == c'"' then return look.code_string
+    if is_digit(byte) then return look.code_number
+    if not (is_alpha(byte) or (byte == c'_')) then return look.code_op
+    let word = line.slice(from, to)
+    if KEYWORDS.contains(word) then return look.code_keyword
+    // a :: after a name: a module
+    if ((to + 1) < line.len()) and (bytes[to] == c':') and (bytes[to + 1] == c':') then return look.code_module
+    if (to < line.len()) and (bytes[to] == c'(') then return look.code_call
+    return if is_upper(byte) then look.code_type else look.code
+}
+
+fn code_span(allocator: *mut mem::Allocator, out: *mut Array[MdSpan], text: Str, style: tui::Style) {
+    if text.len() > 0 {
+        mut out.push(mut allocator, md_span(text, style))
+    }
+}
+
+fn ident_byte(byte: u8) -> bool { return is_alnum(byte) or (byte == c'_') }

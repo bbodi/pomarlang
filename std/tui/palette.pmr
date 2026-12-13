@@ -1,0 +1,288 @@
+import "std/utf8"
+
+// ---- command palette ----
+
+// A palette's state: whether it is up, the query typed into it, and the selection in its list of matches.
+// Make it with Palette(allocator) where it lasts; the program sets open to show it.
+// list.sel counts the matches shown, not the items: what a palette returns is already an item's index.
+pub struct Palette { pub open: bool, pub query: String, pub list: ListState }
+
+// A closed palette whose query holds up to cap bytes.
+// cost: a String of cap bytes in allocator
+pub fn Palette(allocator: *mut mem::Allocator, cap: int = 256) -> Palette {
+    return Palette.with_fields(open = false, query = String.with_cap(mut allocator, max(cap, 1)), list = ListState())
+}
+
+// What one frame of a palette did: the item picked, the item lit, and the rect of the preview pane.
+struct PaletteDraw { picked: ?int, current: ?int, preview: ?Rect }
+
+// A fuzzy picker in a box near the top of the screen, shown while state.open is true: a query line, and under it
+// the items that match the query, the best match first (as list with rank). Returns the index in items of the
+// item picked, once; then state.open is false, the query is emptied, and the next frame comes at once.
+// Like a dialog it takes every key and click while it is open, and stays above what is drawn after it.
+// - typed text and pastes go into the query; backspace takes a character off, ctrl+u and ctrl+w empty it.
+// - up and down (ctrl+p, ctrl+n), pgup, pgdown, home, end and the wheel move the lit item.
+// - enter, or a click on an item, picks it. esc, or a click outside the box, closes the palette with no pick.
+// preview[i], when given, is shown wrapped in a pane right of the list while items[i] is lit.
+// width and height are the box's size in cells, 0 for one that suits the screen. style is the border's and
+// title's style, and hit the style of the matched letters: by default the theme's border and hit.
+// cost: the indexes of the matches and the letters drawn, in allocator; scratch remains until the allocator is
+// reset or freed
+pub fn palette(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    items:     []Str,
+    state:     *mut Palette,
+    title:   Str        = "",
+    preview: Slice[Str] = NO_STRS,
+    hint:    Str        = "type to search",
+    width:   int        = 0,
+    height:  int        = 0,
+    style:   ?Style     = none,
+    hit:     ?Style     = none,
+) -> ?int {
+    let drawn = palette_frame(
+        mut frame,
+        mut allocator,
+        items,
+        mut state,
+        title,
+        hint,
+        width,
+        height,
+        style,
+        hit,
+        preview_pane = len(preview) > 0,
+    )
+    if let pane = drawn.preview {
+        if let item = drawn.current and item < len(preview) {
+            overlay(mut frame, pane, { text(mut frame, pane, preview[item], style = frame.theme.text, wrap = true) })
+        }
+    }
+    return drawn.picked
+}
+
+// A palette whose preview pane the program draws: body(r, item) runs while items[item] is lit, to draw into the
+// pane r, above everything else. Everything else is as palette.
+// cost: as palette, and what body allocates
+pub fn palette_preview(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    items:     []Str,
+    state:     *mut Palette,
+    title:  Str    = "",
+    hint:   Str    = "type to search",
+    width:  int    = 0,
+    height: int    = 0,
+    style:  ?Style = none,
+    hit:    ?Style = none,
+    body: #block(r: Rect, item: int),
+) -> ?int {
+    let drawn = palette_frame(
+        mut frame,
+        mut allocator,
+        items,
+        mut state,
+        title,
+        hint,
+        width,
+        height,
+        style,
+        hit,
+        preview_pane = true,
+    )
+    if let pane = drawn.preview {
+        if let item = drawn.current {
+            overlay(mut frame, pane, { body(pane, item) })
+        }
+    }
+    return drawn.picked
+}
+
+fn palette_frame(
+    frame:        *mut Frame,
+    allocator:    *mut mem::Allocator,
+    items:        []Str,
+    state:        *mut Palette,
+    title:        Str,
+    hint:         Str,
+    width:        int,
+    height:       int,
+    style:        ?Style,
+    hit:          ?Style,
+    preview_pane: bool,
+) -> PaletteDraw {
+    let style = style orelse frame.theme.border
+    let hit   = hit   orelse frame.theme.hit
+    let mut terminal = frame.terminal
+    // a palette is a dialog to the popup stack; its list keeps the lit item, not the popup
+    let key = PopupKey(kind = PopupKind.Dialog, index = frame.dialogs)
+    set frame.dialogs += 1
+    let nothing = PaletteDraw(picked = none, current = none, preview = none)
+    if not state.open {
+        popup_close(mut terminal, key)
+        return nothing
+    }
+    let slot   = popup_open(mut terminal, key, 0) orelse return nothing
+    let area   = frame.area
+    let box_w  = min(if width > 0 then width else (if preview_pane then 100 else 60), max(area.w - 2, 1))
+    let box_h  = min(if height > 0 then height else 20, max(area.h - 2, 1))
+    let box    = place(pad(area, top = min(2, max(area.h - box_h, 0))), box_w, box_h, vertical = VAlign.Top)
+    let inner  = inset(box, 1)
+    let body   = Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = max(inner.h - 2, 0))
+    let list_w = if preview_pane then max(body.w * 2 / 5, 1) else body.w
+    let list_r = Rect(x = body.x, y = body.y, w = list_w, h = body.h)
+    let pane   = Rect(x = body.x + list_w + 2, y = body.y, w = max(body.w - list_w - 2, 0), h = body.h)
+    // the event held for the palette, which takes it whole
+    popup_event(mut frame, key)
+    let closed = pressed(mut frame, Key.Esc)
+    if edit_query(mut frame, mut allocator, mut state) {
+        set state.list = ListState()
+    }
+    let view = filtered(mut allocator, items, state.query.as_str(), rank = true)
+    if pressed(mut frame, Key.P, ctrl = true) {
+        set state.list.sel -= 1
+    } else if pressed(mut frame, Key.N, ctrl = true) {
+        set state.list.sel += 1
+    }
+    // a click: on an item it picks it once navigate has lit it; outside the box it closes the palette
+    let click = {
+        let mut on_item = false
+        let mut outside = false
+        if not frame.used {
+            if let event = frame.event {
+                if event as Event.Mouse {
+                    if (event.kind == MouseKind.Down) and (event.button == 0) {
+                        set on_item = contains(list_r, event.x, event.y) and
+                            ((state.list.top + (event.y - list_r.y)) < len(view))
+                        set outside = not contains(box, event.x, event.y)
+                    }
+                }
+            }
+        }
+        struct(on_item = on_item, outside = outside)
+    }
+    let enter = navigate(
+        mut frame,
+        focused     = true,
+        r           = list_r,
+        head        = 0,
+        count       = len(view),
+        item_height = 1,
+        sel         = &mut state.list.sel,
+        top         = &mut state.list.top,
+    )
+    let picked     = if (enter or click.on_item) and (len(view) > 0) then some(view[state.list.sel]) else none
+    set frame.used = true
+    if closed or click.outside or (picked != none) {
+        popup_close(mut terminal, key)
+        set state.open = false
+        mut state.query.clear()
+        set state.list = ListState()
+        again(mut frame)
+        return PaletteDraw(picked = picked, current = none, preview = none)
+    }
+    set terminal.popups[slot].seen = true
+    set frame.top = some(key)
+    overlay(mut frame, box, {
+        fill(mut frame, box, frame.theme.surface)
+        block(mut frame, box, title = title, style = style, border = Border.Rounded)
+        palette_query(
+            mut frame,
+            mut allocator,
+            pad(inner, left = 1, right = 1),
+            state.query.as_str(),
+            hint,
+            len(view),
+            len(items),
+        )
+        // a rule under the query, joined to the border
+        let rule_y = inner.y + 1
+        if inner.h > 1 {
+            for x in inner.x..(inner.x + inner.w) { set_cell_in(mut frame, x, rule_y, 0x2500, style, box) }
+            set_cell_in(mut frame, box.x, rule_y, 0x251C, style, box)
+            set_cell_in(mut frame, (box.x + box.w) - 1, rule_y, 0x2524, style, box)
+        }
+        for i in state.list.top..min(state.list.top + list_r.h, len(view)) {
+            let row  = Rect(x = list_r.x, y = list_r.y + (i - state.list.top), w = list_r.w, h = 1)
+            let base = if i == state.list.sel then frame.theme.selected else frame.theme.text
+            if i == state.list.sel {
+                fill(mut frame, row, base)
+            }
+            let label = first_line(items[view[i]])
+            draw_matched(mut frame, row.x + 1, row.y, label, state.query.as_str(), base, mixed(base, hit), row)
+        }
+        if (len(view) == 0) and (list_r.h > 0) {
+            put_in(mut frame, list_r.x + 1, list_r.y, "no match", frame.theme.muted, list_r)
+        }
+        if preview_pane {
+            let divider_x = body.x + list_w
+            for y in body.y..(body.y + body.h) { set_cell_in(mut frame, divider_x, y, 0x2502, style, box) }
+            set_cell_in(mut frame, divider_x, rule_y, 0x252C, style, box)
+            set_cell_in(mut frame, divider_x, (box.y + box.h) - 1, 0x2534, style, box)
+        }
+    })
+    let current = if len(view) > 0 then some(view[state.list.sel]) else none
+    return PaletteDraw(picked = none, current = current, preview = if preview_pane then some(pane) else none)
+}
+
+// the frame's key or paste, as an edit of the query: text at its end, backspace, ctrl+u and ctrl+w. True when
+// the query changed.
+fn edit_query(frame: *mut Frame, allocator: *mut mem::Allocator, state: *mut Palette) -> bool {
+    let query = state.query.as_str()
+    let was   = query.len()
+    if let code_point = typed(mut frame) {
+        let _ = mut state.query.try_push_str(utf8::to_str(mut allocator, code_point))
+    } else if pressed(mut frame, Key.Backspace) {
+        if was > 0 {
+            mut state.query.truncate(was - utf8::decode_last(query, was).size)
+        }
+    } else if pressed(mut frame, Key.U, ctrl = true) or pressed(mut frame, Key.W, ctrl = true) {
+        mut state.query.clear()
+    } else if not frame.used {
+        if let event = frame.event {
+            if event as Event.Paste {
+                // its first line, as much as fits
+                let line = first_line(event.value)
+                let _ = mut state.query.try_push_str(utf8::truncate(line, state.query.cap() - was))
+                set frame.used = true
+            }
+        }
+    }
+    // every edit changes the length
+    return state.query.len() != was
+}
+
+fn first_line(text: Str) -> Str {
+    let end = text.index_of("\n") orelse return text
+    return text.slice(0, end)
+}
+
+// the query line on inner's first row: a prompt, the query's end that fits (or the hint, dim), the cursor after
+// it, and how many items match on the right
+fn palette_query(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    inner:     Rect,
+    query:     Str,
+    hint:      Str,
+    matches:   int,
+    total:     int,
+) {
+    let row   = Rect(x = inner.x, y = inner.y, w = inner.w, h = 1)
+    let count = fmt(mut allocator, "${matches}/${total}")
+    let field = Rect(x = row.x + 2, y = row.y, w = max(row.w - 3 - str_width(count), 0), h = 1)
+    put_in(mut frame, row.x, row.y, "›", frame.theme.strong, row)
+    put_in(mut frame, (row.x + row.w) - str_width(count), row.y, count, frame.theme.muted, row)
+    if query.len() == 0 {
+        put_in(mut frame, field.x, field.y, hint, frame.theme.muted, field)
+        cursor(mut frame, field.x, field.y)
+        return
+    }
+    let mut from = 0
+    while (from < query.len()) and (str_width(query.slice(from, query.len())) >= field.w) {
+        set from += utf8::decode(query, from).size
+    }
+    let end = put_in(mut frame, field.x, field.y, query.slice(from, query.len()), frame.theme.text, field)
+    cursor(mut frame, end, field.y)
+}

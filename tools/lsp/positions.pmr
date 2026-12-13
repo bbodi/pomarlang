@@ -1,0 +1,205 @@
+// Where things are: byte offsets in a file and the protocol's line and character, and the paths of files
+// and the URIs the protocol names them by.
+import "../pomarc/pomarc"
+import "std/build"
+import "std/json"
+import "std/slashpath"
+
+// The protocol's line and character: UTF-16 units into the line, or bytes when the client said utf-8.
+struct Lines { text: Str, starts: Array[int], utf8: bool }
+struct Pos   { line: int, character: int }
+struct Here  { file: pomarc::File, lines: Lines, off: int }   // a file of the program and a byte offset in it
+
+// The lines of the last file asked for, for answers that list places in many files.
+struct LineCache { file: ?pomarc::File, lines: Lines, utf8: bool }
+
+fn Lines.from_text(allocator: *mut mem::Allocator, text: Str, utf8: bool) -> Lines {
+    let mut line_count = 1
+    for byte in text.as_bytes() {
+        if byte == c'\n' {
+            set line_count += 1
+        }
+    }
+    let mut starts = Array[int].with_cap(mut allocator, line_count)
+    mut starts.push(mut allocator, 0)
+    for i, byte in text.as_bytes() {
+        if byte == c'\n' {
+            mut starts.push(mut allocator, i + 1)
+        }
+    }
+    return Lines(text = text, starts = starts, utf8 = utf8)
+}
+
+// The byte offset of a position, kept inside its line.
+fn offset(lines: *Lines, position: Position) -> int {
+    let line      = position.line
+    let character = position.character
+    if line < 0 then return 0
+    if line >= lines.starts.len() then return lines.text.len()
+    let start = lines.starts[line]
+    let end   = if (line + 1) < lines.starts.len() then lines.starts[line + 1] - 1 else lines.text.len()
+    if lines.utf8 then return min(start + max(character, 0), end)
+    let mut cursor = start
+    let mut units  = 0
+    while (cursor < end) and (units < character) {
+        let width = seq_len(lines.text.as_bytes()[cursor])
+        set units  += if width == 4 then 2 else 1
+        set cursor += width
+    }
+    return min(cursor, end)
+}
+
+fn pos(lines: *Lines, off: int) -> Pos {
+    let clamped = clamp(off, 0, lines.text.len())
+    let low     = {
+        let mut low  = 0
+        let mut high = lines.starts.len() - 1
+        while low < high {   // the last line that starts at or before clamped
+            let mid = (low + high + 1) / 2
+            if lines.starts[mid] <= clamped {
+                set low = mid
+            } else {
+                set high = mid - 1
+            }
+        }
+        low
+    }
+    return Pos(line = low, character = units(lines.text, lines.starts[low], clamped, lines.utf8))
+}
+
+// The bytes of text from start to end, in the protocol's units.
+fn units(text: Str, start: int, end: int, utf8: bool) -> int {
+    if utf8 then return end - start
+    let mut total  = 0
+    let mut cursor = start
+    while cursor < end {
+        let width = seq_len(text.as_bytes()[cursor])
+        set total  += if width == 4 then 2 else 1
+        set cursor += width
+    }
+    return total
+}
+
+// the bytes of the UTF-8 sequence that starts with byte
+fn seq_len(byte: u8) -> int {
+    if byte < 0xC0 then return 1
+    if byte < 0xE0 then return 2
+    if byte < 0xF0 then return 3
+    return 4
+}
+
+fn put_range(w: *mut json::Writer, lines: *Lines, off: int, len: int) {
+    json::object(mut w, {
+        json::key(mut w, "start")
+        put_pos(mut w, lines, off)
+        json::key(mut w, "end")
+        put_pos(mut w, lines, off + len)
+    })
+}
+
+fn put_pos(w: *mut json::Writer, lines: *Lines, off: int) {
+    let position = lines.pos(off)
+    json::object(mut w, {
+        json::field(mut w, "line", position.line)
+        json::field(mut w, "character", position.character)
+    })
+}
+
+fn put_location(allocator: *mut mem::Allocator, w: *mut json::Writer, lines: *Lines, span: pomarc::Span) {
+    json::object(mut w, {
+        json::field(mut w, "uri", file_uri(mut allocator, span.file.path()))
+        json::key(mut w, "range")
+        put_range(mut w, lines, span.off, span.len)
+    })
+}
+
+fn put_span(allocator: *mut mem::Allocator, w: *mut json::Writer, cache: *mut LineCache, span: pomarc::Span) {
+    let cached = if let file = cache.file then file == span.file else false
+    if not cached {
+        set cache.file  = some(span.file)
+        set cache.lines = Lines.from_text(mut allocator, span.file.text(), cache.utf8)
+    }
+    put_location(mut allocator, mut w, &cache.lines, span)
+}
+
+// The path of a file: URI; none for another scheme.
+fn file_path(allocator: *mut mem::Allocator, uri: Str) -> ?Str {
+    if not uri.starts_with("file://") then return none
+    let escaped = uri.slice(7, uri.len())
+    let decoded = {
+        let mut unescaped = String.with_cap(mut allocator, escaped.len())
+        let mut cursor    = 0
+        while cursor < escaped.len() {
+            if let byte = escaped_byte(escaped, cursor) {
+                mut unescaped.push(mut allocator, byte)
+                set cursor += 3
+            } else {
+                mut unescaped.push(mut allocator, escaped.as_bytes()[cursor])
+                set cursor += 1
+            }
+        }
+        unescaped
+    }
+    let bytes = decoded.as_str().as_bytes()
+    // file:///C:/x names C:/x: the slash in front of the drive is the URI's, not the path's
+    let drive = build::WINDOWS and
+        (bytes.len() >= 3) and
+        (bytes[0] == c'/') and
+        is_alpha(bytes[1]) and
+        (bytes[2] == c':')
+    let local = if drive then decoded.as_str().slice(1, decoded.len()) else decoded.as_str()
+    return some(slashpath::clean(mut allocator, kept_path(mut allocator, local)))
+}
+
+// The byte a %XY escape at cursor stands for; none when there is no escape there.
+fn escaped_byte(text: Str, cursor: int) -> ?u8 {
+    if (text.byte_at(cursor) != c'%') or ((cursor + 2) >= text.len()) then return none
+    let high = hex_val(text.byte_at(cursor + 1)) orelse return
+    let low  = hex_val(text.byte_at(cursor + 2)) orelse return
+    return some((high * 16) + low)
+}
+
+fn hex_val(byte: u8) -> ?u8 {
+    return if byte == {
+        c'0'..=c'9' => some(byte - c'0')
+        c'a'..=c'f' => some((byte - c'a') + 10)
+        c'A'..=c'F' => some((byte - c'A') + 10)
+        else        => none
+    }
+}
+
+// A path of this OS as the server keeps it. Under windows that is '/' between the parts and a capital
+// drive letter, so a file has one spelling whoever names it.
+fn kept_path(allocator: *mut mem::Allocator, path: Str) -> Str {
+    if not build::WINDOWS then return path
+    let slashed = path.replace(mut allocator, "\\", "/")
+    if (slashed.len() < 2) or (slashed.as_bytes()[1] != c':') or not is_lower(slashed.as_bytes()[0]) then return slashed
+    return fmt(mut allocator, slashed.slice(0, 1).to_upper_ascii(mut allocator), slashed.slice(1, slashed.len()))
+}
+
+fn file_uri(allocator: *mut mem::Allocator, path: Str) -> String {
+    let digits = "0123456789ABCDEF"
+    let mut uri = String.with_cap(mut allocator, 7 + (3 * path.len()))
+    mut uri.push_str(mut allocator, "file://")
+    // a drive path gets the URI's own slash in front: C:/x is file:///C%3A/x
+    if build::WINDOWS and (path.len() >= 2) and (path.as_bytes()[1] == c':') {
+        mut uri.push(mut allocator, c'/')
+    }
+    for byte in path.as_bytes() {
+        let plain = is_alnum(byte) or
+            if byte == {
+                c'/', c'-', c'.', c'_', c'~' => true
+                else => false
+            }
+        if build::WINDOWS and (byte == c'\\') {
+            mut uri.push(mut allocator, c'/')
+        } else if plain {
+            mut uri.push(mut allocator, byte)
+        } else {
+            mut uri.push(mut allocator, c'%')
+            mut uri.push(mut allocator, digits.as_bytes()[int(byte >> 4)])
+            mut uri.push(mut allocator, digits.as_bytes()[int(byte & 15)])
+        }
+    }
+    return uri
+}

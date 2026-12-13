@@ -1,0 +1,40 @@
+// A function of this module hides a std function in a dot-call only if it takes the receiver:
+// len(*Stack[T]) and starts_with(*Stack[int], ..) are not for a [N]T or a String.
+
+struct Stack[T] {
+    items: Array[T],
+    count: int,
+}
+
+fn len[T](stack: *Stack[T]) -> int {
+    return stack.count
+}
+
+fn contains(stack: *Stack[int], wanted: int) -> bool {
+    return stack.count > 0 and stack.items[0] == wanted
+}
+
+fn starts_with(stack: *Stack[int], wanted: int) -> bool {
+    return stack.contains(wanted)
+}
+
+// this module's function still wins where it takes the receiver
+fn first[T](items: [3]T) -> T {
+    return items[2]
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "test")
+    let mut allocator = mut arena.allocator()
+
+    let bytes: [4]u8    = [1, 2, 3, 4]
+    let numbers: [3]int = [7, 8, 9]
+    println("${bytes.len()} ${numbers.len()} ${numbers.contains(8)} ${numbers.first()}")
+
+    let mut name = String.with_cap(&mut allocator, 16)
+    mut name.push_str(&mut allocator, "pomar")
+    println("${name.starts_with("po")} ${name.len()}")
+
+    let stack = Stack[int](items = Array[int].with_len(&mut allocator, 2), count = 1)
+    println("${stack.len()} ${stack.contains(0)} ${stack.starts_with(5)}")
+}

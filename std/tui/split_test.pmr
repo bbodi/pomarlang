@@ -1,0 +1,101 @@
+// one frame with input fed first: the split pane's two rects
+fn split_frame(
+    allocator: *mut mem::Allocator,
+    terminal:  *mut Terminal,
+    state:     *mut SplitState,
+    input:     Str,
+    dir:      SplitDir = SplitDir.Cols,
+    min_size: int      = 1,
+) -> [2]Rect {
+    if input.len() > 0 {
+        feed(mut terminal, input)
+    }
+    let mut frame = Frame(mut allocator, mut terminal)
+    let panes = split_pane(&mut frame, frame.area, mut state, dir = dir, min_size = min_size)
+    show(&mut frame)
+    return panes
+}
+
+#alloc fn test_split_pane_cuts_and_draws() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "split")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 11, 2)
+    let mut state    = SplitState()
+    let panes = split_frame(&mut memory, &mut terminal, &mut state, "")
+    assert((panes[0].x == 0) and (panes[0].w == 5) and (panes[0].h == 2))
+    assert((panes[1].x == 6) and (panes[1].w == 5))
+    assert(dump(&terminal, &mut memory) == "     │\n     │")
+    let stacked = split_frame(&mut memory, &mut terminal, &mut state, "", dir = SplitDir.Rows)
+    // one row of room: half of it rounds up to the first pane
+    assert((stacked[0].y == 0) and (stacked[0].h == 1) and (stacked[1].y == 2) and (stacked[1].h == 0))
+    assert(dump(&terminal, &mut memory) == "\n───────────")
+    close(own terminal)
+}
+
+#alloc fn test_split_pane_mouse_drag() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "split")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 21, 3)
+    let mut state    = SplitState()
+    let _ = split_frame(&mut memory, &mut terminal, &mut state, "")
+    // a press beside the divider does nothing
+    let missed = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<0;5;1M")
+    assert(missed[0].w == 10)
+    // press on the divider (column 11, x 10), drag to x 4, release at x 6
+    let pressed_at = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<0;11;2M")
+    assert(pressed_at[0].w == 10)
+    let dragged = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<32;5;2M")
+    assert((dragged[0].w == 4) and (dragged[1].x == 5) and (dragged[1].w == 16))
+    let released = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<0;7;2m")
+    assert(released[0].w == 6)
+    // after the release a drag moves nothing
+    let after = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<32;15;2M")
+    assert(after[0].w == 6)
+    // dragged past the edge: the min size holds
+    let _ = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<0;7;1M")
+    let clamped = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[<32;1;1M", min_size = 3)
+    assert((clamped[0].w == 3) and (clamped[1].w == 17))
+    close(own terminal)
+}
+
+#alloc fn test_split_pane_keys_when_focused() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "split")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 21, 3)
+    let mut state    = SplitState(ratio = 0.5)
+    // the first focusable widget has the focus
+    let _ = split_frame(&mut memory, &mut terminal, &mut state, "")
+    let right = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[C")
+    assert(right[0].w == 11)
+    let left = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[D")
+    assert(left[0].w == 10)
+    // shift moves a tenth of the room (20 cells)
+    let big = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[1;2D")
+    assert(big[0].w == 8)
+    // rows take up and down, not left and right
+    let rows_pane = split_frame(&mut memory, &mut terminal, &mut state, "\x1b[C", dir = SplitDir.Rows)
+    assert(rows_pane[0].h == 1)
+    close(own terminal)
+}
+
+#alloc fn test_split_pane_keeps_ratio_on_resize() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "split")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 41, 3, max_width = 200, max_height = 50)
+    let mut state    = SplitState(ratio = 0.25)
+    let before = split_frame(&mut memory, &mut terminal, &mut state, "")
+    assert(before[0].w == 10)
+    set_size(&mut terminal, &mut memory, 81, 3)
+    let wider = split_frame(&mut memory, &mut terminal, &mut state, "")
+    assert(wider[0].w == 20)
+    // too narrow for both min sizes: shared evenly
+    set_size(&mut terminal, &mut memory, 5, 3)
+    let narrow = split_frame(&mut memory, &mut terminal, &mut state, "", min_size = 4)
+    assert((narrow[0].w == 2) and (narrow[1].w == 2))
+    set_size(&mut terminal, &mut memory, 1, 3)
+    let tiny = split_frame(&mut memory, &mut terminal, &mut state, "")
+    assert((tiny[0].w == 0) and (tiny[1].w == 0))
+    // the ratio was never moved by the resizes
+    assert(state.ratio == 0.25)
+    close(own terminal)
+}

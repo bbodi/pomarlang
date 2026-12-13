@@ -1,0 +1,63 @@
+// An else after arms that handle every value never runs.
+// no error: of Shade
+enum Color { Red, Green, Blue }
+enum Shade { Light, Dark, Grey }
+enum Shape { Dot, Circle { radius: f64 } }
+error NotFound
+error Denied
+error OpenError = NotFound | Denied
+
+fn as_match(color: Color) {
+    if color as Color.{
+        Red, Green => println("warm")
+        Blue       => println("cold")
+        else       => println("none")   // error: every variant of Color is handled: the else never runs
+    }
+}
+
+fn payload_match(shape: Shape) {
+    if shape as Shape.{
+        Dot    => println("dot")
+        Circle => println(shape.radius)
+        else   => {}   // error: every variant of Shape is handled: the else never runs
+    }
+}
+
+fn error_match(failure: OpenError) {
+    if failure as OpenError.{
+        NotFound => println("missing")
+        Denied   => println("denied")
+        else     => println("other")   // error: every error of OpenError is handled: the else never runs
+    }
+}
+
+fn value_match(color: Color) {
+    if color == {
+        Color.Red               => println("red")
+        Color.Green, Color.Blue => println("other")
+        else                    => println("none")   // error: every variant of Color is handled: the else never runs
+    }
+}
+
+fn bool_match(flag: bool) {
+    if flag == {
+        true  => println("yes")
+        false => println("no")
+        else  => println("neither")   // error: true and false are both handled: the else never runs
+    }
+}
+
+// an else that takes what the arms leave is fine
+fn partial(shade: Shade) -> int {
+    let tag = if shade as Shade.{ Light => 1, else => 2 }
+    return tag + if shade == { Shade.Dark => 3, else => 4 }
+}
+
+fn main() {
+    as_match(Color.Red)
+    payload_match(Shape.Dot)
+    error_match(Denied)
+    value_match(Color.Red)
+    bool_match(flag = true)
+    println(partial(Shade.Grey))
+}

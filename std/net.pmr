@@ -1,0 +1,220 @@
+// TCP connections.
+//
+//     import "std/net"
+//
+//     let own c = net::Conn.dial(mut allocator, "example.com", 80) orelse err { ... }
+//     net::write(&mut c, mut allocator, "GET / HTTP/1.0\r\n\r\n") orelse err { ... }
+//     let mut buf = Array[u8].with_len(mut allocator, 4096)
+//     let n = net::read(&mut c, mut allocator, &mut buf) orelse err { ... }    // 0 once the other side is done
+//     net::close(own c)
+//
+//     let own l = net::Listener.listen(mut allocator, "127.0.0.1", 8080) orelse err { ... }   // port 0: the OS picks one, net::port says it
+//     let own c = net::Conn.accept(mut allocator, &l) orelse err { ... }         // waits; several threads may accept on one l
+//
+// Conn and Listener are own: close each one on every path.
+//
+// A host is a name or an IP address (IPv4 or IPv6). dial tries each address the name resolves to,
+// IPv4 ones first, and keeps the first that answers. listen with host "" accepts on every interface.
+// Writing to a connection the other side has closed gives NetFailed; it never kills the program with SIGPIPE.
+// The allocator holds only error text and the peer's address.
+//
+// The sockets are C code (c/net.c). A wasm build has no sockets, so there every call fails, with the
+// reason "no sockets under wasm".
+
+// Known limit: getaddrinfo mallocs its result, and its first call loads the resolver config and lookup
+// modules, which stay. That is C memory outside the arenas, accepted so threads can connect.
+#link("pmr_net_dial")           extern fn c_dial      (host: *u8, port: int)                         -> int
+#link("pmr_net_listen")         extern fn c_listen    (host: *u8, port: int)                         -> int
+#link("pmr_net_resolve")        extern fn c_resolve   (host: *u8, port: int, out: *mut u8, cap: int) -> int
+#link("pmr_net_connect")        extern fn c_connect   (addr: *u8, len: int)                          -> int
+#link("pmr_net_accept")         extern fn c_accept    (l: int, peer: *mut u8, cap: int)              -> int
+#link("pmr_net_local_port")     extern fn c_local_port(l: int)                                       -> int
+#link("pmr_net_read")           extern fn c_read      (s: int, buf: *mut u8, n: int)                 -> int
+#link("pmr_net_write")          extern fn c_write     (s: int, buf: *u8, n: int)                     -> int
+#link("pmr_net_timeout")        extern fn c_timeout(s: int, ms: int)
+#link("pmr_net_shutdown_write") extern fn c_shutdown_write(s: int)
+#link("pmr_net_close")          extern fn c_close(s: int)
+#link("pmr_net_error")          extern fn c_error() -> *u8
+
+// Connecting to addr ("host:port") failed because the host does not exist, nobody is listening, or it is
+// unreachable.
+// reason holds the system's message.
+pub error ConnectFailed { addr: Str, reason: Str }
+// Listening on addr failed because the port is taken or the address does not belong to this machine.
+pub error ListenFailed { addr: Str, reason: Str }
+// A read, write or accept failed. op names the call that failed: "read", "write" or "accept".
+pub error NetFailed { op: Str, reason: Str }
+// A read or write waited longer than set_timeout allows. The connection is still usable.
+pub error TimedOut
+// Any error a net call can return.
+pub error NetError = ConnectFailed | ListenFailed | NetFailed | TimedOut
+
+// An open TCP connection.
+// peer is the other side as "host:port": the host and port dial was given, or the address accept saw.
+pub own struct Conn { h: int, pub peer: Str }
+
+// A socket that waits for incoming connections. addr is the "host:port" it was asked to listen on.
+pub own struct Listener { h: int, pub addr: Str }
+
+let TIMEOUT = -2
+
+// text with a nul after it, for C
+
+fn reason(allocator: *mut mem::Allocator) -> Str {
+    let message = #unsafe c_error()
+    return clone(mut allocator, #unsafe Str.from_cstr(message, 256))
+}
+
+fn addr_of(allocator: *mut mem::Allocator, host: Str, port: int) -> Str {
+    if host.contains_byte(c':') then return fmt(mut allocator, "[", host, "]:", port)   // an IPv6 address
+    return fmt(mut allocator, host, ":", port)
+}
+
+fn no_sockets(operation: Str) -> NetFailed { return NetFailed(op = operation, reason = "no sockets under wasm") }
+
+// Opens a connection to host at port.
+pub fn Conn.dial(allocator: *mut mem::Allocator, host: Str, port: int) -> own Conn | NetError {
+    let addr = addr_of(mut allocator, host, port)
+    if not SOCKETS then return ConnectFailed(addr = addr, reason = "no sockets under wasm")
+    let h      = host.to_cstr(mut allocator)
+    let socket = #unsafe c_dial(h.ptr(), port)
+    h.free(mut allocator)
+    if socket < 0 then return ConnectFailed(addr = addr, reason = reason(mut allocator))
+    return Conn(h = socket, peer = addr)
+}
+
+// One address of a host, looked up once.
+// Resolve it during setup, then connect later from code that must not ask the OS for memory, such as a thread.
+// text is "host:port", written as dial would write it.
+pub struct Address { sockaddr: [32]u8, len: int, pub text: Str }
+
+// Looks up host and returns one of its addresses at port, an IPv4 one if the host has any.
+// cost: text in allocator; the lookup allocates in C, and that memory is freed before it returns
+pub fn Address.resolve(allocator: *mut mem::Allocator, host: Str, port: int) -> Address | NetError {
+    let text = addr_of(mut allocator, host, port)
+    let mut a = Address(sockaddr = [32]u8(fill = 0), len = 0, text = text)
+    if not SOCKETS then return ConnectFailed(addr = text, reason = "no sockets under wasm")
+    let h           = host.to_cstr(mut allocator)
+    let address_len = #unsafe c_resolve(h.ptr(), port, &mut a.sockaddr[0], 32)
+    h.free(mut allocator)
+    if address_len < 0 then return ConnectFailed(addr = text, reason = reason(mut allocator))
+    set a.len = address_len
+    return a
+}
+
+// Opens a connection to an address that Address.resolve returned.
+// It skips the lookup, so it makes no C allocation.
+// cost: an error's reason in allocator
+pub fn Conn.connect(allocator: *mut mem::Allocator, a: *Address) -> own Conn | NetError {
+    if not SOCKETS then return ConnectFailed(addr = a.text, reason = "no sockets under wasm")
+    let socket = #unsafe c_connect(&a.sockaddr[0], a.len)
+    if socket < 0 then return ConnectFailed(addr = a.text, reason = reason(mut allocator))
+    return Conn(h = socket, peer = a.text)
+}
+
+// Starts listening on host at port. With port 0 the OS picks a free port, which port then reports.
+pub fn Listener.listen(allocator: *mut mem::Allocator, host: Str, port: int) -> own Listener | NetError {
+    let addr = addr_of(mut allocator, host, port)
+    if not SOCKETS then return ListenFailed(addr = addr, reason = "no sockets under wasm")
+    let h      = host.to_cstr(mut allocator)
+    let socket = #unsafe c_listen(h.ptr(), port)
+    h.free(mut allocator)
+    if socket < 0 then return ListenFailed(addr = addr, reason = reason(mut allocator))
+    return Listener(h = socket, addr = addr)
+}
+
+// The port listener is bound to. Useful after listening on port 0.
+pub fn port(listener: *Listener) -> int {
+    if not SOCKETS then return 0
+    return #unsafe c_local_port(listener.h)
+}
+
+// Waits for the next incoming connection to listener and returns it.
+// Several threads may accept on the same listener at once.
+pub fn Conn.accept(allocator: *mut mem::Allocator, listener: *Listener) -> own Conn | NetError {
+    if not SOCKETS then return no_sockets("accept")
+    let mut peer = [80]u8(fill = 0)   // C writes the address here; only its text is kept
+    let socket = #unsafe c_accept(listener.h, &mut peer[0], peer.len())
+    if socket < 0 then return NetFailed(op = "accept", reason = reason(mut allocator))
+    return Conn(h = socket, peer = clone(mut allocator, #unsafe Str.from_cstr(peer.ptr(), peer.len())))
+}
+
+// Reads the bytes that have arrived into buf, waiting until there is at least one, and returns how many.
+// The count is 0 when the other side has closed or shut down its writing, or when buf is empty.
+// cost: no allocation
+pub fn read(conn: *mut Conn, allocator: *mut mem::Allocator, mut buf: []mut u8) -> int | NetError {
+    if not SOCKETS then return no_sockets("read")
+    if buf.len() == 0 then return 0
+    let count = #unsafe c_read(conn.h, &mut buf[0], buf.len())
+    if count == TIMEOUT then return TimedOut
+    if count < 0 then return NetFailed(op = "read", reason = reason(mut allocator))
+    return count
+}
+
+// Reads until the other side ends the stream and returns everything read, in a new Array.
+// cost: the Array in allocator, starting at 4 KiB and doubling as it fills; each outgrown buffer is freed, which an arena ignores
+pub fn read_all(conn: *mut Conn, allocator: *mut mem::Allocator) -> Array[u8] | NetError {
+    let mut out    = Array[u8].with_len(mut allocator, 4096)
+    let mut filled = 0
+    loop {
+        if filled == out.len() {
+            let mut more = Array[u8].with_len(mut allocator, out.len() * 2)
+            #unsafe mem::copy(&mut more[0], out.ptr(), filled)
+            out.free(mut allocator)
+            set out = more
+        }
+        let mut room = mut out.slice(filled, out.len())
+        let got = read(mut conn, mut allocator, &mut room) orelse err {
+            out.free(mut allocator)
+            return err
+        }
+        if got == 0 then break
+        set filled += got
+    }
+    mut out.resize(mut allocator, filled)
+    return out
+}
+
+// Sends all of data, waiting while the network is busy. Gives the NetError when it fails.
+pub fn write(conn: *mut Conn, allocator: *mut mem::Allocator, data: []u8) -> Nothing | NetError {
+    if not SOCKETS then return no_sockets("write")
+    if data.len() == 0 then return
+    let r = #unsafe c_write(conn.h, data.ptr(), data.len())
+    if r == TIMEOUT then return TimedOut
+    if r < 0 then return NetFailed(op = "write", reason = reason(mut allocator))
+}
+
+// Sets how long a read or write may wait before it gives TimedOut. 0 waits forever, which is the default.
+pub fn set_timeout(conn: *mut Conn, seconds: f64) {
+    if not SOCKETS then return
+    let milliseconds = int(seconds * 1000.0)
+    #unsafe c_timeout(conn.h, if (milliseconds == 0) and (seconds > 0.0) then 1 else milliseconds)
+}
+
+// The OS socket under conn, for C code that drives it itself (std/tls).
+// conn still owns the socket, so close conn, never the socket.
+pub #unsafe fn handle(conn: *Conn) -> int { return conn.h }
+
+// Tells the other side that no more data will be sent, so its reads see the end of the stream.
+// This side can still read.
+pub fn shutdown_write(conn: *mut Conn) {
+    if SOCKETS {
+        #unsafe c_shutdown_write(conn.h)
+    }
+}
+
+// Closes the connection. conn cannot be used afterwards.
+pub fn close(conn: own Conn) {
+    if SOCKETS {
+        #unsafe c_close(conn.h)
+    }
+    #unsafe forget(own conn)
+}
+
+// Closes the listening socket. listener cannot be used afterwards.
+pub fn close(listener: own Listener) {
+    if SOCKETS {
+        #unsafe c_close(listener.h)
+    }
+    #unsafe forget(own listener)
+}

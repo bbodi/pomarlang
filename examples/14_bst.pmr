@@ -1,0 +1,194 @@
+// A binary search tree in one array of nodes. Children are 4-byte indices
+// into the array, and 0 means "no child": slot 0 is the root, so no child
+// can ever point at it. Insertion walks down with one index, and the
+// recursive walks pass their output array down by pointer, since pushing
+// into a fixed-capacity array needs a `*mut` all the way down.
+//
+// The random keys come from splitmix64, the same generator the Goose sample
+// uses, so both programs build the same tree.
+
+struct Node { key: i32, count: i32, left: u32, right: u32 }
+
+struct Rng { state: u64 }
+
+fn rand_u64(rng: *mut Rng) -> u64 {
+    set rng.state = wrapping_add(rng.state, 11400714819323198485)
+    let mut z = rng.state
+    set z = wrapping_mul(z ^ (z >> 30), 13787848793156543929)
+    set z = wrapping_mul(z ^ (z >> 27), 10723151780598845931)
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n): draws again while below 2^64 % n.
+fn rand_int(rng: *mut Rng, bound: int) -> int {
+    let bound_u64: u64 = #cast(u64, bound)
+    let mut x = rand_u64(mut rng)
+    if x < bound_u64 {
+        let threshold = ((~bound_u64) + 1) % bound_u64
+        while x < threshold { set x = rand_u64(mut rng) }
+    }
+    return #cast(int, x % bound_u64)
+}
+
+fn Node.new(key: i32) -> Node { return Node(key = key, count = 1, left = 0, right = 0) }
+
+// The tree is the pool plus the convention that slot 0 is the root.
+fn insert(allocator: *mut mem::Allocator, pool: *mut Array[Node], key: i32) {
+    if pool.len() == 0 {
+        mut pool.push(mut allocator, Node.new(key))
+        return
+    }
+    let mut cur = 0
+    // The walk moves one index down; a null child is 0.
+    loop {
+        if key == pool[cur].key {
+            set pool[cur].count += 1
+            return
+        }
+        if key < pool[cur].key {
+            let left_child = pool[cur].left
+            if left_child != 0 {
+                set cur = int(left_child)
+                continue
+            }
+            set pool[cur].left = #cast(u32, pool.len())
+            mut pool.push(mut allocator, Node.new(key))
+            return
+        }
+        let right_child = pool[cur].right
+        if right_child != 0 {
+            set cur = int(right_child)
+            continue
+        }
+        set pool[cur].right = #cast(u32, pool.len())
+        mut pool.push(mut allocator, Node.new(key))
+        return
+    }
+}
+
+// The slot holding key, if any.
+fn find(pool: []Node, key: i32) -> ?int {
+    if pool.len() == 0 then return none
+    let mut cur = 0
+    loop {
+        if key == pool[cur].key then return some(cur)
+        let next = if key < pool[cur].key then pool[cur].left else pool[cur].right
+        if next == 0 then return none
+        set cur = int(next)
+    }
+}
+
+fn min_key(pool: []Node) -> i32 {
+    let mut cur = 0
+    while pool[cur].left != 0 { set cur = int(pool[cur].left) }
+    return pool[cur].key
+}
+
+fn max_key(pool: []Node) -> i32 {
+    let mut cur = 0
+    while pool[cur].right != 0 { set cur = int(pool[cur].right) }
+    return pool[cur].key
+}
+
+fn in_order(allocator: *mut mem::Allocator, pool: *Array[Node], slot: int, out: *mut Array[i32]) {
+    let left_child = pool[slot].left
+    if left_child != 0 {
+        in_order(mut allocator, pool, int(left_child), mut out)
+    }
+    for _ in 0..pool[slot].count { mut out.push(mut allocator, pool[slot].key) }
+    let right_child = pool[slot].right
+    if right_child != 0 {
+        in_order(mut allocator, pool, int(right_child), mut out)
+    }
+}
+
+fn height(pool: []Node, slot: int) -> int {
+    let mut h = 0
+    let left_child = pool[slot].left
+    if left_child != 0 {
+        set h = height(pool, int(left_child))
+    }
+    let right_child = pool[slot].right
+    if right_child != 0 {
+        set h = max(h, height(pool, int(right_child)))
+    }
+    return h + 1
+}
+
+// The keys in [lo, hi], in order, pruning subtrees that cannot contain any.
+fn range(allocator: *mut mem::Allocator, pool: *Array[Node], slot: int, low: i32, high: i32, out: *mut Array[i32]) {
+    let left_child = pool[slot].left
+    if (left_child != 0) and (pool[slot].key > low) {
+        range(mut allocator, pool, int(left_child), low, high, mut out)
+    }
+    if (pool[slot].key >= low) and (pool[slot].key <= high) {
+        mut out.push(mut allocator, pool[slot].key)
+    }
+    let right_child = pool[slot].right
+    if (right_child != 0) and (pool[slot].key < high) {
+        range(mut allocator, pool, int(right_child), low, high, mut out)
+    }
+}
+
+fn show(values: []i32, limit: int) {
+    print("[")
+    for i in 0..min(limit, values.len()) {
+        if i > 0 {
+            print(", ")
+        }
+        print(values[i])
+    }
+    println("]")
+}
+
+#alloc fn main() {
+    let mut tree_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "tree_memory")
+    let mut tree_memory       = mut tree_memory_arena.allocator()
+
+    let built = {
+        let mut pool     = Array[Node].with_cap(&mut tree_memory, 1000)
+        let mut rng      = Rng(state = 7)
+        let mut inserted = 0
+        for _ in 0..1000 {
+            insert(&mut tree_memory, &mut pool, #cast(i32, rand_int(&mut rng, 500)))
+            set inserted += 1
+        }
+        struct(pool = pool, inserted = inserted)
+    }
+    let pool = built.pool
+    println(built.inserted, " inserts, ", pool.len(), " distinct keys, ", pool.len() * #sizeof(Node), " bytes of tree")
+    println("height ", height(pool, 0), ", min ", min_key(pool), ", max ", max_key(pool))
+
+    let sorted = {
+        let mut sorted = Array[i32].with_cap(&mut tree_memory, 1000)
+        in_order(&mut tree_memory, &pool, 0, &mut sorted)
+        sorted
+    }
+    print(sorted.len(), " keys in order, first ten ")
+    show(sorted, 10)
+    let mut ok = true
+    for i in 1..sorted.len() {
+        if sorted[i - 1] > sorted[i] {
+            set ok = false
+        }
+    }
+    println("sorted: ", ok)
+
+    for k in [17, 42, 250, 499] {
+        if let slot = find(pool, #cast(i32, k)) {
+            println(k, " present, seen ", pool[slot].count, " times")
+        } else {
+            println(k, " absent")
+        }
+    }
+    let mut mid = Array[i32].with_cap(&mut tree_memory, 1000)
+    range(&mut tree_memory, &pool, 0, 240, 260, &mut mid)
+    print("keys in 240..260: ")
+    show(mid, mid.len())
+
+    // A second tree from sorted input degenerates into a list; the height
+    // shows why balanced trees exist.
+    let mut chain = Array[Node].with_cap(&mut tree_memory, 100)
+    for i in 0..100 { insert(&mut tree_memory, &mut chain, #cast(i32, i)) }
+    println("100 sorted inserts: height ", height(chain, 0))
+}

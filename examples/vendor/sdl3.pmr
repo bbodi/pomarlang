@@ -1,0 +1,146 @@
+// SDL3: coloured boxes bounce around a window, an arrow-key player box pushes through them,
+// and a generated beep plays on every bounce off the player and when Space is pressed.
+// Arrow keys move, Space beeps, Escape or closing the window quits.
+//
+//   ./build/pomar run examples/vendor/sdl3.pmr
+//   ./build/pomar run examples/vendor/sdl3.pmr -- --frames 120   (quit after 120 frames)
+import "std/os"
+import "vendor/sdl3"
+
+let WIN_W    = 800
+let WIN_H    = 500
+let BOXES    = 8
+let RATE     = 24000
+let TAU: f32 = 6.2831853
+
+struct Box { x: f32, y: f32, velocity_x: f32, velocity_y: f32, size: f32, r: u8, g: u8, b: u8 }
+
+// A short sine beep with a fade-out, as mono f32 samples.
+fn beep(allocator: *mut mem::Allocator, frequency: f32, milliseconds: int) -> Array[f32] {
+    let count = (RATE * milliseconds) / 1000
+    let mut samples = Array[f32].with_cap(mut allocator, count)
+    for i in 0..count {
+        let seconds = f32(i) / f32(RATE)
+        let fade    = 1.0 - (f32(i) / f32(count))
+        mut samples.push(mut allocator, (0.25 * fade) * sin((TAU * frequency) * seconds))
+    }
+    return samples
+}
+
+#alloc fn main() {
+    let mut window_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "window_memory")
+    let mut window_memory       = mut window_memory_arena.allocator()
+
+    let argv       = os::args()
+    let max_frames = if (argv.len() >= 2) and (argv[0] == "--frames") then argv[1].parse_int() orelse -1 else -1
+
+    let own win = #alloc sdl3::Window.open(
+        &mut window_memory,
+        "pomarlang + SDL3",
+        WIN_W,
+        WIN_H,
+        sdl3::WINDOW_RESIZABLE,
+    ) orelse err {
+        panic("cannot open a window: ", err.reason)
+    }
+    let own audio = #alloc sdl3::AudioOut.open_audio(&mut window_memory, RATE) orelse err {
+        panic("cannot open audio: ", err.reason)
+    }
+    sdl3::audio_resume(&audio)
+    let bleep = beep(&mut window_memory, 660.0, 120)
+
+    let mut boxes = Array[Box].with_cap(&mut window_memory, BOXES)
+    for i in 0..BOXES {
+        let angle = (TAU * f32(i)) / f32(BOXES)
+        mut boxes.push(&mut window_memory, Box(
+            x          = 60.0 + (80.0 * f32(i)),
+            y          = 40.0 + (40.0 * f32(i)),
+            velocity_x = (140.0 * cos(angle)) + 40.0,
+            velocity_y = (120.0 * sin(angle)) + 40.0,
+            size       = 30.0 + (f32(i % 3) * 14.0),
+            r          = #cast(u8, 90 + (20 * i)),
+            g          = #cast(u8, 220 - (22 * i)),
+            b          = #cast(u8, 120 + (15 * ((i * 3) % 8))),
+        ))
+    }
+    let mut player_x: f32 = 380.0
+    let mut player_y: f32 = 230.0
+    let mut failure       = sdl3::Event.new()
+    let mut running       = true
+    let mut frames        = 0
+    let mut last          = #unsafe sdl3::get_ticks()
+
+    while running and (frames != max_frames) {
+        while sdl3::poll(&mut failure) {
+            let kind = sdl3::event_type(&failure)
+            if kind == sdl3::EVENT_QUIT {
+                set running = false
+            } else if (kind == sdl3::EVENT_KEY_DOWN) and not sdl3::key_repeat(&failure) {
+                if sdl3::key_scancode(&failure) == sdl3::SCANCODE_ESCAPE {
+                    set running = false
+                }
+                if sdl3::key_scancode(&failure) == sdl3::SCANCODE_SPACE {
+                    sdl3::audio_put(&audio, bleep)
+                }
+            }
+        }
+        let now        = #unsafe sdl3::get_ticks()
+        let delta_time = f32(now - last) / 1000.0
+        set last       = now
+        let size       = sdl3::size(&win)
+
+        // the player box follows the held arrow keys
+        let step = 260.0 * delta_time
+        if sdl3::scancode_down(sdl3::SCANCODE_LEFT) {
+            set player_x -= step
+        }
+        if sdl3::scancode_down(sdl3::SCANCODE_RIGHT) {
+            set player_x += step
+        }
+        if sdl3::scancode_down(sdl3::SCANCODE_UP) {
+            set player_y -= step
+        }
+        if sdl3::scancode_down(sdl3::SCANCODE_DOWN) {
+            set player_y += step
+        }
+        set player_x = max(0.0, min(player_x, f32(size.w) - 40.0))
+        set player_y = max(0.0, min(player_y, f32(size.h) - 40.0))
+
+        for mut box in &mut boxes {
+            set box.x += (box.velocity_x * delta_time)
+            set box.y += (box.velocity_y * delta_time)
+            if (box.x < 0.0) or ((box.x + box.size) > f32(size.w)) {
+                set box.velocity_x = -box.velocity_x
+                set box.x          = max(0.0, min(box.x, f32(size.w) - box.size))
+            }
+            if (box.y < 0.0) or ((box.y + box.size) > f32(size.h)) {
+                set box.velocity_y = -box.velocity_y
+                set box.y          = max(0.0, min(box.y, f32(size.h) - box.size))
+            }
+            // hit by the player: bounce away and beep
+            let dx    = (box.x + (box.size / 2.0)) - (player_x + 20.0)
+            let dy    = (box.y + (box.size / 2.0)) - (player_y + 20.0)
+            let reach = (box.size / 2.0) + 20.0
+            if (abs(dx) < reach) and (abs(dy) < reach) {
+                set box.velocity_x = if dx < 0.0 then -abs(box.velocity_x) else abs(box.velocity_x)
+                set box.velocity_y = if dy < 0.0 then -abs(box.velocity_y) else abs(box.velocity_y)
+                sdl3::audio_put(&audio, bleep)
+            }
+        }
+
+        sdl3::begin_frame(&win, 18, 20, 32)
+        for box in boxes {
+            sdl3::color(&win, box.r, box.g, box.b, 255)
+            sdl3::fill_rect(&win, box.x, box.y, box.size, box.size)
+        }
+        sdl3::color(&win, 255, 255, 255, 255)
+        sdl3::fill_rect(&win, player_x, player_y, 40.0, 40.0)
+        sdl3::color(&win, 60, 70, 110, 255)
+        sdl3::line(&win, 0.0, f32(size.h) - 1.0, f32(size.w), f32(size.h) - 1.0)
+        sdl3::end_frame(&win)
+        #unsafe sdl3::delay(8)
+        set frames += 1
+    }
+    sdl3::close_audio(own audio)
+    sdl3::close(own win)
+}

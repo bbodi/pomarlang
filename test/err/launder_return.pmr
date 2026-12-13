@@ -1,0 +1,25 @@
+// A value that holds a *mut, read from a read-only place, cannot go where the *mut would come back writable:
+// not by return, not into a container, not by replace.
+struct Span { cells: *mut int, count: int }
+struct Wrap { span: Span }
+
+fn from_param(span: Span) -> Span { return span }   // error: read-only value cannot be stored as Span: it holds a *mut
+fn Span.from_let(count: int, cells: *mut int) -> Span {
+    let span = Span(cells = cells, count = count)
+    return span   // error: read-only value cannot be stored as Span: it holds a *mut
+}
+fn from_field(wrap: *Wrap) -> Span { return wrap.span }   // error: read-only value cannot be stored as Span: it holds a *mut
+fn optional_let(cell: ?*mut int) -> ?*mut int {
+    let kept = cell
+    return kept   // error: read-only value cannot be stored as ?*mut int: it holds a *mut
+}
+fn insert(spans: *mut Array[Span], allocator: *mut mem::Allocator, span: Span) {
+    mut spans.insert_at(mut allocator, 0, span)   // error: read-only value cannot be stored as Span: it holds a *mut
+}
+fn try_insert(spans: *mut Array[Span], span: Span) -> bool {
+    return mut spans.try_insert_at(0, span)   // error: read-only value cannot be stored as Span: it holds a *mut
+}
+fn replace_with(slot: *mut Span, span: Span) -> int {
+    return mem::replace(&mut *slot, span).count   // error: read-only value cannot be stored as Span: it holds a *mut
+}
+fn main() {}

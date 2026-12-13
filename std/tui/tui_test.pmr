@@ -1,0 +1,354 @@
+fn test_filter_scores() {
+    assert(fuzzy("", "a") == some(0))
+    assert(
+        (fuzzy("a", "Alpha") orelse panic("missing prefix match")) >
+            (fuzzy("a", "cat") orelse panic("missing substring match")),
+    )
+    assert(fuzzy("ab", "cat") == none)
+}
+
+#alloc fn test_table_selection() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "table selection")
+    let mut memory = mut arena.allocator()
+    let mut rows   = Array[Array[Str]].with_cap(&mut memory, 2)
+    let mut state  = TableState()
+    assert(selected_row(&mut memory, rows, &state) == none)
+    let first: Array[Str]  = ["z"]
+    let second: Array[Str] = ["a"]
+    mut rows.push(&mut memory, first)
+    mut rows.push(&mut memory, second)
+    set state.sort = 1
+    assert(selected_row(&mut memory, rows, &state) == some(1))
+}
+
+// the text of the next event, which must be a paste
+fn next_paste(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Str {
+    let event = Event.next(mut allocator, mut terminal, none) orelse panic("no event")
+    if event as Event.Paste { return event.value }
+    panic("not a paste")
+}
+
+#alloc fn test_paste_bigger_than_the_input_buffer() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "big paste")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    // 64 KB of text with no end in it, then the rest and a q, which must stay text
+    let chunk = {
+        let mut text = String.with_cap(&mut memory, IN_CAP)
+        mut text.push_str(&mut memory, "\x1b[200~")
+        while text.len() < IN_CAP { mut text.push(&mut memory, c'x') }
+        text
+    }
+    feed(&mut terminal, chunk.as_str())
+    let first = next_paste(&mut memory, &mut terminal)
+    assert(first.len() == (IN_CAP - 6))
+    feed(&mut terminal, "yq\x1b[201~q")
+    assert(next_paste(&mut memory, &mut terminal) == "yq")
+    let after = Event.next(&mut memory, &mut terminal, none) orelse panic("no key after the paste")
+    assert(after as Event.Key)
+    close(own terminal)
+}
+
+#alloc fn test_paste_cut_inside_its_end_marker() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "cut paste")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    set terminal.pasting = true
+    // é cut after its first byte, and the end marker's first three bytes: neither goes out as text
+    feed(&mut terminal, "ab\xc3")
+    assert(next_paste(&mut memory, &mut terminal) == "ab")
+    feed(&mut terminal, "\xa9\x1b[2")
+    assert(next_paste(&mut memory, &mut terminal) == "é")
+    feed(&mut terminal, "01~")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(not terminal.pasting)
+    close(own terminal)
+}
+
+#alloc fn test_show_writes_only_the_style_that_changed() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "sgr")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    set_cell_in(&mut frame, 0, 0, c'a', Style().fg(rgb(1, 2, 3)).bg(rgb(4, 5, 6)), frame.area)
+    set_cell_in(&mut frame, 1, 0, c'b', Style().fg(rgb(7, 8, 9)).bg(rgb(4, 5, 6)), frame.area)
+    set_cell_in(&mut frame, 2, 0, c'c', Style().fg(rgb(7, 8, 9)).bg(rgb(4, 5, 6)).bold(), frame.area)
+    set_cell_in(&mut frame, 3, 0, c'd', Style().fg(rgb(7, 8, 9)), frame.area)
+    show(&mut frame)
+    assert(
+        output(&terminal) ==
+            "\x1b[?2026h\x1b[0m\x1b[2J\x1b[1;1H\x1b[0;38;2;1;2;3;48;2;4;5;6ma\x1b[38;2;7;8;9mb\x1b[1mc\x1b[0;38;2;7;8;9md\x1b[0m\x1b[?2026l",
+    )
+    // nothing changed: nothing written
+    let mut again = Frame(&mut memory, &mut terminal)
+    set_cell_in(&mut again, 0, 0, c'a', Style().fg(rgb(1, 2, 3)).bg(rgb(4, 5, 6)), again.area)
+    set_cell_in(&mut again, 1, 0, c'b', Style().fg(rgb(7, 8, 9)).bg(rgb(4, 5, 6)), again.area)
+    set_cell_in(&mut again, 2, 0, c'c', Style().fg(rgb(7, 8, 9)).bg(rgb(4, 5, 6)).bold(), again.area)
+    set_cell_in(&mut again, 3, 0, c'd', Style().fg(rgb(7, 8, 9)), again.area)
+    show(&mut again)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_clipped_cuts_drawing_and_a_popup_escapes_it() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "clip")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 6)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let mut open     = true
+    clipped(&mut frame, Rect(x = 2, y = 1, w = 4, h = 2), {
+        put(&mut frame, 0, 1, "abcdefgh")
+        clipped(&mut frame, Rect(x = 3, y = 0, w = 9, h = 6), { put(&mut frame, 0, 2, "ABCDEFGH") })
+        let _ = menu(&mut frame, 6, 0, ["xy"], &mut open)
+    })
+    put(&mut frame, 0, 5, "after")
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "      ╭────╮\n  cdef│ xy │\n   DEF╰────╯\n\n\nafter")
+    close(own terminal)
+}
+
+#alloc fn test_cells_read_and_restyled() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "cells")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 0, 0)).bold())
+    set_cell(&mut frame, 2, 0, 0x4E2D)
+    let held = cell(&frame, 0, 0) orelse panic("on the screen")
+    assert((held.code_point == c'a') and (held.style.fg == rgb(200, 0, 0)) and held.style.attrs.has(Attr.Bold))
+    assert(held.style.bg == RESET)
+    assert((cell(&frame, 3, 0) orelse panic("on the screen")).code_point == 0)
+    assert(cell(&frame, 6, 0) == none)
+    tint(&mut frame, Rect(x = 0, y = 0, w = 1, h = 1), rgb(0, 0, 200), 0.5)
+    dim_rect(&mut frame, Rect(x = 1, y = 0, w = 5, h = 2))
+    let tinted = cell(&frame, 0, 0) orelse panic("on the screen")
+    assert((tinted.style.fg == rgb(100, 0, 100)) and (not tinted.style.attrs.has(Attr.Dim)))
+    let dimmed = cell(&frame, 1, 0) orelse panic("on the screen")
+    assert((dimmed.code_point == c'b') and dimmed.style.attrs.has(Attr.Dim) and dimmed.style.attrs.has(Attr.Bold))
+    close(own terminal)
+}
+
+#alloc fn test_a_toast_shows_above_an_open_menu() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "toast over menu")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let mut open     = true
+    let _ = menu(&mut frame, 0, 0, ["aaaa", "bbbb"], &mut open)
+    put(&mut frame, 0, 1, "under")
+    let _ = toast(&mut frame, frame.area, "hi", 0.1, corner = Corner.TopLeft)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == " hi ───╮\n│ aaaa │\n│ bbbb │\n╰──────╯")
+    close(own terminal)
+}
+
+// the item lit in the open menu index of the frame
+fn menu_lit(terminal: *Terminal, index: int) -> int {
+    let slot = popup_slot(terminal, PopupKey(kind = PopupKind.Menu, index = index)) orelse panic("menu not open")
+    return terminal.popups[slot].lit
+}
+
+#alloc fn test_only_the_popup_drawn_last_takes_the_keys() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "two menus")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 6)
+    let mut first    = true
+    let mut second   = true
+    for keys in ["", "\x1b[B"] {
+        feed(&mut terminal, keys)
+        let mut frame = Frame(&mut memory, &mut terminal)
+        let _ = menu(&mut frame, 0, 0, ["a", "b"], &mut first)
+        let _ = menu(&mut frame, 8, 0, ["c", "d"], &mut second)
+        show(&mut frame)
+    }
+    assert((menu_lit(&terminal, 0) == 0) and (menu_lit(&terminal, 1) == 1))
+    // a menu no longer drawn is closed
+    let mut frame = Frame(&mut memory, &mut terminal)
+    let _ = menu(&mut frame, 0, 0, ["a", "b"], &mut first)
+    show(&mut frame)
+    assert(terminal.popups.len() == 1)
+    close(own terminal)
+}
+
+// one frame of three focusable widgets, the middle one named search, after an extra one when extra is set:
+// which of them has the focus
+fn named_frame(allocator: *mut mem::Allocator, terminal: *mut Terminal, keys: Str, extra: bool, focus: Str) -> Str {
+    feed(mut terminal, keys)
+    let mut frame = Frame(mut allocator, mut terminal)
+    if focus.len() > 0 {
+        set_focus(&mut frame, focus)
+    }
+    let row = Rect(x = 0, y = 0, w = 1, h = 1)
+    let got = {
+        let mut got = ""
+        if extra and focusable(&mut frame, row) {
+            set got = "extra"
+        }
+        if focusable(&mut frame, row) {
+            set got = "first"
+        }
+        if focus_id(&mut frame, "search", row) {
+            set got = "search"
+        }
+        if focusable(&mut frame, row) {
+            set got = "last"
+        }
+        got
+    }
+    show(&mut frame)
+    return got
+}
+
+#alloc fn test_a_named_widget_keeps_the_focus() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "named focus")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 2)
+    assert(named_frame(&mut memory, &mut terminal, "", extra = false, focus = "") == "first")
+    // set_focus while the widget is not drawn yet takes effect at once
+    assert(named_frame(&mut memory, &mut terminal, "", extra = false, focus = "search") == "search")
+    assert(terminal.focus == 1)
+    // a widget drawn before it: the focus stays with the name, not the place
+    assert(named_frame(&mut memory, &mut terminal, "", extra = true, focus = "") == "search")
+    assert(terminal.focus == 2)
+    // the focus moved in the order, so the next frame came at once, before the key
+    assert(terminal.again)
+    assert(named_frame(&mut memory, &mut terminal, "", extra = true, focus = "") == "search")
+    // tab moves on, and the name no longer holds it
+    assert(named_frame(&mut memory, &mut terminal, "\t", extra = true, focus = "") == "last")
+    assert(not is_focused(&Frame(&mut memory, &mut terminal), "search"))
+    // shift+tab onto the named widget gives the name the focus again
+    assert(named_frame(&mut memory, &mut terminal, "\x1b[Z", extra = true, focus = "") == "search")
+    assert(named_frame(&mut memory, &mut terminal, "", extra = false, focus = "") == "search")
+    // after clear_focus nothing has it; tab gives it to the first
+    let mut frame = Frame(&mut memory, &mut terminal)
+    clear_focus(&mut frame)
+    assert(not is_focused(&frame, "search"))
+    show(&mut frame)
+    assert(named_frame(&mut memory, &mut terminal, "", extra = false, focus = "") == "")
+    assert(named_frame(&mut memory, &mut terminal, "\t", extra = false, focus = "") == "first")
+    close(own terminal)
+}
+
+#alloc fn test_widgets_draw_with_the_theme() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "theme")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 3)
+    let lit = Style().fg(rgb(1, 2, 3)).bg(rgb(4, 5, 6))
+    let mut chosen = Theme()
+    set chosen.selected = lit
+    set chosen.strong   = Style().fg(rgb(9, 9, 9))
+    set_theme(&mut terminal, chosen)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    let _ = button(&mut frame, Rect(x = 0, y = 0, w = 4, h = 1), "a")
+    let _ = button(&mut frame, Rect(x = 0, y = 1, w = 4, h = 1), "b")
+    // a field of the frame's theme changes what is drawn after
+    set frame.theme.strong = Style().fg(rgb(7, 7, 7))
+    let _ = button(&mut frame, Rect(x = 0, y = 2, w = 4, h = 1), "c")
+    let focused = (cell(&frame, 1, 0) orelse panic("on the screen")).style
+    assert((focused.fg == rgb(1, 2, 3)) and (focused.bg == rgb(4, 5, 6)) and focused.attrs.has(Attr.Bold))
+    assert((cell(&frame, 1, 1) orelse panic("on the screen")).style.fg == rgb(9, 9, 9))
+    assert((cell(&frame, 1, 2) orelse panic("on the screen")).style.fg == rgb(7, 7, 7))
+    assert(theme(&terminal).strong.fg == rgb(9, 9, 9))
+    close(own terminal)
+}
+
+// the style of the cell at x on the first row
+fn look_at(frame: *Frame, x: int) -> Style { return (cell(frame, x, 0) orelse panic("off the screen")).style }
+
+fn test_hsv_and_ease() {
+    assert(hsv(0.0, 1.0, 1.0) == rgb(255, 0, 0))
+    assert(hsv(1.0 / 3.0, 1.0, 1.0) == rgb(0, 255, 0))
+    assert(hsv(-1.0 / 3.0, 1.0, 1.0) == rgb(0, 0, 255))
+    assert(hsv(0.5, 0.0, 1.0) == rgb(255, 255, 255))
+    assert((ease(0.0) == 0.0) and (ease(0.5) == 0.5) and (ease(1.0) == 1.0) and (ease(2.0) == 1.0))
+    assert(ease(0.1) < 0.1)
+}
+
+#alloc fn test_gradient_text_runs_from_one_color_to_the_other() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "gradient")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    assert(gradient_text(&mut frame, 1, 0, "abc", rgb(0, 0, 0), rgb(200, 0, 0), style = Style().bold()) == 4)
+    assert(badge(&mut frame, 5, 0, "ok") == 9)
+    assert(
+        (look_at(&frame, 1).fg == rgb(0, 0, 0)) and
+            (look_at(&frame, 2).fg == rgb(100, 0, 0)) and
+            (look_at(&frame, 3).fg == rgb(200, 0, 0)),
+    )
+    assert(look_at(&frame, 3).attrs.has(Attr.Bold))
+    assert(look_at(&frame, 6).attrs.has(Attr.Reverse) and look_at(&frame, 6).attrs.has(Attr.Bold))
+    close(own terminal)
+}
+
+#alloc fn test_file_listing_bigger_than_its_buffer_keeps_what_fits() {
+    let mut arena  = #alloc mem::Arena.create(1024 * 1024, name = "small listing")
+    let mut memory = mut arena.allocator()
+    let root = path::join(&mut memory, os::temp_dir(&mut memory), "pomar_tui_small_listing")
+    let _ = os::remove_all(&mut memory, root)
+    os::make_dir_all(path::join(&mut memory, root, "sub")) orelse panic("mkdir")
+    for name in ["aaaa.txt", "bbbb.txt", "cccc.txt"] {
+        os::write_file(path::join(&mut memory, root, name), "x") orelse panic("write_file")
+    }
+    // "../" and "sub/" take 9 bytes, each file 9 more: room for one file
+    let state = FileState(&mut memory, root, room = 20)
+    assert(state.listing.as_str().starts_with("../\nsub/\n"))
+    assert(state.listing.as_str().count_matches(".txt\n") == 1)
+    let _ = os::remove_all(&mut memory, root)
+}
+
+#alloc fn test_a_frame_flushed_midway_still_ends_its_synchronized_update() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "sync end")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    // 8 bytes left after a flush look like a frame with nothing new; they are not
+    set terminal.flushed = true
+    set terminal.out_n   = SYNC_BEGIN.len()
+    sync_end(&mut terminal, 0)
+    assert(output(&terminal).ends_with("\x1b[?2026l"))
+    set terminal.flushed = false
+    set terminal.out_n   = SYNC_BEGIN.len()
+    sync_end(&mut terminal, 0)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+fn test_a_character_of_several_code_points_is_one_character() {
+    assert(str_width("👨‍👩‍👧") == 2)
+    assert(str_width("éx") == 2)
+    // VS16 asks for the emoji look, which is wide; so is a flag
+    assert(str_width("🖥️") == 2)
+    assert(str_width("🇭🇺") == 2)
+    assert(str_width("abc") == 3)
+}
+
+#alloc fn test_clusters_draw_in_one_cell_and_show_as_written() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "clusters")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 8, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    assert(put(&mut frame, 0, 0, "👨‍👩‍👧éx") == 4)
+    assert((cell(&frame, 2, 0) orelse panic("on the screen")).code_point == c'e')
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "👨‍👩‍👧éx")
+    // the terminal's own idea of a cluster's width does not move what follows it
+    assert(output(&terminal).contains("👨‍👩‍👧\x1b[1;3Hé\x1b[1;4Hx"))
+    // the same screen drawn in another order sits at other places in the pool, and is still nothing new
+    let mut again = Frame(&mut memory, &mut terminal)
+    put(&mut again, 2, 0, "éx")
+    put(&mut again, 0, 0, "👨‍👩‍👧")
+    show(&mut again)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_a_full_cluster_pool_shows_the_first_code_point() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "full pool")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    for _ in 0..(CLUSTER_CAP / 4) { put(&mut frame, 0, 0, "é") }
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "e")
+    close(own terminal)
+}

@@ -1,0 +1,24 @@
+import "std/os"
+
+fn leaks(path: Str) {
+    let own f = os::File.open(path) orelse return   // error: f not consumed at end of scope
+    println(os::size(&f))
+}
+
+fn twice(path: Str) {
+    let own f = os::File.open(path) orelse return
+    os::close(own f)
+    os::close(own f)   // error: use of consumed path f
+}
+
+fn dropped(path: Str) {
+    os::File.create(path)   // error: result not consumed
+}
+
+fn early(path: Str) -> Nothing | os::FsError {
+    let own f = os::File.create(path) orelse return
+    os::write(&mut f, "x") orelse e { return e }   // error: f not consumed before return
+    os::close(own f)
+}
+
+fn main() {}

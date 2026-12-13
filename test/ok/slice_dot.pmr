@@ -1,0 +1,26 @@
+// slice is a dot-call on Array, Str and String, bounds-checked, sharing the buffer.
+fn tail(mut a: []mut int) -> Slice[int] { return mut a.slice(1, len(a)) }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = Array[int].with_cap(&mut memory, 8)
+    for i in 0..6 { push(&mut a, &mut memory, i * i) }
+    let mut mid = mut a.slice(2, 4)
+    println(len(mid), " ", mid[0], " ", mid[1])
+    let tail_part = tail(&mut a)
+    println(len(tail_part), " ", tail_part[0])
+    let array_ptr = &a
+    println(len(array_ptr.slice(0, 3)))
+    set mid[0] = 99
+    println(a[2])
+
+    let greeting = "hello world"
+    println(greeting.slice(0, 5), "|", greeting.slice(6, 11), "|", greeting.slice(3, 3))
+    let mut text = String.with_cap(&mut memory, 16)
+    push_str(&mut text, &mut memory, "abcdef")
+    println(text.slice(1, 4))
+    let bytes = Array[u8].with_len(&mut memory, 4)
+    println(len(Str.from_bytes(bytes.slice(1, 3))))
+}

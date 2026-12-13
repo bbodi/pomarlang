@@ -1,0 +1,34 @@
+// An arena skips zeroing bytes it never handed out, so bytes it did hand out must still come back zero:
+// after temp_end, after free_all, after a shrink, and when an allocation spans used and fresh bytes.
+
+fn fill(bytes: *mut u8, size: int) { for i in 0..size { set *#cast(*mut u8, #cast(int, bytes) + i) = 0xAB } }
+
+fn all_zero(bytes: *u8, size: int) -> bool {
+    for i in 0..size { if *#cast(*u8, #cast(int, bytes) + i) != 0 then return false }
+    return true
+}
+
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB, name = "zero_reuse")
+    let mut a     = mut arena.allocator()
+
+    let own scope = mut arena.temp_begin()
+    fill(mut mem::alloc_bytes(&mut a, 4096), 4096)
+    mem::temp_end(own scope)
+    println("after temp_end: ", all_zero(mem::alloc_bytes(&mut a, 4096), 4096))
+
+    mut arena.free_all()
+    fill(mut mem::alloc_bytes(&mut a, 4096), 4096)
+    mut arena.free_all()
+    // Starts in the used bytes and ends past the peak.
+    println("across the peak: ", all_zero(mem::alloc_bytes(&mut a, 16384), 16384))
+
+    mut arena.free_all()
+    let mut r = mem::alloc_bytes(&mut a, 8192)
+    fill(mut r, 8192)
+    let mut small = mem::resize_bytes(&mut a, mut r, 8192, 16)
+    let big = mem::resize_bytes(&mut a, mut small, 16, 8192)
+    println("regrown in place: ", all_zero(#cast(*u8, #cast(int, big) + 16), 8192 - 16))
+
+    println("fresh: ", all_zero(mem::alloc_bytes(&mut a, 128 * mem::KB), 128 * mem::KB))
+}

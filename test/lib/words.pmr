@@ -1,0 +1,75 @@
+// test/ok/lsp_session asks about these: the words the language keeps for itself and loop labels.
+// Each has a function, a local or a field of its name that a lookup by name alone would take.
+
+#library("m", only = windows)
+#c_source("words.c", include = "c", define = "X=1", only = linux)
+
+fn fill   () -> int { return 7 }
+fn outer  () -> int { return 1 }
+fn only   () -> int { return 2 }
+fn windows() -> int { return 3 }
+
+struct Spread { fill: int }
+
+enum Reply { Nothing, Result: int }
+
+fn gone() -> Never { panic("gone") }
+
+fn labels() -> int {
+    let outer = 5
+    let inner = 6
+    let mut sum = outer + inner
+    // The way out of everything.
+    outer: for i in 0..3 {
+        inner: for j in 0..3 {
+            if j == 1 then continue outer
+            // a second inner, nested: its own
+            inner: while true {
+                if sum > 100 then break outer
+                break inner
+            }
+            if i == 2 then break inner
+            set sum += j
+        }
+    }
+    // the same name again, a sibling
+    outer: loop {
+        break outer
+    }
+    return sum
+}
+
+fn traps() -> Maybe[int] {
+    let windows = 8
+    let only    = 9
+    let fill    = windows + only
+    let a       = [3]int(fill = fill)
+    let b       = [2]Spread(fill = Spread(fill = a[0]))
+    return if b[1].fill > 0 then fill else none
+}
+
+error Failed
+
+fn first_or(x: ?int) -> Nothing | Failed {
+    if x == none then return Failed
+}
+
+fn idle(count: int) -> Nothing {
+    if count > 1 then return
+}
+
+fn pick(r: Reply) -> int {
+    if r as Reply.{
+        Nothing => return 0
+        Result  => return r.value
+    }
+}
+
+fn main() {
+    println(fill(), outer(), only(), windows(), labels(), traps() orelse 0, pick(Reply.Nothing))
+    first_or(some(1)) orelse println("failed")
+    idle(1)
+    if false {
+        gone()
+    }
+}

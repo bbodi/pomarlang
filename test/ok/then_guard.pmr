@@ -1,0 +1,23 @@
+// an if statement written with then: every arm here leaves, by return, break, continue or a call that never returns
+enum Shape { Dot, Box: int }
+fn first(count: int) -> ?int  { return if count > 1 then some(count) else none }
+fn stop ()           -> Never { panic("stop") }
+
+fn guards(count: int, shape: Shape) -> int {
+    if count == 0 then return 0
+    if count == 1 then panic("one")
+    if count == 2 then stop()
+    if shape as Shape.Dot then return 1
+    if let found = first(count) then return found
+    if count > 9 then return 3 else return 4
+}
+
+fn main() {
+    let mut total = 0
+    for step in 0..8 {
+        if step == 3 then continue
+        if step == 5 then break
+        set total += step
+    }
+    println(total, guards(0, Shape.Dot), guards(7, Shape.Dot), guards(7, Shape.Box(1)))
+}

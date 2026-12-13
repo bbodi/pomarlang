@@ -1,0 +1,12 @@
+// test/run.sh pipes 200000 bytes in: more than the first read buffer, so it has to grow
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let input = os::read_stdin(&mut memory)
+    let mut sum = 0
+    for byte in input.as_bytes() { set sum += int(byte) }
+    println(input.len(), " bytes, sum ", sum, ", args ", os::args().len())
+}

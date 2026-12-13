@@ -1,0 +1,191 @@
+// Reads and writes UTF-8 bytes and code points, after Go's unicode/utf8 and Rust's str. `import "std/utf8"`.
+// A code point is a u32. This module handles only the encoding and does not know what a code point means:
+// letters, case and grapheme clusters are in std/unicode.
+// To walk the code points of a Str you need no import, because the prelude has
+// `for codepoint in s.chars() { }` and `for offset, codepoint in s.chars_indexed() { }`.
+//
+//     let d = utf8::decode(text, offset)             // d.code_point and d.size, the bytes it took
+//     utf8::encode(&mut buf, mut allocator, codepoint)   // push 1 to 4 bytes onto a String
+//     utf8::valid(s)  utf8::count(s)  utf8::truncate(s, 80)
+//
+// Decoding is strict, as Go's. These are all bad bytes: an overlong form, a surrogate, a value past MAX_CP,
+// a stray continuation byte, and a sequence cut short. A bad byte decodes as REPLACEMENT and takes one byte,
+// so the next decode starts at the following byte.
+// Only to_str allocates on its own; encode allocates only when the String it pushes onto must grow.
+
+// U+FFFD. A bad byte decodes as this, and encode writes it for a value that is not a code point.
+pub let REPLACEMENT: u32 = 0xFFFD
+
+// The largest code point.
+pub let MAX_CP: u32 = 0x10FFFF
+
+// The most bytes one code point can take.
+pub let MAX_LEN = 4
+
+// A decoded code point and size, the number of bytes it took: 1 to 4, or 0 at the end of the Str.
+pub struct Decoded { pub code_point: u32, pub size: int }
+
+// The code point that starts at byte offset of text, with the bytes it took.
+// A bad byte gives REPLACEMENT and takes one byte. At the end of text (offset is its length) the result
+// is REPLACEMENT with size 0.
+// panics: offset is negative or past the end
+pub fn decode(text: Str, offset: int) -> Decoded {
+    let b = text.as_bytes()
+    if offset == b.len() then return Decoded(code_point = REPLACEMENT, size = 0)
+    let lead = int(b[offset])
+    if lead < 0x80 then return Decoded(code_point = u32(lead), size = 1)
+    let bad = Decoded(code_point = REPLACEMENT, size = 1)
+    if (lead < 0xC2) or (lead > 0xF4) then return bad
+    let length = b.len()
+    let size   = if lead < 0xE0 then 2 else if lead < 0xF0 then 3 else 4
+    // the second byte's range rules out overlongs (E0, F0), surrogates (ED) and values past U+10FFFF (F4)
+    let low  = if lead == 0xE0 then 0xA0 else if lead == 0xF0 then 0x90 else 0x80
+    let high = if lead == 0xED then 0x9F else if lead == 0xF4 then 0x8F else 0xBF
+    if (offset + 1) >= length then return bad
+    let second = int(b[offset + 1])
+    if (second < low) or (second > high) then return bad
+    let mut point  = ((lead & (0x7F >> size)) << 6) | (second & 0x3F)
+    let mut cursor = 2
+    while cursor < size {
+        if (offset + cursor) >= length then return bad
+        let continuation = int(b[offset + cursor])
+        if (continuation & 0xC0) != 0x80 then return bad
+        set point = (point << 6) | (continuation & 0x3F)
+        set cursor += 1
+    }
+    return Decoded(code_point = u32(point), size = size)
+}
+
+// The code point that ends just before byte end of text, for walking backwards.
+// size is how many bytes before end it starts. A bad byte gives REPLACEMENT with size 1, and end = 0 gives
+// REPLACEMENT with size 0.
+// panics: end is past the end or negative
+pub fn decode_last(text: Str, end: int) -> Decoded {
+    if end == 0 then return Decoded(code_point = REPLACEMENT, size = 0)
+    if text.as_bytes()[end - 1] < 0x80 then return Decoded(code_point = u32(text.as_bytes()[end - 1]), size = 1)
+    // back over up to three continuation bytes to a start byte, then decode forward from it
+    let mut start = end - 1
+    let lim = if end > MAX_LEN then end - MAX_LEN else 0
+    while (start > lim) and (not is_start(text.as_bytes()[start])) { set start -= 1 }
+    let decoded = decode(text.slice(0, end), start)
+    if (start + decoded.size) != end then return Decoded(code_point = REPLACEMENT, size = 1)
+    return decoded
+}
+
+// Whether byte b can begin an encoded code point, which is true when it is not a continuation byte (10xxxxxx).
+pub fn is_start(b: u8) -> bool { return (b & 0xC0) != 0x80 }
+
+// Whether codepoint can be encoded: it is at most MAX_CP and not a surrogate (D800..DFFF).
+pub fn valid_cp(codepoint: u32) -> bool {
+    return (codepoint <= MAX_CP) and ((codepoint < 0xD800) or (codepoint > 0xDFFF))
+}
+
+// The number of bytes codepoint takes when encoded, 1 to 4, or none when it cannot be encoded.
+pub fn encoded_len(codepoint: u32) -> ?int {
+    if codepoint < 0x80 then return some(1)
+    if codepoint < 0x800 then return some(2)
+    if not valid_cp(codepoint) then return none
+    if codepoint < 0x10000 then return some(3)
+    return some(4)
+}
+
+// Writes the encoding of codepoint into b at byte offset and returns the number of bytes written.
+// A value that cannot be encoded writes REPLACEMENT.
+// panics: the bytes do not fit in b, or offset is negative
+pub fn encode_at(mut b: []mut u8, offset: int, codepoint: u32) -> int {
+    let point = if valid_cp(codepoint) then codepoint else REPLACEMENT
+    if point < 0x80 {
+        set b[offset] = #cast(u8, point)
+        return 1
+    }
+    if point < 0x800 {
+        set b[offset + 1] = #cast(u8, 0x80 | (point & 0x3F))
+        set b[offset]     = #cast(u8, 0xC0 | (point >> 6))
+        return 2
+    }
+    if point < 0x10000 {
+        set b[offset + 2] = #cast(u8, 0x80 | (point & 0x3F))
+        set b[offset + 1] = #cast(u8, 0x80 | ((point >> 6) & 0x3F))
+        set b[offset]     = #cast(u8, 0xE0 | (point >> 12))
+        return 3
+    }
+    set b[offset + 3] = #cast(u8, 0x80 | (point & 0x3F))
+    set b[offset + 2] = #cast(u8, 0x80 | ((point >> 6) & 0x3F))
+    set b[offset + 1] = #cast(u8, 0x80 | ((point >> 12) & 0x3F))
+    set b[offset]     = #cast(u8, 0xF0 | (point >> 18))
+    return 4
+}
+
+// Pushes the encoding of codepoint onto buf: 1 to 4 bytes, or REPLACEMENT for a value that cannot be encoded.
+// A full buf grows through allocator, as push does.
+pub fn encode(buf: *mut String, allocator: *mut mem::Allocator, codepoint: u32) {
+    let mut b = [4]u8(fill = 0)
+    let written = encode_at(&mut b, 0, codepoint)
+    for i in 0..written { mut buf.push(mut allocator, b[i]) }
+}
+
+// The encoding of codepoint, 1 to 4 bytes, as a new Str.
+// cost: one Str in allocator
+pub fn to_str(allocator: *mut mem::Allocator, codepoint: u32) -> Str {
+    let mut out = String.with_cap(mut allocator, MAX_LEN)
+    encode(&mut out, mut allocator, codepoint)
+    return out.as_str()
+}
+
+// The number of code points in text. Each bad byte counts as one code point.
+// cost: O(n), no allocation
+pub fn count(text: Str) -> int { return text.chars_count() }
+
+// Whether text is well-formed UTF-8, meaning it has no bad byte.
+// cost: O(n), no allocation
+pub fn valid(text: Str) -> bool {
+    let length = text.len()
+    let mut cursor = 0
+    while cursor < length {
+        if text.as_bytes()[cursor] < 0x80 {
+            set cursor += 1
+        } else {
+            let decoded = decode(text, cursor)
+            // a real U+FFFD takes three bytes, a bad byte one
+            if (decoded.code_point == REPLACEMENT) and (decoded.size == 1) then return false
+            set cursor += decoded.size
+        }
+    }
+    return true
+}
+
+// Whether text can be cut at byte offset without splitting a code point: the byte there starts a code point,
+// or offset is len(text). len(text) is always a boundary, and so is 0 in well-formed text.
+// panics: offset is outside 0..len(text)
+pub fn is_boundary(text: Str, offset: int) -> bool {
+    if offset == text.len() then return true
+    return is_start(text.as_bytes()[offset])
+}
+
+// The largest boundary at or before offset. An offset past the end gives len(text).
+// panics: offset is negative
+pub fn floor_boundary(text: Str, offset: int) -> int {
+    if offset >= text.len() then return text.len()
+    let mut cut = offset
+    while (cut > 0) and (not is_start(text.as_bytes()[cut])) { set cut -= 1 }
+    return cut
+}
+
+// The smallest boundary at or after offset. An offset past the end gives len(text).
+// panics: offset is negative
+pub fn ceil_boundary(text: Str, offset: int) -> int {
+    let length = text.len()
+    if offset >= length then return length
+    let mut cut = offset
+    while (cut < length) and (not is_start(text.as_bytes()[cut])) { set cut += 1 }
+    return cut
+}
+
+// The longest start of text that is at most max bytes and does not split a code point.
+// A max of 0 or less gives "".
+// cost: no allocation; the result shares text's bytes
+pub fn truncate(text: Str, max: int) -> Str {
+    if max >= text.len() then return text
+    if max <= 0 then return ""
+    return text.slice(0, floor_boundary(text, max))
+}

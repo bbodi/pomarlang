@@ -1,0 +1,87 @@
+// api_sample: what pomar api prints, e.g. for a module. The rest is not shown.
+// Second line of the module doc.
+
+// A point in the plane.
+pub struct Point { pub x: int, pub y: int }
+
+// Has hidden parts.
+pub struct Handle {
+    pub id: int,   // the public id
+    fd:     int,
+    // a comment between fields
+    pub name: Str,
+}
+
+pub struct Bare { secret: int }
+
+// What came in.
+pub enum Event {
+    Key { code: u32, mods: int },
+    Resize { w: int, h: int },
+    Quit,
+}
+
+// The file is not there.
+pub error NotFound { path: Str }
+// Any error here.
+pub error SampleError = NotFound | os::NotFound
+
+// The limits, in bytes.
+pub let MAX_A      = 10
+pub let MAX_B: int = 20
+
+pub let ALONE = 3
+
+// Sine and cosine.
+pub fn sin2(x: f64) -> f64 { return x }
+pub fn cos2(x: f64) -> f64 { return x }
+
+// The first element... of the Array. More prose here.
+// panics: a is empty
+// cost: O(1)
+pub fn first(a: []int) -> int {
+    return a[0]
+}
+
+fn hidden() {}
+
+#link("abs") pub extern fn c_abs(x: i32) -> i32
+
+// Overloaded for ints.
+pub fn op_show(x: int) {}
+// Overloaded for Str.
+pub fn op_show(x: Str) {}
+
+// Overloaded alike: one line, the types joined.
+pub fn op_same(x: int, w: int) {}
+// Overloaded alike: one line, the types joined.
+pub fn op_same(x: Str, w: int) {}
+// Overloaded alike: one line, the types joined.
+pub fn op_same(x: f64, w: int) {}
+
+// A box of one value.
+pub struct Box[T] { pub v: T }
+
+// A Box holding x; written as the constructor form.
+// cost: O(1)
+pub #builtin fn make[T](x: T) -> Box[T]
+
+// Calls panic but does not say so: pomar api adds panics: undocumented.
+pub fn risky(x: int) -> int {
+    if x < 0 then panic("negative")
+    return x
+}
+
+// Ends the program: a Never function may panic without a line.
+pub fn stop() -> Never { panic("stop") }
+
+// A point at x, y.
+pub fn Point.at(x: int, y: int) -> Point { return Point(x = x, y = y) }
+// Moves point right by dx.
+pub fn shift(point: *mut Point, dx: int) { set point.x += dx }
+// Points compare by x, then y.
+pub #impl(op::eq) fn same(a: Point, b: Point) -> bool { return a.x == b.x and a.y == b.y }
+// The x of at, whatever h holds.
+pub fn place(h: *Handle, at: Point) -> int { return at.x }
+// The origin.
+pub fn origin() -> Point { return Point(x = 0, y = 0) }

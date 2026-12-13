@@ -1,0 +1,407 @@
+// std/tui on a headless terminal: layout, key parsing, the widgets driven by fed input, what show writes
+import "std/tui"
+
+fn screen(allocator: *mut mem::Allocator, terminal: *tui::Terminal) {
+    println("+----------------------------+")
+    println(tui::dump(terminal, mut allocator))
+    println("+----------------------------+")
+}
+
+fn describe(allocator: *mut mem::Allocator, maybe_event: ?tui::Event) -> Str {
+    let event = maybe_event orelse return "none"
+    if event as tui::Event.{
+        Key   => return fmt(mut allocator, "key ", Hex.from(event.code), " mods ", event.mods)
+        Mouse => {
+            return fmt(
+                mut allocator,
+                "mouse ",
+                kind_name(event.kind),
+                " button ",
+                event.button,
+                " at ",
+                event.x,
+                ",",
+                event.y,
+                " mods ",
+                event.mods,
+            )
+        }
+        Resize => return fmt(mut allocator, "resize ", event.w, "x", event.h)
+        Paste  => return fmt(mut allocator, "paste [", event.value, "]")
+        Focus  => return fmt(mut allocator, "focus ", event.value)
+    }
+}
+
+fn kind_name(kind: tui::MouseKind) -> Str {
+    if kind as tui::MouseKind.{
+        Down      => return "down"
+        Up        => return "up"
+        Drag      => return "drag"
+        Move      => return "move"
+        WheelUp   => return "wheel-up"
+        WheelDown => return "wheel-down"
+    }
+}
+
+fn layout(allocator: *mut mem::Allocator) {
+    let r = tui::Rect(x = 0, y = 0, w = 30, h = 10)
+    for area in tui::rows(mut allocator, r, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(3)]) {
+        print(area.x, ",", area.y, " ", area.w, "x", area.h, "  ")
+    }
+    println("")
+    for area in tui::cols(mut allocator, r, [tui::Size.Percent(50), tui::Size.Fill(1), tui::Size.Fill(2)], gap = 1) {
+        print(area.x, " ", area.w, "  ")
+    }
+    println("")
+    for area in tui::cols(mut allocator, r, [tui::Size.Len(20), tui::Size.Len(20)]) { print(area.x, " ", area.w, "  ") }
+    println("")
+    for area in tui::cols(mut allocator, r, [tui::Size.Min(10), tui::Size.Len(4)]) { print(area.x, " ", area.w, "  ") }
+    println("")
+    let centered = tui::place(r, 10, 4)
+    println("center ", centered.x, ",", centered.y, " ", centered.w, "x", centered.h)
+}
+
+fn keys(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 10, 2, max_width = 80, max_height = 32)
+    let first = tui::Frame(mut allocator, &mut terminal)
+    println("first: ", describe(mut allocator, first.event))
+    tui::feed(&mut terminal, "a\x01\x1b[A\x1b[1;5C\x1bx\x1b[3~\x1b[15~\x1bOP\x1b[Z\r\x7f")
+    tui::feed(
+        &mut terminal,
+        "é漢\x1b[<0;5;3M\x1b[<64;1;1M\x1b[<32;2;2M\x1b[<0;5;3m\x1b[200~hi\nthere\x1b[201~\x1b[97;5u\x1b",
+    )
+    loop {
+        let frame = tui::Frame(mut allocator, &mut terminal)
+        let event = frame.event orelse break
+        println(describe(mut allocator, some(event)))
+    }
+    // kitty's keys with alternates and event types, a release among them; xterm's modifyOtherKeys
+    tui::feed(&mut terminal, "\x1b[106:74u\x1b[106;1:3u\x1b[1;1:3B\x1b[106;5:2u\x1b[27;5;106~")
+    loop {
+        let frame = tui::Frame(mut allocator, &mut terminal)
+        let event = frame.event orelse break
+        println(describe(mut allocator, some(event)))
+    }
+    tui::close(own terminal)
+}
+
+struct Probe { label: Str, key: tui::Key, ctrl: bool, alt: bool, shift: bool }
+
+fn names(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 10, 2, max_width = 80, max_height = 32)
+    tui::Frame(mut allocator, &mut terminal)
+    let probes = [
+        Probe(label = "q",         key = tui::Key.Q,        ctrl = false, alt = false, shift = false),
+        Probe(label = "Q",         key = tui::Key.Q,        ctrl = false, alt = false, shift = true),
+        Probe(label = "ctrl+c",    key = tui::Key.C,        ctrl = true,  alt = false, shift = false),
+        Probe(label = "shift+tab", key = tui::Key.Tab,      ctrl = false, alt = false, shift = true),
+        Probe(label = "alt+up",    key = tui::Key.Up,       ctrl = false, alt = true,  shift = false),
+        Probe(label = "f12",       key = tui::Key.F12,      ctrl = false, alt = false, shift = false),
+        Probe(label = "space",     key = tui::Key.Space,    ctrl = false, alt = false, shift = false),
+        Probe(label = "up",        key = tui::Key.Up,       ctrl = false, alt = false, shift = false),
+        Probe(label = "?",         key = tui::Key.Question, ctrl = false, alt = false, shift = false),
+        Probe(label = "7",         key = tui::Key.Digit7,   ctrl = false, alt = false, shift = false),
+    ]
+    for k in ["q", "\x03", "\x1b[Z", "\x1b[1;3A", "Q", "\x1b[24~", " ", "?", "7"] {
+        tui::feed(&mut terminal, k)
+        let mut frame = tui::Frame(mut allocator, &mut terminal)
+        let mut hits  = String.with_cap(mut allocator, 64)
+        for probe in probes {
+            if tui::pressed(&mut frame, probe.key, ctrl = probe.ctrl, alt = probe.alt, shift = probe.shift) {
+                mut hits.push_str(mut allocator, probe.label)
+                mut hits.push(mut allocator, c' ')
+            }
+        }
+        println(hits.as_str())
+    }
+    tui::close(own terminal)
+}
+
+struct App {
+    sel:     tui::ListState,
+    name:    String,
+    enabled: bool,
+    tab:     int,
+    pressed: int,
+    entered: Str,
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, app: *mut App) {
+    let r = tui::rows(mut allocator, frame.area, [
+        tui::Size.Len(1),
+        tui::Size.Fill(1),
+        tui::Size.Len(1),
+        tui::Size.Len(1),
+    ])
+    tui::tabs(mut frame, r[0], ["one", "two"], &mut app.tab)
+    let columns = tui::cols(mut allocator, r[1], [tui::Size.Fill(1), tui::Size.Fill(1)])
+    let inner   = tui::block(mut frame, columns[0], title = "list", border = tui::Border.Rounded)
+    if tui::list(mut frame, mut allocator, inner, ["alpha", "beta", "gamma", "delta"], &mut app.sel) {
+        set app.entered = "list"
+    }
+    tui::text(mut frame, columns[1], "wrap these words please", wrap = true, align = tui::Align.Right)
+    let b = tui::cols(mut allocator, r[2], [tui::Size.Len(6), tui::Size.Fill(1)])
+    if tui::button(mut frame, b[0], "go") {
+        set app.pressed += 1
+    }
+    tui::checkbox(mut frame, b[1], "on", &mut app.enabled)
+    if tui::input(mut frame, mut allocator, r[3], &mut app.name, hint = "name") {
+        set app.entered = clone(mut allocator, app.name.as_str())
+    }
+}
+
+fn widgets(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 28, 8, max_width = 80, max_height = 32)
+    let mut app      = App(
+        sel     = tui::ListState.with_fields(sel = 0, top = 0),
+        name    = String.with_cap(mut allocator, 8),
+        enabled = false,
+        tab     = 0,
+        pressed = 0,
+        entered = "",
+    )
+    // tab order: tabs, list, button, checkbox, input
+    let steps = [
+        "",
+        "\x1b[C",
+        "\t",
+        "j",
+        "jj",
+        "\x1b[B",
+        "\r",
+        "\t",
+        "\r",
+        " ",
+        "\t",
+        " ",
+        "\t",
+        "héllo",
+        "\x1b[D\x1b[DX",
+        "\x1b[200~ab\ncdefg\x1b[201~",
+        "\x7f",
+        "\x01\x1b[3~",
+        "\r",
+        "\x1b[<0;3;3M",
+        "\x1b[<0;4;6M",
+    ]
+    for i, step in steps {
+        tui::feed(&mut terminal, step)
+        let mut frame = tui::Frame(mut allocator, &mut terminal)
+        // more than one event queued: run a frame per event
+        loop {
+            draw(mut allocator, &mut frame, &mut app)
+            tui::show(&mut frame)
+            set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
+            if not has(frame.event) then break
+        }
+        draw(mut allocator, &mut frame, &mut app)
+        tui::show(&mut frame)
+        println(
+            "step ",
+            i,
+            " ",
+            describe_input(mut allocator, step),
+            ": sel ",
+            app.sel.sel,
+            " top ",
+            app.sel.top,
+            " name [",
+            app.name.as_str(),
+            "] on ",
+            app.enabled,
+            " tab ",
+            app.tab,
+            " pressed ",
+            app.pressed,
+            " entered [",
+            app.entered,
+            "]",
+        )
+    }
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+fn has(event: ?tui::Event) -> bool {
+    let x = event orelse return false
+    return true
+}
+
+fn describe_input(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, text.len() * 6)
+    for byte in text.as_bytes() {
+        if (byte < 32) or (byte == 127) {
+            mut out.push_str(mut allocator, fmt(mut allocator, "<", byte, ">"))
+        } else {
+            mut out.push(mut allocator, byte)
+        }
+    }
+    return out.as_str()
+}
+
+fn drawing(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 16, 6, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let inner = tui::block(&mut frame, frame.area, title = "日本語 title", border = tui::Border.Double)
+    tui::put(&mut frame, inner.x, inner.y, "漢字かな mixed")
+    tui::gauge(&mut frame, tui::Rect(x = inner.x, y = inner.y + 1, w = inner.w, h = 1), 0.55, label = "55%")
+    tui::sparkline(&mut frame, tui::Rect(x = inner.x, y = inner.y + 2, w = 8, h = 2), [
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+    ])
+    tui::scrollbar(&mut frame, tui::Rect(x = inner.x, y = inner.y, w = inner.w, h = 4), 0, 10, 4)
+    tui::show(&mut frame)
+    screen(mut allocator, &terminal)
+    println(
+        "width ",
+        tui::str_width("abc"),
+        " ",
+        tui::str_width("漢字"),
+        " ",
+        tui::str_width("é"),
+        " ",
+        tui::str_width("🙂"),
+    )
+    tui::close(own terminal)
+}
+
+// show writes the cells that changed, with as few cursor moves and style changes as it can
+fn diffing(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 8, 2, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    tui::put(&mut frame, 0, 0, "ab", style = tui::Style().fg(tui::RED).bold())
+    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut frame)
+    println(describe_input(mut allocator, tui::output(&terminal)))
+    set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
+    tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
+    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut frame)
+    println(describe_input(mut allocator, tui::output(&terminal)))
+    set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
+    tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
+    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut frame)
+    println("same frame: [", describe_input(mut allocator, tui::output(&terminal)), "]")
+    tui::close(own terminal)
+}
+
+// select's list over the button drawn after it, a text area, a pager, a menu that takes the keys while up
+struct Form {
+    color:  int,
+    note:   String,
+    view:   tui::ScrollState,
+    menu:   bool,
+    picked: int,
+    clicks: int,
+}
+
+fn form(allocator: *mut mem::Allocator, frame: *mut tui::Frame, app: *mut Form) {
+    let r = tui::rows(mut allocator, frame.area, [tui::Size.Len(1), tui::Size.Len(1), tui::Size.Fill(1)])
+    tui::select(mut frame, tui::Rect(x = 0, y = 0, w = 9, h = 1), ["red", "green", "blue", "violet"], &mut app.color)
+    if tui::button(mut frame, tui::Rect(x = 0, y = 1, w = 12, h = 1), "under") {
+        set app.clicks += 1
+    }
+    let columns = tui::cols(mut allocator, r[2], [tui::Size.Len(8), tui::Size.Fill(1)], gap = 1)
+    tui::textarea(mut frame, mut allocator, columns[0], &mut app.note, hint = "a note")
+    tui::pager(
+        mut frame,
+        mut allocator,
+        columns[1],
+        "one two three four five six seven eight nine ten eleven twelve",
+        &mut app.view,
+    )
+    if tui::pressed(mut frame, tui::Key.M, ctrl = true) {
+        set app.menu = true
+    }
+    if let choice = tui::menu(mut frame, 12, 2, ["copy", "paste", "cut"], &mut app.menu) {
+        set app.picked = choice
+    }
+}
+
+fn popups(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 24, 6, max_width = 80, max_height = 32)
+    let mut app      = Form(
+        color  = 0,
+        note   = String.with_cap(mut allocator, 40),
+        view   = tui::ScrollState.with_fields(top = 0),
+        menu   = false,
+        picked = -1,
+        clicks = 0,
+    )
+    let steps = [
+        "",            "\r", "j",              "j",           "\r",           " ", "\x1b",               "\x1b[<0;2;1M", "\x1b[<0;2;4M", "\x1b[<0;5;2M",
+        "\t",          "ab", "\rcdefghijk",    "\x1b[A",      "\x1b[A",       "x", "\x1b[B\x1b[B\x1b[B", "\x0b",         "\x1b[H\x0b",
+        "\t",          "j",  "\x1b[<65;12;4M", "G",
+        "\x1b[109;5u", "j",  "\r",             "\x1b[109;5u", "\x1b[<0;1;6M",
+    ]
+    for i, step in steps {
+        tui::feed(&mut terminal, step)
+        let mut frame = tui::Frame(mut allocator, &mut terminal)
+        loop {
+            form(mut allocator, &mut frame, &mut app)
+            tui::show(&mut frame)
+            set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
+            if not has(frame.event) then break
+        }
+        form(mut allocator, &mut frame, &mut app)
+        tui::show(&mut frame)
+        println(
+            "step ",
+            i,
+            " [",
+            describe_input(mut allocator, step),
+            "]: color ",
+            app.color,
+            " note [",
+            describe_input(mut allocator, app.note.as_str()),
+            "] top ",
+            app.view.top,
+            " menu ",
+            app.menu,
+            " picked ",
+            app.picked,
+            " clicks ",
+            app.clicks,
+        )
+        if (i == 1) or (i == 12) or (i == 15) or (i == 24) or (i == 22) {
+            println(tui::dump(&terminal, mut allocator))
+        }
+    }
+    tui::close(own terminal)
+}
+
+// colors the terminal cannot show come out as the nearest it can
+fn colors(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 4, 1, max_width = 80, max_height = 32)
+    for mode in [tui::Colors.Rgb, tui::Colors.Ansi256, tui::Colors.Ansi16, tui::Colors.Mono] {
+        tui::use_colors(&mut terminal, mode)
+        let mut frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
+        tui::put(&mut frame, 0, 0, "a", style = tui::Style().fg(tui::hex_rgb(0xEE6FF8)).bg(tui::hex_rgb(0x1F1F1F)))
+        tui::put(&mut frame, 1, 0, "b", style = tui::Style().fg(tui::color(208)).bold())
+        tui::put(&mut frame, 2, 0, "c", style = tui::Style().fg(tui::RED).bg(tui::hex_rgb(0x808080)))
+        tui::show(&mut frame)
+        println(describe_input(mut allocator, tui::output(&terminal)))
+    }
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    layout(&mut memory)
+    keys(&mut memory)
+    names(&mut memory)
+    widgets(&mut memory)
+    drawing(&mut memory)
+    diffing(&mut memory)
+    popups(&mut memory)
+    colors(&mut memory)
+}

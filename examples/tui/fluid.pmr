@@ -1,0 +1,504 @@
+// Ink in water: a fluid solved every frame on a grid of the screen's pixels, two to a cell, drawn with
+// tui::draw_shader. The velocity is carried along itself and made free of divergence, and three dyes ride on it.
+// Smoothest with --release, in a terminal with 24-bit colors and mouse reporting.
+//
+//     build/pomar run examples/tui/fluid.pmr --release
+//
+// Move the mouse over the water to stir it, drag to stir harder, arrows push a jet from the middle, a turns the
+// wandering jets off and on, p changes the inks, space clears, q, esc or ctrl+c quit.
+import "./theme"
+import "std/tui"
+
+use tui
+
+let PRESSURE_PASSES = 14
+let SWIRL: f32      = 0.16
+let FADE: f32       = 0.9945
+let DRAG: f32       = 0.9985
+// the most pixels the grid can have: the terminal's largest screen, two pixels a cell
+let MAX_W = 512
+let MAX_H = 512
+
+// A set of four inks, one for each wandering jet, as red, green and blue from 0 to 1.
+struct Inks { name: Str, colors: [4]Ink }
+struct Ink  { red: f32, green: f32, blue: f32 }
+
+let PALETTES: Array[Inks] = [
+    Inks(name = "neon", colors = [
+        Ink(red = 1.0,  green = 0.08, blue = 0.5),
+        Ink(red = 0.1,  green = 0.4,  blue = 1.0),
+        Ink(red = 1.0,  green = 0.5,  blue = 0.04),
+        Ink(red = 0.04, green = 0.9,  blue = 0.75),
+    ]),
+    Inks(name = "ember", colors = [
+        Ink(red = 1.0, green = 0.25, blue = 0.02),
+        Ink(red = 1.0, green = 0.6,  blue = 0.05),
+        Ink(red = 0.8, green = 0.05, blue = 0.1),
+        Ink(red = 1.0, green = 0.85, blue = 0.4),
+    ]),
+    Inks(name = "abyss", colors = [
+        Ink(red = 0.0,  green = 0.45, blue = 1.0),
+        Ink(red = 0.0,  green = 0.9,  blue = 0.6),
+        Ink(red = 0.35, green = 0.2,  blue = 1.0),
+        Ink(red = 0.6,  green = 0.95, blue = 1.0),
+    ]),
+    Inks(name = "orchard", colors = [
+        Ink(red = 0.55, green = 1.0,  blue = 0.1),
+        Ink(red = 1.0,  green = 0.2,  blue = 0.35),
+        Ink(red = 1.0,  green = 0.8,  blue = 0.1),
+        Ink(red = 0.65, green = 0.25, blue = 1.0),
+    ]),
+]
+
+// The water: its size in pixels, the velocity (across and down), the three dyes and the work fields, each
+// MAX_W * MAX_H long and used for w * h.
+struct Fluid {
+    w:          int,
+    h:          int,
+    across:     Array[f32],
+    down:       Array[f32],
+    across_was: Array[f32],
+    down_was:   Array[f32],
+    dyes:       [3]Array[f32],
+    dyes_was:   [3]Array[f32],
+    // the dyes blurred, added back as a glow around what is bright
+    glow:       [3]Array[f32],
+    pressure:   Array[f32],
+    divergence: Array[f32],
+    curl:       Array[f32],
+    blur:       Array[f32],
+}
+
+// Where the mouse is over the water, in pixels, and where it was the frame before; none before it moved there.
+struct Stir  { at: ?Pixel, was: ?Pixel, pressed: bool }
+struct Pixel { x: f32, y: f32 }
+
+struct App { fluid: Fluid, stir: Stir, clock: f64, jets: bool, palette: int, meter: Meter }
+
+// Frames counted over the last second, for the rate shown.
+struct Meter { frames: int, since: f64, fps: int }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(64 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, hover = true) orelse err {
+        eprintln("fluid: ", err.why)
+        return
+    }
+    let mut app = App(
+        fluid   = Fluid(&mut session_memory),
+        stir    = Stir(at = none, was = none, pressed = false),
+        clock   = 0.0,
+        jets    = true,
+        palette = 0,
+        meter   = Meter(frames = 0, since = 0.0, fps = 0),
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn Fluid(allocator: *mut mem::Allocator) -> Fluid {
+    let size = MAX_W * MAX_H
+    return Fluid.with_fields(
+        w          = 0,
+        h          = 0,
+        across     = Array[f32].with_len(mut allocator, size),
+        down       = Array[f32].with_len(mut allocator, size),
+        across_was = Array[f32].with_len(mut allocator, size),
+        down_was   = Array[f32].with_len(mut allocator, size),
+        dyes       = [
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+        ],
+        dyes_was = [
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+        ],
+        glow = [
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+            Array[f32].with_len(mut allocator, size),
+        ],
+        pressure   = Array[f32].with_len(mut allocator, size),
+        divergence = Array[f32].with_len(mut allocator, size),
+        curl       = Array[f32].with_len(mut allocator, size),
+        blur       = Array[f32].with_len(mut allocator, size),
+    )
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    let area  = frame.area
+    let stage = Rect(x = 0, y = 1, w = area.w, h = max(area.h - 2, 1))
+    let mut fluid = &mut app.fluid
+    if (stage.w != fluid.w) or ((stage.h * 2) != fluid.h) {
+        resize(mut fluid, stage.w, stage.h * 2)
+    }
+    let step = clamp(f32(frame.dt * 60.0), 0.5, 2.0)
+    if pressed(mut frame, Key.Space) {
+        wipe(mut fluid)
+    }
+    if pressed(mut frame, Key.A) {
+        set app.jets = not app.jets
+    }
+    if pressed(mut frame, Key.P) {
+        set app.palette = (app.palette + 1) % len(PALETTES)
+    }
+    push_keys(mut frame, mut app)
+    read_mouse(frame, &mut app.stir, stage)
+    animate(mut frame, fps = 60)
+    count_frame(&mut app.meter, frame.time)
+    set app.clock += min(frame.dt, 0.05)
+    stir(mut app, step)
+    simulate(&mut app.fluid, step)
+    let water = &app.fluid
+    draw_shader(mut frame, stage, { x, y, _ => shade(water, x, y) })
+    labels(mut allocator, mut frame, app)
+    return false
+}
+
+// the arrows: a jet from the middle, pushing that way
+fn push_keys(frame: *mut Frame, app: *mut App) {
+    let push = {
+        let mut push = Pixel(x = 0.0, y = 0.0)
+        if pressed(mut frame, Key.Left) {
+            set push.x = -1.0
+        } else if pressed(mut frame, Key.Right) {
+            set push.x = 1.0
+        } else if pressed(mut frame, Key.Up) {
+            set push.y = -1.0
+        } else if pressed(mut frame, Key.Down) {
+            set push.y = 1.0
+        }
+        push
+    }
+    if (push.x == 0.0) and (push.y == 0.0) then return
+    let mut fluid = &mut app.fluid
+    let scale = f32(min(fluid.w, fluid.h))
+    let force = scale * 0.5
+    let ink   = PALETTES[app.palette].colors[int(app.clock) % 4]
+    splat(mut fluid, f32(fluid.w) / 2.0, f32(fluid.h) / 2.0, push.x * force, push.y * force, ink, 2.5, scale * 0.06)
+}
+
+// the mouse over the stage, in pixels: two a cell down, at the middle of its cell
+fn read_mouse(frame: *Frame, stir: *mut Stir, stage: Rect) {
+    if taken(frame) then return
+    let event = frame.event orelse return
+    if event as Event.Mouse {
+        let inside = contains(stage, event.x, event.y)
+        if event.kind == {
+            MouseKind.Move, MouseKind.Drag, MouseKind.Down => {
+                // the header and the footer are not water
+                if not inside {
+                    set stir.at      = none
+                    set stir.pressed = false
+                    return
+                }
+                set stir.at      = some(Pixel(x = f32(event.x) + 0.5, y = (f32(event.y - stage.y) * 2.0) + 1.0))
+                set stir.pressed = event.kind != MouseKind.Move
+            }
+            MouseKind.Up => set stir.pressed = false
+            else         => {}
+        }
+    }
+}
+
+fn count_frame(meter: *mut Meter, time: f64) {
+    set meter.frames += 1
+    if (time - meter.since) >= 1.0 {
+        set meter.fps    = meter.frames
+        set meter.frames = 0
+        set meter.since  = time
+    }
+}
+
+fn labels(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
+    let area  = frame.area
+    let muted = theme::colored(theme::dim())
+    tui::put(mut frame, 1, 0, "≋ fluid", style = theme::colored(tui::hex_rgb(0xFF5FD2)).bold())
+    let size = fmt(
+        mut allocator,
+        "${app.fluid.w}×${app.fluid.h} pixels, solved every frame · ${PALETTES[app.palette].name}",
+    )
+    tui::put(mut frame, 10, 0, size, style = muted)
+    let rate = fmt(mut allocator, "${app.meter.fps} fps")
+    tui::put(mut frame, area.w - str_width(rate) - 1, 0, rate, style = muted)
+    if area.h < 3 then return
+    let keys = [
+        "mouse",
+        "stir",
+        "arrows",
+        "push",
+        "a",
+        if app.jets then "jets off" else "jets on",
+        "p",
+        "inks",
+        "space",
+        "clear",
+        "q",
+        "quit",
+    ]
+    help(
+        mut frame,
+        Rect(x = 1, y = area.h - 1, w = area.w - 2, h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+}
+
+// ---- the simulation ----
+
+fn resize(fluid: *mut Fluid, w: int, h: int) {
+    set fluid.w = clamp(w, 1, MAX_W)
+    set fluid.h = clamp(h, 1, MAX_H)
+    wipe(mut fluid)
+}
+
+fn wipe(fluid: *mut Fluid) {
+    let size = fluid.w * fluid.h
+    for i in 0..size {
+        set fluid.across[i] = 0.0
+        set fluid.down[i]   = 0.0
+        // the solver never writes their borders, so those keep what they last held unless cleared here
+        set fluid.pressure[i] = 0.0
+        set fluid.blur[i]     = 0.0
+        for k in 0..3 {
+            set fluid.dyes[k][i] = 0.0
+            set fluid.glow[k][i] = 0.0
+        }
+    }
+}
+
+// The jets that wander around the middle and aim past it, each in its ink, and the mouse's stir.
+fn stir(app: *mut App, step: f32) {
+    let mut fluid = &mut app.fluid
+    let time  = app.clock
+    let w     = f64(fluid.w)
+    let h     = f64(fluid.h)
+    let scale = min(w, h)
+    let inks  = PALETTES[app.palette].colors
+    if app.jets {
+        for jet in 0..4 {
+            let around = (time * (0.21 + (f64(jet) * 0.045))) + (f64(jet) * 1.571)
+            let x      = (w / 2.0) + (cos(around) * w * 0.34)
+            let y      = (h / 2.0) + (sin((around * 1.37) + f64(jet)) * h * 0.3)
+            let aim    = atan2((h / 2.0) - y, (w / 2.0) - x) + (sin((time * 0.53) + (f64(jet) * 2.1)) * 1.1)
+            let force  = scale * 0.026 * (0.7 + (0.3 * sin((time * 1.7) + (f64(jet) * 1.3))))
+            splat(
+                mut fluid,
+                f32(x),
+                f32(y),
+                f32(cos(aim) * force) * step,
+                f32(sin(aim) * force) * step,
+                inks[jet],
+                0.26 * step,
+                f32(scale * 0.022),
+            )
+        }
+    }
+    let mut pointer = &mut app.stir
+    if let at = pointer.at {
+        if let was = pointer.was {
+            let moved = (at.x != was.x) or (at.y != was.y)
+            if moved or pointer.pressed {
+                // a drag pushes twice as hard and pours more ink
+                let strength: f32 = if pointer.pressed then 1.1 else 0.55
+                let push_x        = clamp(at.x - was.x, -12.0, 12.0) * strength
+                let push_y        = clamp(at.y - was.y, -12.0, 12.0) * strength
+                let ink           = inks[int(time / 2.0) % 4]
+                splat(
+                    mut fluid,
+                    at.x,
+                    at.y,
+                    push_x,
+                    push_y,
+                    ink,
+                    if pointer.pressed then 2.0 else 1.2,
+                    f32(scale * 0.04),
+                )
+            }
+        }
+    }
+    set pointer.was = pointer.at
+}
+
+// A drop of ink and a push around x, y, soft at its edge.
+fn splat(fluid: *mut Fluid, x: f32, y: f32, push_x: f32, push_y: f32, ink: Ink, amount: f32, radius: f32) {
+    let reach  = f32(ceil(f64(radius) * 2.5))
+    let left   = max(1, int(floor(f64(x - reach))))
+    let right  = min(fluid.w - 2, int(ceil(f64(x + reach))))
+    let top    = max(1, int(floor(f64(y - reach))))
+    let bottom = min(fluid.h - 2, int(ceil(f64(y + reach))))
+    let spread = max(radius * radius, 0.0001)
+    for row in top..(bottom + 1) {
+        for column in left..(right + 1) {
+            let dx   = f32(column) - x
+            let dy   = f32(row) - y
+            let fall = f32(exp(f64(0.0 - (((dx * dx) + (dy * dy)) / spread))))
+            let at   = column + (row * fluid.w)
+            set fluid.across[at]  += push_x * fall
+            set fluid.down[at]    += push_y * fall
+            set fluid.dyes[0][at] += ink.red * amount * fall
+            set fluid.dyes[1][at] += ink.green * amount * fall
+            set fluid.dyes[2][at] += ink.blue * amount * fall
+        }
+    }
+}
+
+// One step of the water: eddies spun up, the velocity carried along itself and freed of divergence, then the dyes
+// carried along it, fading, and their glow blurred from them.
+fn simulate(fluid: *mut Fluid, step: f32) {
+    if (fluid.w < 5) or (fluid.h < 5) then return
+    let size = fluid.w * fluid.h
+    swirl(mut fluid, step)
+    copy_field(&mut fluid.across_was, fluid.across, size)
+    copy_field(&mut fluid.down_was, fluid.down, size)
+    advect(fluid, &mut fluid.across, fluid.across_was, step, 1.0)
+    advect(fluid, &mut fluid.down, fluid.down_was, step, 1.0)
+    project(mut fluid)
+    copy_field(&mut fluid.across_was, fluid.across, size)
+    copy_field(&mut fluid.down_was, fluid.down, size)
+    for k in 0..3 {
+        copy_field(&mut fluid.dyes_was[k], fluid.dyes[k], size)
+        advect(fluid, &mut fluid.dyes[k], fluid.dyes_was[k], step, FADE)
+        soften(mut fluid, k)
+    }
+}
+
+fn copy_field(mut to: []mut f32, from: []f32, size: int) { for i in 0..size { set to[i] = from[i] } }
+
+// Each pixel of to takes from's value where the velocity carried it from, a step ago, times keep.
+fn advect(fluid: *Fluid, mut to: []mut f32, from: []f32, step: f32, keep: f32) {
+    let w     = fluid.w
+    let max_x = f32(w) - 1.001
+    let max_y = f32(fluid.h) - 1.001
+    for y in 1..(fluid.h - 1) {
+        for x in 1..(w - 1) {
+            let at     = x + (y * w)
+            let from_x = clamp(f32(x) - (step * fluid.across_was[at]), 0.0, max_x)
+            let from_y = clamp(f32(y) - (step * fluid.down_was[at]), 0.0, max_y)
+            let left   = int(from_x)
+            let top    = int(from_y)
+            let part_x = from_x - f32(left)
+            let part_y = from_y - f32(top)
+            let corner = left + (top * w)
+            let above  = (from[corner] * (1.0 - part_x)) + (from[corner + 1] * part_x)
+            let below  = (from[corner + w] * (1.0 - part_x)) + (from[corner + w + 1] * part_x)
+            set to[at] = ((above * (1.0 - part_y)) + (below * part_y)) * keep
+        }
+    }
+}
+
+// Spins up the eddies the grid smooths away, so the ink keeps curling.
+fn swirl(fluid: *mut Fluid, step: f32) {
+    let w = fluid.w
+    let h = fluid.h
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let at             = x + (y * w)
+            set fluid.curl[at] = 0.5 *
+                ((fluid.down[at + 1] - fluid.down[at - 1]) - fluid.across[at + w] + fluid.across[at - w])
+        }
+    }
+    for y in 2..(h - 2) {
+        for x in 2..(w - 2) {
+            let at       = x + (y * w)
+            let sideways = abs(fluid.curl[at + 1]) - abs(fluid.curl[at - 1])
+            let upward   = abs(fluid.curl[at + w]) - abs(fluid.curl[at - w])
+            let length   = f32(hypot(f64(sideways), f64(upward))) + 0.00001
+            let spin     = fluid.curl[at] * SWIRL * step
+            set fluid.across[at] += (upward / length) * spin
+            set fluid.down[at] -= (sideways / length) * spin
+        }
+    }
+}
+
+// Takes the divergence out of the velocity, so the water neither piles up nor thins.
+fn project(fluid: *mut Fluid) {
+    let w = fluid.w
+    let h = fluid.h
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let at = x + (y * w)
+            set fluid.divergence[at] = -0.5 *
+                ((fluid.across[at + 1] - fluid.across[at - 1]) + fluid.down[at + w] - fluid.down[at - w])
+            set fluid.pressure[at] = 0.0
+        }
+    }
+    for _ in 0..PRESSURE_PASSES {
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                let at     = x + (y * w)
+                let around = fluid.pressure[at - 1] +
+                    fluid.pressure[at + 1] +
+                    fluid.pressure[at - w] +
+                    fluid.pressure[at + w]
+                set fluid.pressure[at] = (fluid.divergence[at] + around) * 0.25
+            }
+        }
+    }
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let at               = x + (y * w)
+            set fluid.across[at] = (fluid.across[at] - (0.5 * (fluid.pressure[at + 1] - fluid.pressure[at - 1]))) * DRAG
+            set fluid.down[at]   = (fluid.down[at] - (0.5 * (fluid.pressure[at + w] - fluid.pressure[at - w]))) * DRAG
+        }
+    }
+}
+
+// dye k blurred across and then down, a few pixels wide, into its glow
+fn soften(fluid: *mut Fluid, k: int) {
+    let w = fluid.w
+    let h = fluid.h
+    for y in 0..h {
+        for x in 2..(w - 2) {
+            let at             = x + (y * w)
+            let near           = fluid.dyes[k][at - 1] + fluid.dyes[k][at + 1]
+            let far            = fluid.dyes[k][at - 2] + fluid.dyes[k][at + 2]
+            set fluid.blur[at] = (far + (2.0 * near) + (3.0 * fluid.dyes[k][at])) / 9.0
+        }
+    }
+    for y in 2..(h - 2) {
+        for x in 0..w {
+            let at                = x + (y * w)
+            let near              = fluid.blur[at - w] + fluid.blur[at + w]
+            let far               = fluid.blur[at - (2 * w)] + fluid.blur[at + (2 * w)]
+            set fluid.glow[k][at] = (far + (2.0 * near) + (3.0 * fluid.blur[at])) / 9.0
+        }
+    }
+}
+
+// A pixel's color: its dyes and half their glow. The brightness is curved on its own, so thin ink falls to black
+// and thick ink keeps its hue; only the thickest burns toward white.
+fn shade(fluid: *Fluid, x: int, y: int) -> u32 {
+    if (x >= fluid.w) or (y >= fluid.h) then return tui::rgb(0, 0, 0)
+    let at    = x + (y * fluid.w)
+    let red   = fluid.dyes[0][at] + (fluid.glow[0][at] * 0.5)
+    let green = fluid.dyes[1][at] + (fluid.glow[1][at] * 0.5)
+    let blue  = fluid.dyes[2][at] + (fluid.glow[2][at] * 0.5)
+    let most  = f64(max(max(red, green), max(blue, 0.0001)))
+    let lit   = 1.0 - exp(0.0 - (most * 2.6))
+    let scale = pow(lit, 1.35) / most
+    let hot   = max(0.0, most - 1.5) * 0.25
+    return tui::rgb(
+        channel((f64(red) * scale) + hot),
+        channel((f64(green) * scale) + hot),
+        channel((f64(blue) * scale) + hot),
+    )
+}
+
+fn channel(value: f64) -> int { return int(clamp(value, 0.0, 1.0) * 255.0) }

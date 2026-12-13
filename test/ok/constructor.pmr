@@ -1,0 +1,89 @@
+// fn Type(...): a type's constructor. Type(args) calls it, with the arguments in order or by name;
+// Type.with_fields(...) builds the struct from its fields, with or without a constructor.
+struct Point { x: int, y: int }
+fn Point(x: int, y: int) -> Point { return Point.with_fields(x = x, y = y) }
+
+// the parameters are the call's order, whatever the fields' order
+struct Span { end: int, start: int }
+fn Span(start: int, length: int = 1) -> Span { return Span.with_fields(start = start, end = start + length) }
+
+struct Pair[A, B] { first: A, second: B }
+fn Pair[A, B](first: A, second: B) -> Pair[A, B] { return Pair.with_fields(first = first, second = second) }
+
+struct Rate { percent: int }
+fn Rate(percent: int) -> ?Rate { return if percent > 100 then none else some(Rate.with_fields(percent = percent)) }
+
+error Odd   { value: int }
+struct Even { value: int }
+fn Even(value: int) -> Even | Odd {
+    if (value % 2) != 0 then return Odd(value = value)
+    return Even.with_fields(value = value)
+}
+
+// every parameter has a default: the arguments go by name
+struct Style { size: int, weight: int, bold: bool }
+fn Style(size: int = 14, weight: int = 400) -> Style {
+    return Style.with_fields(size = size, weight = weight, bold = weight > 500)
+}
+
+// a type without one is built from its fields
+struct Plain { count: int }
+struct Empty {}
+
+let ORIGIN = Point(0, 0)
+
+fn sum           (point: Point) -> int   { return point.x + point.y }
+fn Point.diagonal(side: int)    -> Point { return Point(side, side) }
+
+fn main() {
+    let made    = Point(1, 2)
+    let literal = Point.with_fields(x = 3, y = 4)
+    println(
+        made.x,
+        " ",
+        made.y,
+        " ",
+        literal.x,
+        " ",
+        literal.y,
+        " ",
+        ORIGIN.x,
+        " ",
+        sum(Point(5, 6)),
+        " ",
+        Point(7, 8).sum(),
+    )
+    println(Point.diagonal(9).y, " ", Point(1 + 1, sum(made)).y)
+    let span    = Span(10, length = 5)
+    let short   = Span(10)
+    let by_name = Span(10, length = 2)
+    println(span.start, " ", span.end, " ", short.end, " ", by_name.end, " ", Span.with_fields(start = 1, end = 2).end)
+    let pair                 = Pair(7, "seven")
+    let typed: Pair[f32, u8] = Pair(1.5, 2)
+    println(pair.first, " ", pair.second, " ", typed.first, " ", typed.second)
+    let written = Pair[f32, u8](2.5, 3)
+    println(written.first, " ", written.second)
+    println(Rate(50) == none, " ", Rate(500) == none)
+    if let rate = Rate(30) {
+        println(rate.percent)
+    }
+    if let even = Even(4) {
+        println(even.value)
+    } else odd {
+        println("odd ", odd.value)
+    }
+    if let even = Even(5) {
+        println(even.value)
+    } else odd {
+        println("odd ", odd.value)
+    }
+    let empty = Empty()
+    println(Plain(count = 3).count, " ", #sizeof(Empty), " ", #sizeof(Point))
+    let by_field = Point(y = 8, x = 7)
+    let heavy    = Style(weight = 700)
+    let default  = Style()
+    println(by_field.x, " ", by_field.y, " ", heavy.size, " ", heavy.bold, " ", default.weight, " ", default.bold)
+    println(Plain.with_fields(count = 4).count, " ", Span(start = 2).end)
+    let points = [Point(1, 1), Point(2, 2)]
+    println(points[1].x + points[0].y)
+}

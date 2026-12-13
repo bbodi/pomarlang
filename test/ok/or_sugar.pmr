@@ -1,0 +1,36 @@
+// T | E is a value or an error, Nothing | E what a function that only fails returns; | binds looser than ? and *.
+error NotFound { path: Str }
+error Denied
+error IoError = NotFound | Denied
+own struct File { fd: int }
+
+fn open(path: Str) -> own File | IoError {
+    if path.len() == 0 then return NotFound(path = path)
+    if path == "root" then return Denied
+    return File(fd = 3)
+}
+fn close(file: own File) { #unsafe forget(own file) }
+fn same(r: int | Denied) -> int | Denied { return r }
+fn check(x: int) -> Nothing | Denied {
+    if x < 0 then return Denied
+}
+fn maybe_ptr(pointer: *int) -> ?*int | Denied { return some(pointer) }
+
+fn main() {
+    let own file = open("a") orelse panic("open a")
+    println("fd ", file.fd)
+    close(own file)
+    if let g = open("root") {
+        close(own g)
+    } else failure {
+        println(failure)
+    }
+    let number = same(4) orelse 0
+    println("n ", number)
+    check(-1) orelse failure {
+        println("check ", failure)
+    }
+    let value   = 5
+    let pointer = maybe_ptr(&value) orelse none
+    println("p ", *(pointer orelse &value))
+}

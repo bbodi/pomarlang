@@ -1,0 +1,11 @@
+// At most 63 threads run at once.
+import "std/thread"
+fn id(x: int) -> int { return x }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own workers = Array[own thread::Thread[int]].with_cap(&mut memory, 100)
+    for i in 0..100 { push(&mut workers, &mut memory, own #alloc thread::spawn(id, i)) }
+    for worker in consume(own workers) { thread::join(own worker) }
+}

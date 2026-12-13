@@ -1,0 +1,328 @@
+// A small code editor: a split pane the mouse drags, a text area with a selection and syntax colors on the left,
+// command output in ANSI colors on the right.
+// Enter or i edits, esc stops. While editing: shift+arrows or a drag select, ctrl+c copies (also to the system
+// clipboard), ctrl+s saves, F2 turns wrapping on and off. Tab focuses the divider; the arrows move it.
+// q or ctrl+c quits. --inline draws 12 rows below the prompt instead of taking the screen.
+//
+//     build/pomar run examples/tui/editor.pmr -- --inline
+import "./theme"
+import "std/collections"
+import "std/os"
+import "std/tui"
+
+use tui
+
+let DOCS_URL = "https://bbodi.github.io/pomarlang/"
+
+let SAMPLE = """
+    // the bigger of two numbers
+    fn larger(a: int, b: int) -> int {
+        if a > b then return a
+        return b
+    }
+
+    fn main() {
+        let mut total = 0
+        for i in 0..10 {
+            set total += larger(i, 4)
+        }
+        println("total: ${total}")
+    }
+    """
+
+let KEYWORDS: Array[Str] = [
+    "fn",     "let", "mut", "set", "if",  "then",   "else", "return", "for", "in", "loop", "while", "struct", "enum",
+    "import", "use", "and", "or",  "not", "orelse", "int",  "bool",
+]
+
+// what `pomar check` would print, colored as a terminal shows it; 4:3 is a curly underline, 58 its color
+let DIAGNOSTICS: Array[Str] = [
+    "\x1b[1;31merror\x1b[0m: \x1b[1munknown name totl, did you mean total?\x1b[0m",
+    "  \x1b[34m-->\x1b[0m main.pmr:11:24",
+    "\x1b[34m   |\x1b[0m",
+    "\x1b[34m11 |\x1b[0m     println(\"total: \${\x1b[4:3;58;2;255;70;114mtotl\x1b[0m}\")",
+    "\x1b[34m   |\x1b[0m",
+    "\x1b[1;33mwarning\x1b[0m: \x1b[1ma bare true argument\x1b[0m",
+    "  \x1b[34m-->\x1b[0m main.pmr:9:30",
+    "\x1b[34m 9 |\x1b[0m     draw(\x1b[4:3;58;5;220mtrue\x1b[0m)",
+    "   \x1b[2m= name it: draw(pull = true)\x1b[0m",
+    "",
+    "\x1b[1;31m1 error\x1b[0m, \x1b[1;33m1 warning\x1b[0m",
+]
+
+let DIFF: Array[Str] = [
+    "\x1b[1mdiff --git a/main.pmr b/main.pmr\x1b[0m",
+    "\x1b[36m@@ -7,6 +7,6 @@\x1b[0m fn main() {",
+    "     let mut total = 0",
+    "\x1b[31m-    for i in 0..5 {\x1b[0m",
+    "\x1b[32m+    for i in 0..10 {\x1b[0m",
+    "         set total += larger(i, 4)",
+    "     }",
+    "\x1b[31m-    println(total)\x1b[0m",
+    "\x1b[32m+    println(\"total: \${total}\")\x1b[0m",
+]
+
+enum Changes { Saved, Modified }
+
+struct App {
+    code:   String,
+    editor: TextareaState,
+    split:  SplitState,
+    // the right side: diagnostics in a pager, the diff in a log
+    diagnostics:      Str,
+    diagnostics_view: ScrollState,
+    diff:             Log,
+    diff_view:        LogState,
+    file:             Changes,
+    wrap:             bool,
+    // the terminal window has the keyboard focus
+    window_focused: bool,
+    quit:           bool,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let inline       = os::args().contains_where({ arg => arg == "--inline" })
+    let height: ?int = if inline then some(12) else none
+    let own term = Terminal.open(
+        &mut session_memory,
+        inline_height = height,
+        focus_events  = true,
+        kitty_keys    = true,
+    ) orelse err {
+        eprintln("editor: ", err.why)
+        return
+    }
+    let mut app = App(
+        code             = String.with_cap(&mut session_memory, 1024),
+        editor           = TextareaState(&mut session_memory),
+        split            = SplitState(ratio = 0.55),
+        diagnostics      = join(DIAGNOSTICS, &mut session_memory, "\n"),
+        diagnostics_view = ScrollState(),
+        diff             = Log(&mut session_memory, 64),
+        diff_view        = LogState(),
+        file             = Changes.Saved,
+        wrap             = true,
+        window_focused   = true,
+        quit             = false,
+    )
+    mut app.code.push_str(&mut session_memory, SAMPLE)
+    for line in DIFF {
+        mut app.diff.push(line)
+    }
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut term)
+        draw(&mut session_memory, &mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if app.quit then break
+    }
+    close(own term)
+}
+
+// session grows the text; allocator is the frame's
+fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) {
+    if let event = frame.event {
+        if event as Event.Focus {
+            set app.window_focused = event.value
+        }
+    }
+    let parts = rows(mut allocator, frame.area, [Size.Len(1), Size.Fill(1), Size.Len(1), Size.Len(1)])
+    let _ = breadcrumbs(
+        mut frame,
+        pad(parts[0], left = 1),
+        ["pomarlang", "examples", "main.pmr"],
+        style = theme::hint(),
+    )
+    let panes = split_pane(mut frame, parts[1], &mut app.split, min_size = 16)
+    editor(mut session, mut allocator, mut frame, panes[0], mut app)
+    results(mut allocator, mut frame, panes[1], mut app)
+    let editing = is_focused(frame, "editor")
+    status(mut allocator, mut frame, parts[2], app, editing)
+    hints(mut allocator, mut frame, parts[3], editing)
+    keys(mut frame, mut app, editing)
+    cursor_shape(mut frame, if editing then CursorShape.Bar else CursorShape.Block)
+    let state = if app.file as Changes.{
+        Saved    => "saved"
+        Modified => "modified"
+    }
+    set_title(mut frame, fmt(mut allocator, "main.pmr: ${state}"))
+    if not app.window_focused {
+        dim_rect(mut frame, frame.area)
+    }
+}
+
+fn editor(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let editing = next_focused(frame, area)
+    let title   = if app.file == Changes.Modified then "main.pmr ●" else "main.pmr"
+    let footer  = if app.wrap then "wrap"        else "no wrap"
+    let color   = if editing  then theme::pink() else theme::faint()
+    let inner   = block(
+        mut frame,
+        area,
+        title        = title,
+        style        = theme::colored(color),
+        border       = Border.Rounded,
+        footer       = footer,
+        footer_align = Align.Right,
+    )
+    name_next(mut frame, "editor")
+    let changed = textarea_styled(
+        mut frame,
+        mut allocator,
+        inner,
+        &mut app.code,
+        numbers = true,
+        wrap    = app.wrap,
+        state   = &mut app.editor,
+        grow    = session,
+        { _, text => highlight(mut allocator, text) },
+    )
+    if changed {
+        set app.file = Changes.Modified
+    }
+    if let text = app.editor.copied() {
+        set_clipboard(mut frame, mut allocator, text)
+    }
+}
+
+// one line of code as spans: comments, strings, numbers and keywords in color; each text a view into the line
+fn highlight(allocator: *mut mem::Allocator, text: Str) -> Array[Span] {
+    let mut out   = Array[Span].with_cap(mut allocator, 16)
+    let mut start = 0
+    while start < text.len() {
+        let end  = token_end(text, start)
+        let word = text.slice(start, end)
+        mut out.push(mut allocator, span(word, style = token_style(word)))
+        set start = end
+    }
+    return out
+}
+
+fn token_end(text: Str, start: int) -> int {
+    let first = text.byte_at(start)
+    if text.slice(start, text.len()).starts_with("//") then return text.len()
+    let mut end = start + 1
+    if first == c'"' {
+        while (end < text.len()) and (text.byte_at(end) != c'"') {
+            set end += 1
+        }
+        return min(end + 1, text.len())
+    }
+    let word = is_word(first)
+    while (end < text.len()) and (is_word(text.byte_at(end)) == word) and not starts_other(text.byte_at(end)) {
+        set end += 1
+    }
+    return end
+}
+
+fn is_word(byte: u8) -> bool { return is_alnum(byte) or (byte == c'_') }
+
+// a quote or a slash starts a token of its own inside a run of punctuation
+fn starts_other(byte: u8) -> bool { return (byte == c'"') or (byte == c'/') }
+
+fn token_style(word: Str) -> Style {
+    if word.starts_with("//") then return Style().fg(theme::dim()).italic()
+    if word.starts_with("\"") then return theme::colored(theme::green())
+    if is_digit(word.byte_at(0)) then return theme::colored(theme::yellow())
+    if KEYWORDS.contains_where({ keyword => keyword == word }) then return theme::colored(theme::pink()).bold()
+    return Style()
+}
+
+// the right side: diagnostics over the diff, both from ANSI colored text
+fn results(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let parts = rows(mut allocator, area, [Size.Ratio(num = 3, den = 5), Size.Len(1), Size.Fill(1)])
+    let top   = block(
+        mut frame,
+        parts[0],
+        title        = "pomar check",
+        title_align  = Align.Center,
+        style        = theme::colored(theme::faint()),
+        border       = Border.Rounded,
+        footer       = "1 error · 1 warning",
+        footer_align = Align.Right,
+    )
+    pager(mut frame, mut allocator, pad(top, left = 1), app.diagnostics, &mut app.diagnostics_view, ansi = true)
+    tui::put(mut frame, parts[1].x + 1, parts[1].y, "git diff", style = theme::colored(theme::dim()))
+    let bar = block(
+        mut frame,
+        parts[2],
+        style = theme::colored(theme::purple()),
+        sides = collections::BitSet[Side].of([Side.Left]),
+    )
+    log_view(mut frame, pad(bar, left = 1), &app.diff, &mut app.diff_view, ansi = true)
+}
+
+fn status(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *App, editing: bool) {
+    let mode = if editing {
+        span(" EDIT ", style = Style().fg(theme::cream()).bg(theme::hot_pink()).bold())
+    } else {
+        span(" VIEW ", style = Style().fg(theme::cream()).bg(theme::purple()).bold())
+    }
+    let state = if app.file as Changes.{
+        Saved    => span("saved", style = theme::colored(theme::green()))
+        Modified => span("modified", style = theme::colored(theme::yellow()))
+    }
+    let lines = fmt(mut allocator, "${app.code.count_matches("\n") + 1} lines · ")
+    status_bar(
+        mut frame,
+        area,
+        [mode, span(" main.pmr")],
+        center = [state],
+        right  = [span(lines), span("docs", style = Style().underline().linked(mut frame, DOCS_URL)), span(" ")],
+        style  = Style().fg(theme::text()).bg(theme::bar()),
+    )
+}
+
+// the keys, spread over the row; each part at most as wide as its text needs
+fn hints(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, editing: bool) {
+    let pairs: []Str = if editing {
+        ["esc", "stop", "shift+→", "select", "ctrl+c", "copy", "ctrl+s", "save", "F2", "wrap"]
+    } else {
+        ["enter", "edit", "tab", "divider", "F2", "wrap", "q", "quit"]
+    }
+    let count = pairs.len() / 2
+    let mut sizes = Array[Size].with_cap(mut allocator, count)
+    for _ in 0..count {
+        mut sizes.push(mut allocator, Size.Max(18))
+    }
+    let cells = cols(mut allocator, area, sizes, flex = Flex.SpaceAround)
+    for i, cell in cells {
+        let _ = help(mut frame, cell, pairs.slice(i * 2, (i * 2) + 2), style = theme::hint(), key = theme::hint_key())
+    }
+}
+
+// the program's own keys, after the widgets; a change the parts above show draws the frame again
+fn keys(frame: *mut Frame, app: *mut App, editing: bool) {
+    if pressed(mut frame, Key.F2) {
+        set app.wrap = not app.wrap
+        again(mut frame)
+    } else if pressed(mut frame, Key.S, ctrl = true) {
+        // nothing to save is an invalid action: ring the bell
+        if app.file == Changes.Saved {
+            bell(mut frame)
+        } else {
+            set app.file = Changes.Saved
+            again(mut frame)
+        }
+    } else if pressed(mut frame, Key.C, ctrl = true) {
+        set app.quit = true
+    } else if editing {
+        if pressed(mut frame, Key.Esc) {
+            clear_focus(mut frame)
+            again(mut frame)
+        }
+    } else if pressed(mut frame, Key.Enter) or pressed(mut frame, Key.I) {
+        set_focus(mut frame, "editor")
+        again(mut frame)
+    } else if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) {
+        set app.quit = true
+    } else if typed(mut frame) != none {
+        // typing with nothing focused goes nowhere
+        bell(mut frame)
+    }
+}

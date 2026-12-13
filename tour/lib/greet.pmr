@@ -1,0 +1,29 @@
+// A small module imported by tour/14_modules_and_projects.pmr.
+//
+// Only declarations marked `pub` are visible to callers in other modules.
+// Anything without `pub` stays private to this module.
+
+pub struct Banner {
+    pub title: Str,
+    width:     int,
+}
+
+pub fn Banner.make(title: Str, width: int = 24) -> Banner {
+    return Banner(title = title, width = width)
+}
+
+pub fn format_line(banner: Banner, allocator: *mut mem::Allocator) -> Str {
+    let pad = padding(banner.width, banner.title.len())
+    let mut out = String.with_cap(mut allocator, banner.width + 4)
+    mut out.push_str(mut allocator, "[ ")
+    mut out.push_str(mut allocator, banner.title)
+    for _ in 0..pad { mut out.push(mut allocator, c' ') }
+    mut out.push_str(mut allocator, " ]")
+    return out.as_str()
+}
+
+// Private helper: callers outside `lib/greet` cannot call `padding`.
+fn padding(width: int, used: int) -> int {
+    if used >= width { return 0 }
+    return width - used
+}

@@ -1,0 +1,116 @@
+// The Mandelbrot set as ASCII art, rendered by a pool of worker threads as the Goose sample does:
+// each worker takes row numbers from a job channel and writes directly to its row in the shared
+// image. The result channel carries only row numbers. main prints the rows in
+// order and checks them against a serial render. The timings go to stderr.
+//
+// Build and run (from this directory):
+//   ../build/pomar run 23_mandelbrot_threads.pmr --release
+import "std/os"
+import "std/thread"
+
+let WIDTH   = 78
+let HEIGHT  = 36
+let MAXITER = 20000
+
+// Iterations until |z| > 2, or MAXITER.
+fn iterate(real: f64, imaginary: f64) -> int {
+    let mut x          = 0.0
+    let mut y          = 0.0
+    let mut iterations = 0
+    while (iterations < MAXITER) and ((((x * x) + (y * y)) <= 4.0)) {
+        let next_x = ((x * x) - (y * y)) + real
+        set y      = ((2.0 * x) * y) + imaginary
+        set x      = next_x
+        set iterations += 1
+    }
+    return iterations
+}
+
+// Renders row y into out, at out[offset..offset + W].
+fn render_row(y: int, mut out: []mut u8, offset: int) {
+    let ramp = " .:-=+*#%@"
+    for x in 0..WIDTH {
+        let real            = (-2.2) + ((3.0 * f64(x)) / WIDTH)
+        let imaginary       = (-1.2) + ((2.4 * f64(y)) / HEIGHT)
+        let iterations      = iterate(real, imaginary)
+        set out[offset + x] = if iterations == MAXITER then 64 else ramp.as_bytes()[(iterations * 3) % (ramp.len() - 1)]
+    }
+}
+
+// Every worker writes disjoint rows in the image owned by main. Channel messages
+// contain row numbers only, so no pointer outlives the buffer it points into.
+struct Work { jobs: thread::Channel[int], rows: thread::Channel[int], image: Array[u8] }
+
+// Renders rows until the job channel is closed and empty, and says how many it did.
+fn worker(w: Work) -> int {
+    let mut rendered = 0
+    let mut image    = w.image
+    for y in w.jobs {
+        render_row(y, &mut image, y * WIDTH)
+        w.rows.send(y)
+        set rendered += 1
+    }
+    return rendered
+}
+
+#alloc fn main() {
+    let mut image_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "image_memory")
+    let mut image_memory       = mut image_memory_arena.allocator()
+    // The serial render first, to compare with.
+    let serial_start = os::now()
+    let serial       = {
+        let mut serial = Array[u8].with_len(&mut image_memory, WIDTH * HEIGHT)
+        for y in 0..HEIGHT { render_row(y, &mut serial, y * WIDTH) }
+        serial
+    }
+    let serial_done = os::now()
+
+    // Every job is queued and the channel closed before a worker starts, and the result channel has
+    // room for every row number, so no thread waits on a full
+    // channel. Under wasm, with one thread, the first worker renders everything inside spawn.
+    let jobs    = thread::Channel[int].make(&mut image_memory, HEIGHT)
+    let rows    = thread::Channel[int].make(&mut image_memory, HEIGHT)
+    let arrived = Array[u8].with_len(&mut image_memory, WIDTH * HEIGHT)
+    for y in 0..HEIGHT { jobs.send(y) }
+    jobs.close()
+    let worker_count = min(thread::cpu_count(), 16)
+    let own workers = Array[own thread::Thread[int]].with_cap(&mut image_memory, worker_count)
+    for _ in 0..worker_count {
+        mut workers.push(
+            &mut image_memory,
+            own #alloc thread::spawn(worker, Work(jobs = jobs, rows = rows, image = arrived)),
+        )
+    }
+
+    // Receiving a row number confirms its pixels have been written. The image
+    // stays alive until every worker has joined.
+    for _ in 0..HEIGHT {
+        rows.recv() orelse panic("the workers stopped early")
+    }
+    let mut rendered = 0
+    for handle in consume(own workers) { set rendered += thread::join(own handle) }
+    let threaded_done = os::now()
+
+    // Print them in order.
+    let mut same = rendered == HEIGHT
+    for y in 0..HEIGHT {
+        let row_start = y * WIDTH
+        let mut line = String.with_cap(&mut image_memory, WIDTH + 1)
+        for x in 0..WIDTH {
+            mut line.push(&mut image_memory, arrived[row_start + x])
+            if arrived[row_start + x] != serial[(y * WIDTH) + x] {
+                set same = false
+            }
+        }
+        println(line)
+    }
+    println("rows match the serial render: ", same)
+    eprintln(
+        "serial ",
+        Fixed.from((serial_done - serial_start) * 1000.0, 1),
+        " ms, threaded ",
+        Fixed.from((threaded_done - serial_done) * 1000.0, 1),
+        " ms, workers: ",
+        worker_count,
+    )
+}

@@ -1,0 +1,19 @@
+// a constructor fn on an enum, and a bare call of a function declared on a type
+enum Class { Space, Word }
+
+fn Class(codepoint: u32) -> Class {   // error: fn Class: Class is an enum, Class(n) makes the variant with tag number n; name this function, fn Class.name(...)
+    if codepoint == 32 then return Class.Space
+    return Class.Word
+}
+
+struct Config { port: int }
+
+fn Config.parse(text: Str) -> ?Config {
+    return Config.with_fields(port = text.len())
+}
+
+fn main() {
+    let config = parse("80") orelse return   // error: unknown function parse, it is declared on Config: write Config.parse(...)
+    let number = atoi("12")                  // error: unknown function atoi: write s.parse_int(), which gives ?int
+    println(config.port)
+}

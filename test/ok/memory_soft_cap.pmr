@@ -1,0 +1,36 @@
+// A debug build lets an arena or a heap run past its cap, warns once where it first did, and with
+// --flag memreport includes the healthy active range. The idle range still contributes resident pages.
+import "std/heap"
+
+#alloc fn main() {
+    let mut frame_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame")
+    let mut frame       = mut frame_arena.allocator()
+    // sizes just under whole 16 KB pages (the arena keeps a small header first), so the resident
+    // column reads the same with 4 KB pages and with 16 KB pages (Apple silicon)
+    for i in 0..6 {
+        let _ = Array[u8].with_len(&mut frame, 16000 * i)   // 80000 bytes in the last frame: past the cap, one warning
+        mut frame_arena.free_all()
+    }
+    let usage = frame_arena.usage()
+    println("frame: cap ", usage.cap, ", peak ", usage.peak, ", reach ", usage.reach, ", used ", usage.used)
+
+    let mut table_arena    = #alloc mem::Arena.create(64 * mem::KB, name = "table")
+    let mut table          = mut table_arena.allocator()
+    let mut documents_heap = #alloc heap::Heap.create(1 * mem::MB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let mut small          = Array[*mut u8].with_len(&mut table, 2000)   // 16000 bytes
+    for i in 0..100 { set small[i] = mem::alloc_bytes(&mut documents, 1000) }
+    // fresh arena pages stay untouched until written: write the whole table, so its resident
+    // column reads 16 KB with 4 KB pages too
+    for i in 100..2000 { set small[i] = small[0] }
+    // every other one freed: 50 holes that a 2000-byte block does not fit in
+    for i in 0..50 {
+        let mut block = small[i * 2]
+        mem::free_bytes(&mut documents, mut block)
+    }
+    for _ in 0..50 { mem::alloc_bytes(&mut documents, 2000) }
+    let h = documents_heap.usage()
+    println("documents: peak ", h.peak, ", reach ", h.reach, ", over the cap: ", h.over_file != none)
+
+    let _ = #alloc mem::Arena.create(15 * mem::KB, commit_now = true, name = "idle")
+}

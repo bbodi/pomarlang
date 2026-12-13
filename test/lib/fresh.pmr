@@ -1,0 +1,17 @@
+// The language server shows the explicit allocator on each allocating call.
+struct App { names: Array[Str], title: Str }
+
+fn load(allocator: *mut mem::Allocator, app: *mut App, count: int) {
+    push(&mut app.names, mut allocator, fmt(mut allocator, "name ", count))
+    set app.title = fmt(mut allocator, "app ", count)
+    push(&mut app.names, mut allocator, clone(mut allocator, app.title))
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4096, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut app          = App(names = Array[Str].with_cap(&mut memory, 8), title = "")
+    let title = fmt(&mut memory, "a", 1)
+    load(&mut memory, &mut app, 1)
+    println(title, app.names.len())
+}

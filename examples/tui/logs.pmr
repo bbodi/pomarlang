@@ -1,0 +1,877 @@
+// A million lines of request logs and a live filter over them, as a log viewer for a busy service shows: tui::Filter
+// looks through the lines a few milliseconds a frame, so typing stays quick while it works through them, and the
+// lines that keep coming in are looked at as they come. A level filter, counts by level and errors a second sit on
+// top. Memory is bounded: past LINES_MAX lines the oldest are dropped.
+//
+//     build/pomar run examples/tui/logs.pmr --release              # --lines N starts with N lines, not a million
+//
+// / types a filter (enter or esc go back to the lines), l shows every level, warnings and up or errors only,
+// up, down, page up, page down, home and end, or the wheel, move through the lines; end follows the newest again.
+// space pauses the stream, f floods it, esc clears the filter, q, esc or ctrl+c quit.
+import "std/os"
+import "std/tui"
+
+use tui
+
+// the lines there at the start, the most there can be, and how many of the oldest go when there is no more room
+let BACKLOG   = 1_000_000
+let LINES_MAX = 1_100_000
+let DROP      = 100_000
+// bytes of text for every line held: the longest line is LINE_LONGEST, the usual one about 90
+let TEXT_MAX     = LINES_MAX * 100
+let LINE_LONGEST = 200
+// the lines that are warnings or errors are about one in nine: room for one in four
+let PICKED_MAX = LINES_MAX / 4
+// lines a second as they come, and in a flood
+let RATE: f64  = 1200.0
+let FLOOD: f64 = 60000.0
+// error counts kept for the sparkline, one each quarter second
+let BUCKETS = 60
+// where each field starts in a line: the time, the level, the status and the method have fixed widths
+let LEVEL_AT  = 13
+let STATUS_AT = 19
+let METHOD_AT = 23
+let REST_AT   = 28
+
+let BACKDROP: u32 = tui::hex_rgb(0x0A0A0A)
+let RAISED: u32   = tui::hex_rgb(0x161616)
+let SNOW: u32     = tui::hex_rgb(0xEDEDED)
+let BRIGHT: u32   = tui::hex_rgb(0xD4D4D4)
+let GREY: u32     = tui::hex_rgb(0xA1A1A1)
+let DIM: u32      = tui::hex_rgb(0x6B6B6B)
+let FAINT: u32    = tui::hex_rgb(0x4A4A4A)
+let ACCENT: u32   = tui::hex_rgb(0x3291FF)
+let ALARM: u32    = tui::hex_rgb(0xFF6166)
+let CAUTION: u32  = tui::hex_rgb(0xF5A623)
+
+enum Level { Info, Warn, Error }
+
+// Which lines the level filter lets through.
+enum Show { All, Warnings, Errors }
+
+// What a line can say: the request, what happened, and its status.
+struct Kind { method: Str, route: Str, message: Str, status: int }
+
+let OK_KINDS: Array[Kind] = [
+    Kind(method = "GET",  route = "/",                 message = "Rendered from cache",  status = 200),
+    Kind(method = "GET",  route = "/pricing",          message = "Rendered from cache",  status = 200),
+    Kind(method = "GET",  route = "/docs/[...slug]",   message = "Rendered in 38ms",     status = 200),
+    Kind(method = "GET",  route = "/api/search",       message = "12 results for query", status = 200),
+    Kind(method = "GET",  route = "/api/auth/session", message = "Session refreshed",    status = 200),
+    Kind(method = "POST", route = "/api/cart",         message = "Cart updated",         status = 200),
+    Kind(method = "GET",  route = "/dashboard",        message = "Streamed 4 segments",  status = 200),
+    Kind(method = "POST", route = "/api/checkout",     message = "Order created",        status = 200),
+    Kind(method = "GET",  route = "/api/projects",     message = "Listed 18 projects",   status = 200),
+    Kind(method = "GET",  route = "/changelog",        message = "Revalidated in 91ms",  status = 200),
+]
+
+let WARN_KINDS: Array[Kind] = [
+    Kind(method = "GET",  route = "/api/search",       message = "Rate limit reached", status = 429),
+    Kind(method = "GET",  route = "/docs/[...slug]",   message = "Page not found",     status = 404),
+    Kind(method = "POST", route = "/api/cart",         message = "Slow query: 1.4s",   status = 200),
+    Kind(method = "GET",  route = "/api/auth/session", message = "Token expired",      status = 401),
+]
+
+let ERROR_KINDS: Array[Kind] = [
+    Kind(method = "GET",  route = "/api/projects", message = "Upstream timed out",    status = 504),
+    Kind(method = "GET",  route = "/dashboard",    message = "ECONNRESET db-primary", status = 502),
+    Kind(method = "POST", route = "/api/webhooks", message = "Upstream timed out",    status = 504),
+]
+
+// A 500: the route, what it threw, and where.
+struct Crash { kind: Kind, trace: [3]Str }
+
+let CRASHES: Array[Crash] = [
+    Crash(
+        kind = Kind(
+            method  = "POST",
+            route   = "/api/checkout",
+            message = "TypeError: Cannot read properties of undefined (reading 'items')",
+            status  = 500,
+        ),
+        trace = [
+            "at createOrder (lib/orders.ts:42:27)",
+            "at async POST (api/checkout/route.ts:18:19)",
+            "at async handle (server/runtime.ts:211:9)",
+        ],
+    ),
+    Crash(
+        kind = Kind(
+            method  = "GET",
+            route   = "/api/projects",
+            message = "Error: connect ECONNREFUSED db-primary:5432",
+            status  = 500,
+        ),
+        trace = [
+            "at connect (lib/db/pool.ts:61:11)",
+            "at async list (lib/projects.ts:14:18)",
+            "at async GET (api/projects/route.ts:7:20)",
+        ],
+    ),
+    Crash(
+        kind = Kind(
+            method  = "POST",
+            route   = "/api/webhooks",
+            message = "SyntaxError: Unexpected end of JSON input",
+            status  = 500,
+        ),
+        trace = [
+            "at readEvent (lib/webhooks.ts:23:21)",
+            "at async POST (api/webhooks/route.ts:11:17)",
+            "at async handle (server/runtime.ts:211:9)",
+        ],
+    ),
+    Crash(
+        kind  = Kind(method = "GET", route = "/dashboard", message = "RangeError: Invalid time value", status = 500),
+        trace = [
+            "at formatRange (lib/dates.ts:37:24)",
+            "at UsageChart (dashboard/usage.tsx:52:15)",
+            "at async render (server/render.ts:140:12)",
+        ],
+    ),
+]
+
+let REGIONS: Array[Str] = ["iad1", "iad1", "sfo1", "fra1", "iad1", "hnd1"]
+
+// Every line held, oldest first: their text one after another in one buffer that never grows, a view of each, and
+// each one's level. picked and picked_at are the lines the level filter lets through and where each is in lines,
+// for Show.Warnings and Show.Errors; Show.All filters lines itself.
+struct Journal {
+    text:      String,
+    lines:     Array[Str],
+    levels:    Array[Level],
+    picked:    Array[Str],
+    picked_at: Array[int],
+    show:      Show,
+    // lines held by level
+    counts:  [3]int,
+    dropped: int,
+    // the time of the newest line, in ms into the day
+    clock_ms: int,
+    crashes:  int,
+    random:   u32,
+}
+
+// How the stream is doing: lines due but not added yet, the rate measured, and errors a quarter second.
+struct Stream {
+    paused:     bool,
+    flood:      bool,
+    due:        f64,
+    rate:       int,
+    rate_since: f64,
+    rate_lines: int,
+    errors:     Array[f64],
+    bucket:     int,
+}
+
+// Where the view is: the match shown selected, or none to follow the newest; the first row shown, gliding on a
+// spring to top_target; and how long the filter took.
+struct View {
+    cursor:     ?int,
+    top:        Spring,
+    top_target: int,
+    query:      String,
+    // keys go to the filter field
+    typing: bool,
+    // the query and level the filter last started over for, when, and how long it took to get through every line
+    filtered: String,
+    started:  f64,
+    took_ms:  ?f64,
+    // when the selected line last changed, for its detail to fade in
+    changed: f64,
+    shown:   ?int,
+}
+
+struct App { log: Journal, filter: Filter, stream: Stream, view: View }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(200 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let backlog = {
+        let args = os::args()
+        let at   = args.index_of("--lines") orelse args.len()
+        if (at + 1) < args.len() then clamp(parse_int(args[at + 1]) orelse BACKLOG, 0, LINES_MAX) else BACKLOG
+    }
+    let mut app = App(
+        log    = Journal(&mut session_memory),
+        filter = Filter(&mut session_memory, cap = LINES_MAX),
+        stream = Stream(
+            paused     = false,
+            flood      = false,
+            due        = 0.0,
+            rate       = int(RATE),
+            rate_since = 0.0,
+            rate_lines = 0,
+            errors     = Array[f64].with_cap(&mut session_memory, BUCKETS),
+            bucket     = 0,
+        ),
+        view = View(
+            cursor     = none,
+            top        = Spring(),
+            top_target = 0,
+            query      = String.with_cap(&mut session_memory, 64),
+            typing     = false,
+            filtered   = String.with_cap(&mut session_memory, 64),
+            started    = 0.0,
+            took_ms    = none,
+            changed    = 0.0,
+            shown      = none,
+        ),
+    )
+    for _ in 0..backlog {
+        add_line(&mut session_memory, &mut app, none)
+    }
+    // the backlog's errors are not a quarter second's
+    set app.stream.bucket = 0
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("logs: ", err.why)
+        return
+    }
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut session_memory, &mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn Journal(allocator: *mut mem::Allocator) -> Journal {
+    return Journal.with_fields(
+        text      = String.with_cap(mut allocator, TEXT_MAX),
+        lines     = Array[Str].with_cap(mut allocator, LINES_MAX),
+        levels    = Array[Level].with_cap(mut allocator, LINES_MAX),
+        picked    = Array[Str].with_cap(mut allocator, PICKED_MAX),
+        picked_at = Array[int].with_cap(mut allocator, PICKED_MAX),
+        show      = Show.All,
+        counts    = [0, 0, 0],
+        dropped   = 0,
+        clock_ms  = (14 * 3_600_000) + (31 * 60_000) + 21_000,
+        crashes   = 0,
+        random    = 7,
+    )
+}
+
+fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.C, ctrl = true) then return true
+    if not app.view.typing {
+        if pressed(mut frame, Key.Q) then return true
+        if pressed(mut frame, Key.Esc) {
+            if app.view.query.len() == 0 then return true
+            mut app.view.query.clear()
+        }
+        if pressed(mut frame, Key.Slash) {
+            set app.view.typing = true
+            set_focus(mut frame, "filter")
+            take(mut frame)
+        }
+        if pressed(mut frame, Key.L) {
+            choose(mut app, Show((int(app.log.show) + 1) % #enum_count(Show)))
+        }
+        if pressed(mut frame, Key.Space) {
+            set app.stream.paused = not app.stream.paused
+        }
+        if pressed(mut frame, Key.F) {
+            set app.stream.flood = not app.stream.flood
+        }
+    } else if pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Esc) {
+        set app.view.typing = false
+        clear_focus(mut frame)
+        take(mut frame)
+    }
+    animate(mut frame, fps = 60)
+    flow(mut session, mut app, frame.time, min(frame.dt, 0.1))
+    refilter(mut session, mut app)
+
+    let area = frame.area
+    fill(mut frame, area, Style().bg(BACKDROP))
+    if (area.w < 30) or (area.h < 10) {
+        tui::put(mut frame, 1, 0, "logs: too small", style = Style().fg(DIM).bg(BACKDROP))
+        return false
+    }
+    header(mut allocator, mut frame, app)
+    filter_strip(mut allocator, mut frame, mut app)
+    let detailed = area.h >= 26
+    let table    = Rect(x = 2, y = 7, w = area.w - 4, h = (if detailed then area.h - 11 else area.h - 1) - 7)
+    navigate(mut frame, mut app, table.h - 1, frame.dt)
+    lines(mut frame, app, table)
+    if detailed {
+        detail(mut frame, mut app, Rect(x = 4, y = area.h - 11, w = area.w - 8, h = 9))
+    }
+    let keys = [
+        "/",
+        "filter",
+        "l",
+        "level",
+        "↑↓",
+        "move",
+        "end",
+        "follow",
+        "space",
+        if app.stream.paused then "go on" else "pause",
+        "f",
+        "flood",
+        "q",
+        "quit",
+    ]
+    help(
+        mut frame,
+        Rect(x = 4, y = area.h - 1, w = area.w - 8, h = 1),
+        keys,
+        style = Style().fg(FAINT).bg(BACKDROP),
+        key   = Style().fg(DIM).bg(BACKDROP),
+    )
+    return false
+}
+
+// ---- the log ----
+
+// Adds the next line: a 500 when crash says so, or else a line of the usual mix. A full log first drops its
+// oldest lines.
+fn add_line(session: *mut mem::Allocator, app: *mut App, crash: ?Crash) {
+    if (app.log.lines.len() >= LINES_MAX) or ((app.log.text.len() + LINE_LONGEST) > TEXT_MAX) {
+        drop_oldest(mut session, mut app)
+    }
+    let mut log = &mut app.log
+    set log.clock_ms += int(random(mut log) * 2.66)
+    let roll  = random(mut log)
+    let level = if crash != none {
+        Level.Error
+    } else if roll < 0.027 {
+        Level.Error
+    } else if roll < 0.11 {
+        Level.Warn
+    } else {
+        Level.Info
+    }
+    let kind = if let crashed = crash {
+        crashed.kind
+    } else if level as Level.{
+        Error => pick(mut log, ERROR_KINDS)
+        Warn  => pick(mut log, WARN_KINDS)
+        Info  => {
+            let usual = pick(mut log, OK_KINDS)
+            Kind(
+                method  = usual.method,
+                route   = usual.route,
+                message = usual.message,
+                status  = if random(mut log) < 0.12 then 304 else 200,
+            )
+        }
+    }
+    let took = if kind.status == {
+        500  => 180 + int(random(mut log) * 240.0)
+        504  => 10_000 + int(random(mut log) * 40.0)
+        502  => 900 + int(random(mut log) * 2000.0)
+        else => if (level == Level.Warn) and (kind.status == 200) {
+            1400 + int(random(mut log) * 300.0)
+        } else {
+            4 + int(random(mut log) * 90.0)
+        }
+    }
+    let start = log.text.len()
+    write_line(mut log, level, kind, took)
+    let line = Str.from_bytes(log.text.as_bytes().slice(start, log.text.len()))
+    // the buffers were sized for LINES_MAX lines of up to LINE_LONGEST bytes, and drop_oldest kept it so
+    let _ = mut log.lines.try_push(line)
+    let _ = mut log.levels.try_push(level)
+    set log.counts[int(level)] += 1
+    if passes(log.show, level) {
+        // past one in four lines of warnings, the rest are not shown under the level filter
+        if mut log.picked.try_push(line) {
+            let _ = mut log.picked_at.try_push(log.lines.len() - 1)
+        }
+    }
+    if level == Level.Error {
+        set app.stream.bucket += 1
+    }
+}
+
+// a number from 0 to 1, the next of a sequence that is the same each run
+fn random(log: *mut Journal) -> f64 {
+    set log.random = wrapping_add(wrapping_mul(log.random, 1664525), 1013904223)
+    return f64(log.random) / 4294967296.0
+}
+
+fn pick(log: *mut Journal, kinds: []Kind) -> Kind {
+    return kinds[min(int(random(mut log) * f64(kinds.len())), kinds.len() - 1)]
+}
+
+// One line at the end of the text: time, level, status and method padded to their columns, then the route, the
+// message, how long it took, the region and a request id.
+fn write_line(log: *mut Journal, level: Level, kind: Kind, took: int) {
+    let mut text = &mut log.text
+    let ms = log.clock_ms
+    push_number(mut text, (ms / 3_600_000) % 24, 2)
+    push_text(mut text, ":")
+    push_number(mut text, (ms / 60_000) % 60, 2)
+    push_text(mut text, ":")
+    push_number(mut text, (ms / 1000) % 60, 2)
+    push_text(mut text, ".")
+    push_number(mut text, ms % 1000, 3)
+    push_text(mut text, if level as Level.{
+        Info  => " info  "
+        Warn  => " warn  "
+        Error => " error "
+    })
+    push_number(mut text, kind.status, 3)
+    push_text(mut text, if kind.method.len() == 3 then " GET  " else " POST ")
+    push_text(mut text, kind.route)
+    push_text(mut text, " ")
+    push_text(mut text, kind.message)
+    push_text(mut text, " ")
+    if took >= 1000 {
+        push_number(mut text, took / 1000, 1)
+        push_text(mut text, ".")
+        push_number(mut text, (took % 1000) / 10, 2)
+        push_text(mut text, "s ")
+    } else {
+        push_number(mut text, took, 1)
+        push_text(mut text, "ms ")
+    }
+    push_text(mut text, REGIONS[min(int(random(mut log) * f64(REGIONS.len())), REGIONS.len() - 1)])
+    push_text(mut text, " req_")
+    push_base36(mut text, u64(random(mut log) * 4294967296.0), 7)
+    push_base36(mut text, u64(random(mut log) * 1296.0), 2)
+}
+
+// The text buffer has room: add_line checked it before the line began.
+fn push_text(text: *mut String, part: Str) { let _ = mut text.try_push_str(part) }
+
+// value in decimal, with zeros in front to at least digits
+fn push_number(text: *mut String, value: int, digits: int) {
+    let mut place = 1
+    let mut count = 1
+    while ((place * 10) <= value) or (count < digits) {
+        set place *= 10
+        set count += 1
+    }
+    while place > 0 {
+        let _ = mut text.try_push(u8(c'0' + ((value / place) % 10)))
+        set place /= 10
+    }
+}
+
+fn push_base36(text: *mut String, value: u64, digits: int) {
+    let mut place: u64 = 1
+    for _ in 1..digits {
+        set place *= 36
+    }
+    while place > 0 {
+        let digit = (value / place) % 36
+        let _ = mut text.try_push(if digit < 10 then u8(c'0' + digit) else u8(c'a' + (digit - 10)))
+        set place /= 36
+    }
+}
+
+fn passes(show: Show, level: Level) -> bool {
+    return if show as Show.{
+        All      => true
+        Warnings => level != Level.Info
+        Errors   => level == Level.Error
+    }
+}
+
+// Drops the oldest DROP lines: their text goes and the rest moves to the front of the buffer, every view is made
+// again, and the filter starts over.
+fn drop_oldest(session: *mut mem::Allocator, app: *mut App) {
+    let mut log = &mut app.log
+    let held  = log.lines.len()
+    let bytes = {
+        let mut sum = 0
+        for i in 0..DROP {
+            set sum += log.lines[i].len()
+            set log.counts[int(log.levels[i])] -= 1
+        }
+        sum
+    }
+    mut log.text.remove_range(0, bytes)
+    let mut offset = 0
+    for i in DROP..held {
+        let size                 = log.lines[i].len()
+        set log.lines[i - DROP]  = Str.from_bytes(log.text.as_bytes().slice(offset, offset + size))
+        set log.levels[i - DROP] = log.levels[i]
+        set offset += size
+    }
+    mut log.lines.resize(mut session, held - DROP)
+    mut log.levels.resize(mut session, held - DROP)
+    set log.dropped += DROP
+    choose(mut app, log.show)
+}
+
+// Lets the lines of show through: picks them out again, and starts the filter and the view over.
+fn choose(app: *mut App, show: Show) {
+    let mut log = &mut app.log
+    set log.show = show
+    mut log.picked.clear()
+    mut log.picked_at.clear()
+    if show != Show.All {
+        for i, level in log.levels {
+            if not passes(show, level) then continue
+            if not mut log.picked.try_push(log.lines[i]) then break
+            let _ = mut log.picked_at.try_push(i)
+        }
+    }
+    mut app.filter.reset()
+    mut app.view.filtered.clear()
+    set app.view.cursor  = none
+    set app.view.took_ms = none
+}
+
+// The lines the filter looks through: every line, or those the level filter picked.
+fn source(log: *Journal) -> []Str { return if log.show == Show.All then log.lines else log.picked }
+
+// where the match index-th is in lines
+fn line_of(app: *App, index: int) -> int {
+    let at = app.filter.at(index)
+    return if app.log.show == Show.All then at else app.log.picked_at[at]
+}
+
+// ---- the stream and the filter ----
+
+// About RATE lines a second, more in a flood, a 500 now and then; the rate measured each quarter second, with the
+// errors of that quarter for the sparkline.
+fn flow(session: *mut mem::Allocator, app: *mut App, time: f64, dt: f64) {
+    if not app.stream.paused {
+        set app.stream.due += dt * (if app.stream.flood then FLOOD else RATE) * (0.8 + (0.4 * random(&mut app.log)))
+    }
+    while app.stream.due >= 1.0 {
+        let crash = if random(&mut app.log) < (1.0 / 1100.0) {
+            set app.log.crashes += 1
+            some(CRASHES[app.log.crashes % CRASHES.len()])
+        } else {
+            none
+        }
+        add_line(mut session, mut app, crash)
+        set app.stream.rate_lines += 1
+        set app.stream.due -= 1.0
+    }
+    let mut stream = &mut app.stream
+    if (time - stream.rate_since) >= 0.25 {
+        set stream.rate       = (int(f64(stream.rate_lines) / (time - stream.rate_since) / 10.0)) * 10
+        set stream.rate_since = time
+        set stream.rate_lines = 0
+        if stream.errors.len() >= BUCKETS {
+            mut stream.errors.remove_at(0)
+        }
+        // never grows: one went out above when it was full
+        let _ = mut stream.errors.try_push(f64(stream.bucket))
+        set stream.bucket = 0
+    }
+}
+
+// The filter gets on with the query a few milliseconds a frame. A new query starts the clock that "filtered in"
+// shows.
+fn refilter(session: *mut mem::Allocator, app: *mut App) {
+    let mut view = &mut app.view
+    if view.query != view.filtered {
+        mut view.filtered.clear()
+        let _ = mut view.filtered.try_push_str(view.query.as_str())
+        set view.started = os::now()
+        set view.took_ms = none
+        set view.cursor  = none
+    }
+    let was_done = app.filter.done
+    mut app.filter.update(mut session, source(&app.log), view.query.as_str())
+    if app.filter.done and not was_done and (view.took_ms == none) {
+        set view.took_ms = some((os::now() - view.started) * 1000.0)
+    }
+}
+
+// ---- the view ----
+
+// The keys and the wheel move the selection; the first row shown follows it on a spring, or the newest lines
+// while following.
+fn navigate(frame: *mut Frame, app: *mut App, rows: int, dt: f64) {
+    let mut view = &mut app.view
+    let count = app.filter.count
+    let last  = max(count - 1, 0)
+    let moves = {
+        let mut moves = 0
+        if pressed(mut frame, Key.Up) {
+            set moves = -1
+        } else if pressed(mut frame, Key.Down) {
+            set moves = 1
+        } else if pressed(mut frame, Key.PageUp) {
+            set moves = 0 - max(rows - 1, 1)
+        } else if pressed(mut frame, Key.PageDown) {
+            set moves = max(rows - 1, 1)
+        } else if let event = frame.event {
+            if event as Event.Mouse {
+                if event.kind == MouseKind.WheelUp {
+                    set moves = -3
+                } else if event.kind == MouseKind.WheelDown {
+                    set moves = 3
+                }
+            }
+        }
+        moves
+    }
+    if pressed(mut frame, Key.Home) {
+        set view.cursor = if count > 0 then some(0) else none
+    } else if pressed(mut frame, Key.End) {
+        set view.cursor = none
+    } else if moves != 0 {
+        let from        = view.cursor orelse last
+        let moved       = clamp(from + moves, 0, last)
+        set view.cursor = if moved >= last then none else some(moved)
+    }
+    if let cursor = view.cursor {
+        if cursor > last {
+            set view.cursor = none
+        }
+    }
+    if let cursor = view.cursor {
+        if cursor < view.top_target {
+            set view.top_target = cursor
+        } else if cursor >= (view.top_target + rows) {
+            set view.top_target = cursor - rows + 1
+        }
+        set view.top_target = clamp(view.top_target, 0, max(count - rows, 0))
+        step(&mut view.top, f64(view.top_target), dt, freq = 22.0)
+    } else {
+        set view.top_target = max(count - rows, 0)
+        snap(&mut view.top, f64(view.top_target))
+    }
+}
+
+// The name and the rate, then the counts by level, what is held, and errors a second as a sparkline.
+fn header(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
+    let width = frame.area.w
+    let back  = Style().bg(BACKDROP)
+    let after = tui::put(mut frame, 4, 1, "tui-web", style = back.fg(SNOW).bold())
+    tui::put(mut frame, after + 2, 1, "production", style = back.fg(DIM))
+    let stream = app.stream
+    let live   = if stream.paused then "Paused" else if stream.flood then "Flood" else "Live"
+    let glow   = if stream.paused then 0.5      else 0.725 + (0.275 * cos(frame.time * 5.7))
+    tui::put(
+        mut frame,
+        width - 4 - str_width(live),
+        1,
+        live,
+        style = back.fg(tui::blend(BACKDROP, if stream.flood then CAUTION else SNOW, glow)),
+    )
+    let speed = fmt(mut allocator, "${commas(mut allocator, stream.rate)} lines/s")
+    tui::put(mut frame, width - 7 - str_width(live) - str_width(speed), 1, speed, style = back.fg(DIM))
+
+    let log = app.log
+    let mut x = 4
+    for level in [Level.Info, Level.Warn, Level.Error] {
+        let name = if level as Level.{
+            Info  => "info "
+            Warn  => "warn "
+            Error => "error "
+        }
+        let color = if level as Level.{
+            Info  => GREY
+            Warn  => CAUTION
+            Error => ALARM
+        }
+        set x = tui::put(mut frame, x, 2, name, style = back.fg(DIM))
+        set x = tui::put(mut frame, x, 2, commas(mut allocator, log.counts[int(level)]), style = back.fg(color)) + 3
+    }
+    let megabytes = fmt(
+        mut allocator,
+        "· ${commas(mut allocator, log.lines.len())} held · ${commas(mut allocator, log.dropped)} dropped · ${log.text.len() / mem::MB} of ${TEXT_MAX / mem::MB} MB",
+    )
+    set x    = tui::put(mut frame, x, 2, megabytes, style = back.fg(FAINT)) + 3
+    let room = width - 4 - x - 10
+    if room >= 10 {
+        let spark_w = min(room, BUCKETS)
+        tui::put(mut frame, width - 4 - spark_w - 10, 2, "errors/s ", style = back.fg(DIM))
+        sparkline(
+            mut frame,
+            Rect(x = width - 4 - spark_w, y = 2, w = spark_w, h = 1),
+            stream.errors,
+            style = back.fg(ALARM),
+        )
+    }
+}
+
+// The filter on a raised strip with the count at its right, and under it the level filter and how long the
+// filter took, or how far it has got.
+fn filter_strip(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) {
+    let width  = frame.area.w
+    let raised = Style().bg(RAISED)
+    fill(mut frame, Rect(x = 2, y = 4, w = width - 4, h = 1), raised)
+    let total = source(&app.log).len()
+    let tally = if app.view.query.len() > 0 {
+        fmt(mut allocator, "${commas(mut allocator, app.filter.count)} of ${commas(mut allocator, total)}")
+    } else {
+        fmt(mut allocator, "${commas(mut allocator, total)} lines")
+    }
+    tui::put(
+        mut frame,
+        width - 4 - str_width(tally),
+        4,
+        tally,
+        style = raised.fg(if app.view.query.len() > 0 then SNOW else DIM).bold(),
+    )
+    let field = Rect(x = 4, y = 4, w = width - 12 - str_width(tally), h = 1)
+    // the field takes keys only while typing, so the other keys work on the lines
+    if app.view.typing {
+        tui::put(mut frame, 2, 4, "▎", style = raised.fg(ACCENT))
+        name_next(mut frame, "filter")
+        input(mut frame, mut allocator, field, &mut app.view.query)
+    } else if app.view.query.len() > 0 {
+        tui::put(mut frame, field.x, 4, app.view.query.as_str(), style = raised.fg(SNOW))
+    } else {
+        tui::put(mut frame, field.x, 4, "/ to filter logs", style = raised.fg(DIM))
+    }
+
+    let back = Style().bg(BACKDROP)
+    let mut x = 4
+    for show in [Show.All, Show.Warnings, Show.Errors] {
+        let name = if show as Show.{
+            All      => "all"
+            Warnings => "warn+"
+            Errors   => "errors"
+        }
+        let current = show == app.log.show
+        set x = tui::put(mut frame, x, 5, name, style = if current then back.fg(SNOW).bold() else back.fg(FAINT)) + 2
+    }
+    let cost = if let took = app.view.took_ms {
+        if app.view.query.len() > 0 then fmt(mut allocator, "filtered in ${Fixed.from(took, 1)} ms") else ""
+    } else {
+        fmt(mut allocator, "filtering ${(app.filter.scanned * 100) / max(total, 1)}%")
+    }
+    tui::put(mut frame, width - 4 - str_width(cost), 5, cost, style = back.fg(FAINT))
+}
+
+// The matches that fit, from the first row shown down, the selected one raised with a bar at its left; each field
+// in its color, and the query's matches bright.
+fn lines(frame: *mut Frame, app: *App, r: Rect) {
+    let back = Style().bg(BACKDROP)
+    tui::put(mut frame, r.x + 2, r.y, "Time         Level Code Request", style = back.fg(FAINT))
+    let count = app.filter.count
+    if count == 0 {
+        let note = if app.filter.done then "No lines match." else "Looking…"
+        tui::put(mut frame, r.x + 2, r.y + 2, note, style = back.fg(DIM))
+        return
+    }
+    let rows     = r.h - 1
+    let top      = clamp(int(round(app.view.top.pos)), 0, max(count - rows, 0))
+    let selected = app.view.cursor orelse (count - 1)
+    let query    = app.view.query.as_str()
+    for row in 0..min(rows, count - top) {
+        let index        = top + row
+        let y            = r.y + 1 + row
+        let at           = line_of(app, index)
+        let line         = app.log.lines[at]
+        let selected_row = index == selected
+        let base         = if selected_row then Style().bg(RAISED) else back
+        if selected_row {
+            fill(mut frame, Rect(x = r.x, y = y, w = r.w, h = 1), base)
+            tui::put(mut frame, r.x, y, "▎", style = base.fg(ACCENT))
+        }
+        let status = parse_int(line.slice(STATUS_AT, STATUS_AT + 3)) orelse 0
+        let level  = app.log.levels[at]
+        let x      = r.x + 2
+        let w      = r.w - 2
+        field(mut frame, x, y, w, line, 0, LEVEL_AT, base.fg(DIM))
+        field(mut frame, x, y, w, line, LEVEL_AT, STATUS_AT, base.fg(if level as Level.{
+            Info  => DIM
+            Warn  => CAUTION
+            Error => ALARM
+        }))
+        field(
+            mut frame,
+            x,
+            y,
+            w,
+            line,
+            STATUS_AT,
+            METHOD_AT,
+            base.fg(if status >= 500 then ALARM else if status >= 400 then CAUTION else GREY),
+        )
+        field(mut frame, x, y, w, line, METHOD_AT, REST_AT, base.fg(DIM))
+        field(mut frame, x, y, w, line, REST_AT, line.len(), base.fg(if selected_row then SNOW else BRIGHT))
+        matches(mut frame, x, y, w, line, query)
+    }
+    scrollbar(mut frame, Rect(x = r.x + r.w - 1, y = r.y + 1, w = 1, h = rows), top, count, rows)
+}
+
+// the bytes from..end of line at that column of the row, cut to the row
+fn field(frame: *mut Frame, x: int, y: int, w: int, line: Str, from: int, end: int, style: Style) {
+    if from >= w then return
+    draw_matches(mut frame, Rect(x = x + from, y = y, w = w - from, h = 1), line.slice(from, end), "", style = style)
+}
+
+// the query's matches in line laid over its row, found in the whole line as the filter does, so a match that spans
+// two columns ("error 500") shows too; a line's bytes are its columns
+fn matches(frame: *mut Frame, x: int, y: int, w: int, line: Str, query: Str) {
+    if query.len() == 0 then return
+    let hit = Style().fg(SNOW).bg(tui::blend(RAISED, ACCENT, 0.45)).bold()
+    let mut from = 0
+    loop {
+        let start = find_match(line, query, from = from) orelse break
+        if start >= w then break
+        let end = start + query.len()
+        draw_matches(
+            mut frame,
+            Rect(x = x + start, y = y, w = w - start, h = 1),
+            line.slice(start, end),
+            "",
+            style = hit,
+        )
+        set from = end
+    }
+}
+
+// The selected line in full, and for an error where it was thrown; it fades in when the selection changes.
+fn detail(frame: *mut Frame, app: *mut App, r: Rect) {
+    let back  = Style().bg(BACKDROP)
+    let count = app.filter.count
+    if count == 0 then return
+    let selected = app.view.cursor orelse (count - 1)
+    let at       = line_of(app, selected)
+    if app.view.shown != some(at) {
+        set app.view.shown   = some(at)
+        set app.view.changed = frame.time
+    }
+    let fresh = 0.35 + (0.65 * ease_out_cubic(min(1.0, (frame.time - app.view.changed) / 0.18)))
+    let line  = app.log.lines[at]
+    tui::put(mut frame, r.x, r.y, "Selected", style = back.fg(DIM))
+    text(
+        mut frame,
+        Rect(x = r.x, y = r.y + 2, w = r.w, h = 2),
+        line.slice(REST_AT, line.len()),
+        style = back.fg(tui::blend(BACKDROP, SNOW, fresh)).bold(),
+        wrap  = true,
+    )
+    let trace = trace_of(app.log.levels[at], line)
+    for i, step in trace {
+        tui::put(mut frame, r.x + 2, r.y + 4 + i, step, style = back.fg(tui::blend(BACKDROP, GREY, fresh)))
+    }
+    tui::put(mut frame, r.x, r.y + 8, line.slice(0, REST_AT), style = back.fg(tui::blend(BACKDROP, DIM, fresh)))
+}
+
+// Where an error was thrown: a 500's own trace, or the upstream call for the other errors; nothing for the rest.
+fn trace_of(level: Level, line: Str) -> [3]Str {
+    if level != Level.Error then return ["", "", ""]
+    for crash in CRASHES {
+        if find_match(line, crash.kind.message) != none then return crash.trace
+    }
+    return [
+        "at fetchUpstream (lib/upstream.ts:88:13)",
+        "at async handle (server/runtime.ts:211:9)",
+        "at async serve (server/index.ts:44:3)",
+    ]
+}
+
+// 12400 as "12,400"
+fn commas(allocator: *mut mem::Allocator, value: int) -> Str {
+    let digits = fmt(mut allocator, "${value}")
+    let mut out = String.with_cap(mut allocator, digits.len() + (digits.len() / 3))
+    for i, digit in digits.as_bytes() {
+        if (i > 0) and (((digits.len() - i) % 3) == 0) {
+            mut out.push(mut allocator, c',')
+        }
+        mut out.push(mut allocator, digit)
+    }
+    return out.as_str()
+}

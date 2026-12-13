@@ -1,0 +1,23 @@
+// A user handler forwards all requests, including ownership checks, to its parent.
+import "std/heap"
+struct Tracker { parent: mem::Allocator, allocations: int, frees: int }
+fn track(state: *mut u8, request: mem::Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut tracker = #cast(*mut Tracker, state)
+    if request as mem::Request.{
+        Alloc => set tracker.allocations += 1
+        Free  => set tracker.frees += 1
+        else  => {}
+    }
+    return tracker.parent.handler(mut tracker.parent.state, request, loc)
+}
+#alloc fn main() {
+    let mut backing_heap = #alloc heap::Heap.create(64 * mem::KB, name = "backing")
+    let mut tracker      = Tracker(parent = mut backing_heap.allocator(), allocations = 0, frees = 0)
+    let mut tracked      = mem::Allocator(handler = track, state = #cast(*mut u8, &mut tracker))
+    let mut values       = Array[int].with_cap(&mut tracked, 2)
+    push(&mut values, &mut tracked, 11)
+    mut values.grow(&mut tracked, 4)
+    println(values[0], " ", values.cap())
+    values.free(&mut tracked)
+    println(tracker.allocations > 0, " ", tracker.frees > 0)
+}

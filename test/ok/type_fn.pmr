@@ -1,0 +1,31 @@
+// fn Type.name: declared on a type, called through it as Type.name(...), never by the bare name.
+import "lib/type_fn_lib" as tl
+
+struct Local { amount: int }
+fn Local(value: int) -> Local { return Local.with_fields(amount = value) }
+fn make (value: int) -> int   { return value + 1 }
+
+fn main() {
+    println(tl::Spot.origin().sum())
+    println(tl::Spot.at(3, 4).sum())
+    let parsed = tl::Spot.parse(5) orelse tl::Spot.origin()
+    println(parsed.sum())
+    let rejected = tl::Spot.parse(-1) orelse tl::Spot.at(1, 0)
+    println(rejected.sum())
+    let diagonal = tl::Spot.maybe(-1) orelse tl::Spot.diagonal(2)
+    println(diagonal.sum())
+    println(tl::Box[int].from(7).value, " ", tl::Box.from("s").value)
+    println(tl::at(21), " ", Local(1).amount, " ", make(1))
+    with_use()
+    // the function's address, as a plain function's name gives it
+    let make_at = tl::Spot.at
+    println(make_at(5, 1).sum(), " ", twice(tl::Spot.at))
+}
+
+fn twice(maker: *fn(x: int, y: int) -> tl::Spot) -> int { return maker(1, 1).sum() * 2 }
+
+// use tl: the type, and so its functions, without the module
+fn with_use() {
+    use tl
+    println(Spot.at(2, 2).sum())
+}

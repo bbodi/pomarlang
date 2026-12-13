@@ -1,0 +1,11 @@
+fn test_mutex_guard_and_wait_group_reuse() {
+    let mutex = Mutex()
+    let group = WaitGroup()
+    for _ in 0..3 {
+        let own guard = mutex.lock()
+        group.add(1)
+        group.done()
+        unlock(own guard)
+        group.wait()
+    }
+}

@@ -1,0 +1,149 @@
+// spinners, gauge with a gradient, help line, paginator and toast on a headless terminal
+import "std/tui"
+
+fn show(allocator: *mut mem::Allocator, terminal: *mut tui::Terminal, label: Str) {
+    println("== ", label)
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn rect(y: int, w: int) -> tui::Rect { return tui::Rect(x = 0, y = y, w = w, h = 1) }
+
+fn spinners(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 40, 3, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    println(len(tui::SPINNERS), " kinds")
+    // every kind at three times: frames are picked from the time alone
+    for i, kind in tui::SPINNERS {
+        println(
+            i,
+            " [",
+            tui::spinner_frame(kind, 0.0),
+            "] [",
+            tui::spinner_frame(kind, 0.25),
+            "] [",
+            tui::spinner_frame(kind, 1.0),
+            "]",
+        )
+    }
+    let x = tui::spinner(&mut frame, 0, 0, tui::Spinner.MiniDot, 0.5)
+    tui::put(&mut frame, x + 1, 0, "working")
+    tui::spinner(&mut frame, 0, 1, tui::Spinner.Meter, 0.3, style = tui::Style().bold())
+    tui::show(&mut frame)
+    show(mut allocator, &mut terminal, "spinners")
+    tui::close(own terminal)
+}
+
+fn gauges(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 6, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    tui::gauge(&mut frame, rect(0, 30), 0.0)
+    tui::gauge(&mut frame, rect(1, 30), 0.33, label = "33%")
+    tui::gauge(&mut frame, rect(2, 30), 1.0, label = "done")
+    tui::gauge(&mut frame, rect(3, 20), 0.5)
+    tui::gauge(&mut frame, rect(4, 3), 0.5)
+    tui::show(&mut frame)
+    show(mut allocator, &mut terminal, "gauge")
+    // with `to` the color runs from st's to it: a color for every cell of the filled part
+    let mut g = tui::Frame(mut allocator, &mut terminal)
+    let a = tui::Style().fg(tui::rgb(0, 0, 0))
+    tui::gauge(&mut g, rect(0, 10), 1.0, style = a, gradient_end = tui::rgb(255, 255, 255))
+    tui::gauge(&mut g, rect(1, 10), 1.0, style = a)
+    tui::show(&mut g)
+    println("color changes: ", tui::output(&terminal).count_matches("38;2;"))
+    tui::close(own terminal)
+}
+
+fn helps(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 40, 5, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let pairs = ["↑/k", "up", "↓/j", "down", "/", "filter", "q", "quit"]
+    println("ends at ", tui::help(&mut frame, rect(0, 40), pairs))
+    println("ends at ", tui::help(&mut frame, rect(1, 26), pairs))
+    println("ends at ", tui::help(&mut frame, rect(2, 14), pairs))
+    println("ends at ", tui::help(&mut frame, rect(3, 1), pairs))
+    tui::show(&mut frame)
+    show(mut allocator, &mut terminal, "help")
+    tui::close(own terminal)
+}
+
+fn pages(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 3, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    tui::paginator(&mut frame, mut allocator, rect(0, 20), 2, 5)
+    let x = tui::paginator(&mut frame, mut allocator, rect(1, 20), 0, 3)
+    tui::paginator(&mut frame, mut allocator, tui::Rect(x = x + 2, y = 1, w = 10, h = 1), 0, 3, dots = false)
+    tui::paginator(&mut frame, mut allocator, rect(2, 20), 11, 12, dots = false)
+    tui::show(&mut frame)
+    show(mut allocator, &mut terminal, "paginator")
+    tui::close(own terminal)
+}
+
+fn toasts(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 6, max_width = 80, max_height = 32)
+    // the program counts the age: before it starts and after life it is not drawn
+    for age in [-1.0, 0.0, 1.9, 2.0, 5.0] {
+        let mut frame = tui::Frame(mut allocator, &mut terminal)
+        println("age ", age, " drawn ", tui::toast(&mut frame, frame.area, "Saved 3 files", age))
+    }
+    let mut frame = tui::Frame(mut allocator, &mut terminal)
+    println("drawn ", tui::toast(&mut frame, frame.area, "Saved 3 files", 0.5))
+    tui::toast(&mut frame, frame.area, "Saved 3 files", 0.5, corner = tui::Corner.TopLeft)
+    tui::toast(&mut frame, tui::Rect(x = 0, y = 2, w = 30, h = 2), "Saved 3 files", 0.5, corner = tui::Corner.TopRight)
+    tui::toast(
+        &mut frame,
+        frame.area,
+        "a text longer than the area it is shown in",
+        0.5,
+        life   = 3.0,
+        corner = tui::Corner.BottomLeft,
+    )
+    tui::show(&mut frame)
+    show(mut allocator, &mut terminal, "toast")
+    tui::close(own terminal)
+}
+
+// with 24-bit colors the text sinks into the box over the fade; with others it stays until life is over
+fn fades(allocator: *mut mem::Allocator) {
+    let rgb = tui::Style().fg(tui::rgb(255, 255, 255)).bg(tui::rgb(0, 0, 255))
+    for age in [0.0, 1.0, 1.5, 1.75, 1.99] {
+        // a terminal for each, as show writes only what changed
+        let own terminal = tui::Terminal.headless(mut allocator, 30, 2, max_width = 80, max_height = 32)
+        let mut frame    = tui::Frame(mut allocator, &mut terminal)
+        tui::toast(&mut frame, frame.area, "x", age, style = rgb)
+        tui::show(&mut frame)
+        let out = tui::output(&terminal)
+        // the text color: white until the fade, half way to blue at its middle, the box's blue at its end
+        println(
+            "age ",
+            age,
+            " white ",
+            out.count_matches("38;2;255;255;255"),
+            " half way ",
+            out.count_matches("38;2;128;128;255"),
+            " nearly blue ",
+            out.count_matches("38;2;5;5;255"),
+        )
+        tui::close(own terminal)
+    }
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 2, max_width = 80, max_height = 32)
+    let mut g        = tui::Frame(mut allocator, &mut terminal)
+    println(
+        "no 24-bit colors, in the fade: ",
+        tui::toast(&mut g, g.area, "x", 1.9),
+        ", over: ",
+        tui::toast(&mut g, g.area, "x", 2.0),
+    )
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    spinners(&mut memory)
+    gauges(&mut memory)
+    helps(&mut memory)
+    pages(&mut memory)
+    toasts(&mut memory)
+    fades(&mut memory)
+}

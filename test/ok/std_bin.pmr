@@ -1,0 +1,163 @@
+import "std/bin"
+
+fn hexdump(b: *Array[u8]) {
+    for x in b { print(Hex.from(x), " ") }
+    println("")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // little and big endian layout
+    let mut b = Array[u8].with_len(&mut memory, 8)
+    bin::put_u32le(&mut b, 0, 0x01020304)
+    bin::put_u32be(&mut b, 4, 0x01020304)
+    hexdump(&b)
+    println(bin::u32le(b, 0), " ", bin::u32be(b, 0), " ", bin::u16le(b, 1))
+    println(bin::u16be(b, 2), " ", bin::u16le(b, 6))
+
+    // round trips at an offset, with sign and extremes
+    let r = {
+        let mut r = Array[u8].with_len(&mut memory, 40)
+        bin::put_u16le(&mut r, 1, 65535)
+        bin::put_i16le(&mut r, 3, -2)
+        bin::put_i32le(&mut r, 5, -123456)
+        bin::put_i64le(&mut r, 9, -9223372036854775807 - 1)
+        bin::put_u64le(&mut r, 17, 18446744073709551615)
+        println(
+            bin::u16le(r, 1),
+            " ",
+            bin::i16le(r, 3),
+            " ",
+            bin::i32le(r, 5),
+            " ",
+            bin::i64le(r, 9),
+            " ",
+            bin::u64le(r, 17),
+        )
+        println(bin::u16le(r, 3), " ", bin::u32le(r, 5), " ", bin::u64le(r, 9))
+        bin::put_u16be(&mut r, 0, 513)
+        bin::put_i16be(&mut r, 2, -2)
+        bin::put_i32be(&mut r, 4, -123456)
+        bin::put_i64be(&mut r, 8, 1)
+        bin::put_u64be(&mut r, 16, 0x0102030405060708)
+        r
+    }
+    println(
+        bin::u16be(r, 0),
+        " ",
+        bin::i16be(r, 2),
+        " ",
+        bin::i32be(r, 4),
+        " ",
+        bin::i64be(r, 8),
+        " ",
+        bin::u64be(r, 16),
+    )
+    println(bin::u16le(r, 0), " ", bin::u64le(r, 16))
+    println(bin::u32be(r, 4), " ", bin::u32le(r, 4))
+
+    // float bit patterns
+    let mut wide_buf = Array[u8].with_len(&mut memory, 24)
+    bin::put_f32le(&mut wide_buf, 0, 1.0)
+    bin::put_f32be(&mut wide_buf, 4, 1.0)
+    bin::put_f64le(&mut wide_buf, 8, -2.5)
+    bin::put_f64be(&mut wide_buf, 16, 1.0)
+    hexdump(&wide_buf)
+    println(
+        Hex.from(bin::u32le(wide_buf, 0)),
+        " ",
+        Hex.from(bin::u32be(wide_buf, 4)),
+        " ",
+        Hex.from(bin::u64le(wide_buf, 8)),
+    )
+    println(Hex.from(bin::u64be(wide_buf, 16)))
+    println(
+        bin::f32le(wide_buf, 0),
+        " ",
+        bin::f32be(wide_buf, 4),
+        " ",
+        bin::f64le(wide_buf, 8),
+        " ",
+        bin::f64be(wide_buf, 16),
+    )
+    bin::put_f32le(&mut wide_buf, 0, 3.14159)
+    bin::put_f64be(&mut wide_buf, 8, 2.718281828459045)
+    println(Fixed.from(bin::f32le(wide_buf, 0), 5), " ", Fixed.from(bin::f64be(wide_buf, 8), 15))
+    println(Hex.from(bin::u32le(wide_buf, 0)))
+
+    // appends: fixed capacity, exact fit
+    let mut a = Array[u8].with_cap(&mut memory, 38)
+    bin::append_u16le(&mut a, &mut memory, 0x0102)
+    bin::append_u16be(&mut a, &mut memory, 0x0102)
+    bin::append_u32le(&mut a, &mut memory, 0xAABBCCDD)
+    bin::append_u32be(&mut a, &mut memory, 0xAABBCCDD)
+    bin::append_i64be(&mut a, &mut memory, -2)
+    bin::append_f32le(&mut a, &mut memory, 1.0)
+    bin::append_i16le(&mut a, &mut memory, -1)
+    bin::append_i32be(&mut a, &mut memory, 1)
+    bin::append_u64le(&mut a, &mut memory, 1)
+    println(a.len(), " of ", a.cap())
+    hexdump(&a)
+    println(bin::u16le(a, 0), " ", bin::u16le(a, 2), " ", bin::u32le(a, 4), " ", bin::u32be(a, 8))
+    println(bin::i64be(a, 12), " ", bin::f32le(a, 20), " ", bin::i16le(a, 24))
+
+    // varints
+    let vals: [8]u64 = [0, 1, 127, 128, 300, 16384, 4294967296, 18446744073709551615]
+    let unsigned_run = {
+        let mut unsigned_buf = Array[u8].with_cap(&mut memory, 64)
+        for x in vals { print(bin::append_uvarint(&mut unsigned_buf, &mut memory, x), " ") }
+        unsigned_buf
+    }
+    println("")
+    hexdump(&unsigned_run)
+    let mut offset = 0
+    for x in vals {
+        let unsigned = bin::uvarint(unsigned_run, offset)
+        print(unsigned.value, "/", unsigned.size, " ")
+        assert(unsigned.value == x)
+        set offset += unsigned.size
+    }
+    println("")
+    println(offset, " ", unsigned_run.len(), " ", bin::uvarint_len(18446744073709551615))
+    let svals: [7]i64 = [0, -1, 1, -64, 63, 9223372036854775807, -9223372036854775807 - 1]
+    let signed_run    = {
+        let mut signed_buf = Array[u8].with_cap(&mut memory, 64)
+        for x in svals { print(bin::append_varint(&mut signed_buf, &mut memory, x), " ") }
+        signed_buf
+    }
+    println("")
+    hexdump(&signed_run)
+    set offset = 0
+    for x in svals {
+        let signed = bin::varint(signed_run, offset)
+        print(signed.value, "/", signed.size, " ")
+        assert(signed.value == x)
+        set offset += signed.size
+    }
+    println("")
+    // put at an offset
+    let mut padded = Array[u8].with_len(&mut memory, 12)
+    println(bin::put_uvarint(&mut padded, 2, 128), " ", bin::put_varint(&mut padded, 4, -3))
+    hexdump(&padded)
+    let padded_value = bin::uvarint(padded, 2)
+    println(padded_value.value, " ", padded_value.size, " ", bin::varint(padded, 4).value)
+    // truncated, empty, and too long varints
+    let mut small_buf = Array[u8].with_cap(&mut memory, 12)
+    bin::append_u16le(&mut small_buf, &mut memory, 0x0180)
+    println(bin::uvarint(small_buf, 0).size, " ", bin::uvarint(small_buf, 2).size)
+    let mut cut = Array[u8].with_cap(&mut memory, 2)
+    push(&mut cut, &mut memory, 128)
+    println(bin::uvarint(cut, 0).size)
+    let mut big = Array[u8].with_len(&mut memory, 11)
+    for i in 0..11 { set big[i] = 255 }
+    println(bin::uvarint(big, 0).size)
+    set big[9] = 2
+    println(bin::uvarint(big, 0).size)
+    set big[9] = 1
+    println(bin::uvarint(big, 0).size, " ", bin::uvarint(big, 0).value)
+    // offsets at the very end
+    let four_bytes = Array[u8].with_len(&mut memory, 4)
+    println(bin::u32le(four_bytes, 0), " ", bin::u16be(four_bytes, 2))
+}

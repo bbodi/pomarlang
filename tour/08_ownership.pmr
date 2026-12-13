@@ -1,0 +1,63 @@
+// 08: linear own types
+//
+// pomar run tour/08_ownership.pmr
+//
+// Resources that must be closed are marked `own`. There are no destructors
+// or `defer`; cleanup is written where it runs, and the compiler checks that
+// every path consumes the value once.
+
+error BadCommand { name: Str }
+
+own struct Session {
+    id:           int,
+    commands_run: int,
+}
+
+fn Session.open(id: int) -> own Session {
+    println("session ${id}: opened")
+    return Session(id = id, commands_run = 0)
+}
+
+// Consuming an `own` struct ends its linearity with `#unsafe forget`.
+fn close_session(session: own Session) {
+    println("session ${session.id}: closed after ${session.commands_run} command(s)")
+    #unsafe forget(own session)
+}
+
+#alloc fn main() {
+    run_workflow(1, "ping") orelse err {
+        println("workflow 1 failed: ${err}")
+    }
+    run_workflow(2, "unknown") orelse err {
+        println("workflow 2 failed: ${err}")
+    }
+
+    // Standard library scratch marks use the same mechanism: `temp_begin`
+    // returns `own mem::Temp`, so `temp_end` cannot be forgotten.
+    let mut arena     = #alloc mem::Arena.create(256 * mem::KB, name = "scratch")
+    let mut allocator = mut arena.allocator()
+    let own mark      = mut arena.temp_begin()
+    let message = fmt(&mut allocator, "temporary text")
+    println(message)
+    mem::temp_end(own mark)
+}
+
+fn run_workflow(id: int, command: Str) -> Nothing | BadCommand {
+    // An `own` binding is already writable.
+    let own session = Session.open(id)
+
+    // Borrowing uses a normal pointer; `own` only appears when moving.
+    let reply = execute(&mut session, command) orelse err {
+        close_session(own session)
+        return err
+    }
+
+    println("session ${id}: reply = ${reply}")
+    close_session(own session)
+}
+
+fn execute(session: *mut Session, command: Str) -> Str | BadCommand {
+    set session.commands_run += 1
+    if command == "ping" { return "pong" }
+    return BadCommand(name = command)
+}

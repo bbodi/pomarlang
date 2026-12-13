@@ -1,0 +1,20 @@
+// nothing reachable through []T or a let binding can be written, and s.ptr through them is a *T
+fn put(xs: []int) {
+    set xs[0]       = 1        // error: xs is a Slice[int]: its elements are read-only
+    set xs.len      = 0        // error: xs is a parameter; parameters are read-only
+    let p: *mut int = xs.ptr   // error: *T does not convert to *mut T
+    set *xs.ptr     = 2        // error: read-only, reached through a read-only value
+}
+// a writable view is written through a mut binding, a parameter's too
+fn zero_first(xs: []mut int) {
+    set xs[0] = 0   // error: xs is read-only: declare it mut xs: []mut int to write its elements
+}
+
+fn main() {
+    let mut a = [1, 2, 3]
+    let s     = a.slice(0, 2)
+    set s[0]  = 5   // error: s is not let mut
+    set s.len = 1   // error: s is not let mut
+    let mut w = a.slice(0, 2)
+    set w[0] = 7    // error: w is a Slice[int]: its elements are read-only
+}

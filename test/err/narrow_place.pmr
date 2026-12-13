@@ -1,0 +1,57 @@
+// Only a local holding the enum narrows; for anything else the payload stays out of reach.
+import "std/net"
+
+enum Kind { Mesh: int, Light }
+struct Obj { kind: Kind, items: Array[Obj] }
+own enum Res { Conn: own net::Conn, Gone }
+own struct Holder { res: own Res }
+
+#unsafe let mut current = Kind.Light
+
+fn field(o: Obj) -> int {
+    if o.kind as Kind.Mesh { return o.kind.value }   // error: o.kind is a field; narrowing works on a local: write if let k = o.kind as Kind.Mesh { ... } (set o.kind = k to write it back)
+    return 0
+}
+
+fn element(objs: Array[Obj], h: int) -> int {
+    if objs[h].kind as Kind.Mesh { return objs[h].kind.value }   // error: objs[h].kind is a field
+    let ks = [Kind.Light, Kind.Mesh(1)]
+    if ks[1] as Kind.Mesh { return ks[1].value }                 // error: ks[1] is an element; narrowing works on a local: write if let k = ks[1] as
+    return 0
+}
+
+fn global() -> int {
+    if current as Kind.{
+        Mesh  => return current.value   // error: current is a global; narrowing works on a local: write if let k = current as Kind.{ ... } (set current = k to write it back)
+        Light => return 0
+    }
+}
+
+fn param(p: *Kind) -> int {
+    if p as Kind.Mesh { return p.value }   // error: p is a pointer, and a write through another pointer may change what it points at; narrowing works on a local: write if let k = *p as Kind.Mesh { ... } (set *p = k to write it back)
+    return 0
+}
+
+fn behind(p: *mut Obj) -> int {
+    if p.kind as Kind.Mesh { return p.kind.value }   // error: p.kind is reached through a pointer, and a write through another pointer may change it
+    return 0
+}
+
+fn pointer_local(o: *mut Obj) {
+    let q = &mut o.items[0].kind
+    if q as Kind.Mesh {
+        println(q.value)
+    }   // error: q is a pointer, and a write through another pointer may change what it points at; narrowing works on a local: write if let k = *q as
+}
+
+fn writable(p: *mut Kind) {
+    if mut p as Kind.Mesh {}   // error: if mut is gone, a pointer does not narrow: write let k = *p
+}
+
+fn own_field(h: *mut Holder) {
+    if h.res as Res.Conn {
+        net::close(own h.res.value)
+    }   // error: h.res is reached through a pointer, and a write through another pointer may change it; narrowing works on a local, and an own value moves: write let own k = mem::replace(&mut h.res, own ...), then if own k as Res.Conn
+}
+
+fn main() {}

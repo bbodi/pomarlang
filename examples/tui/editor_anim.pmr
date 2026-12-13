@@ -1,0 +1,121 @@
+// A text editor whose cursor glides on a spring and leaves a smear on a jump: type, or jump with home, end, the
+// arrows, pgup, pgdown and clicks. A bar in the margin slides to the cursor's line by eighths of a cell. The
+// status line shows the frame rate while something moves and IDLE once it rests, when the program waits for input
+// and uses no CPU. ctrl+f switches between 60 and 120 frames a second, ctrl+c quits.
+//
+//     build/pomar run examples/tui/editor_anim.pmr
+import "std/tui"
+
+use tui
+
+let TEXT = """
+    Immediate mode, with motion.
+
+    Every frame draws the whole screen from the program's state. A spring
+    gives the cursor its place between two frames: it starts quick, slows
+    down near its target and comes to rest without bouncing.
+
+    Jump to the end of a long line, or a page down, and a smear follows the
+    cursor, fading in a few frames. The text under it stays sharp: the
+    cursor only tints the cells it crosses.
+
+    When nothing moves, no frame is drawn and the program waits for a key.
+    """
+
+struct App {
+    text:   String,
+    cursor: AnimatedCursor,
+    // the margin's bar, which follows the cursor's line
+    marker: ?Spring,
+    fps:    int,
+    // frames a second, measured while something moves
+    rate: f64,
+}
+
+#alloc fn main() {
+    let mut session_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session")
+    let mut session       = mut session_arena.allocator()
+    let mut frame_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame")
+    let mut frame_memory  = mut frame_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session) orelse err {
+        eprintln("editor_anim: ", err.why)
+        return
+    }
+    let mut app = App(
+        text   = String.with_cap(&mut session, 64 * 1024),
+        cursor = AnimatedCursor(),
+        marker = none,
+        fps    = 60,
+        rate   = 0.0,
+    )
+    mut app.text.push_str(&mut session, TEXT)
+    loop {
+        mut frame_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+let PAPER  = 0x1E1E2E
+let MARGIN = 0x181825
+let ACCENT = 0xCBA6F7
+let CURSOR = 0xF5E0DC
+let INK    = 0x11111B
+let STATUS = 0x313244
+let MUTED  = 0xA6ADC8
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.C, ctrl = true) then return true
+    if pressed(mut frame, Key.F, ctrl = true) {
+        set app.fps = if app.fps == 60 then 120 else 60
+    }
+    let screen = rows(mut allocator, frame.area, [Size.Fill(1), Size.Len(1)])
+    let parts  = cols(mut allocator, screen[0], [Size.Len(1), Size.Fill(1)])
+    fill(mut frame, parts[0], Style().bg(hex_rgb(MARGIN)))
+    fill(mut frame, parts[1], Style().bg(hex_rgb(PAPER)))
+    set frame.theme.text  = Style().fg(hex_rgb(0xCDD6F4))
+    set frame.theme.muted = Style().fg(hex_rgb(0x585B70))
+    let _ = textarea(mut frame, mut allocator, inset(parts[1], 1), &mut app.text, numbers = true)
+    if let spot = caret(frame) {
+        animated_cursor(
+            mut frame,
+            spot.box,
+            spot.x,
+            spot.y,
+            &mut app.cursor,
+            color      = hex_rgb(CURSOR),
+            text_color = hex_rgb(INK),
+            fps        = app.fps,
+        )
+        let mut marker = app.marker orelse Spring(pos = f64(spot.y))
+        if mut marker.step(f64(spot.y), frame.dt, freq = 16.0) {
+            animate(mut frame, fps = app.fps)
+        }
+        set app.marker = marker
+        vbar(mut frame, parts[0].x, marker.pos, marker.pos + 1.0, hex_rgb(ACCENT))
+    }
+    status(mut allocator, mut frame, screen[1], mut app)
+    return false
+}
+
+// the status line, drawn last: by then the frame knows whether anything asked to move
+fn status(allocator: *mut mem::Allocator, frame: *mut Frame, r: Rect, app: *mut App) {
+    let moving = animating(frame)
+    if moving and (frame.dt > 0.0) {
+        // smoothed over about ten frames, so the number can be read
+        let now      = 1.0 / frame.dt
+        set app.rate = if app.rate == 0.0 then now else app.rate + ((now - app.rate) * 0.1)
+    } else if not moving {
+        set app.rate = 0.0
+    }
+    fill(mut frame, r, Style().bg(hex_rgb(STATUS)))
+    let label = if moving then " ANIMATING " else " IDLE "
+    let x     = badge(mut frame, r.x, r.y, label, style = Style().fg(hex_rgb(INK)).bg(hex_rgb(ACCENT)).bold())
+    let line  = fmt(mut allocator, "  ${int(round(app.rate))} fps   pace ${app.fps}   ctrl+f pace   ctrl+c quit")
+    tui::put(mut frame, x, r.y, line, style = Style().fg(hex_rgb(MUTED)))
+}

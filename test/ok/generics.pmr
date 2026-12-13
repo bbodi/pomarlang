@@ -1,0 +1,89 @@
+// Generics: [T] on functions, structs and enums, inferred at each use, checked per instance.
+struct Pair[A, B] { first: A, second: B }
+
+struct Stack[T] { items: Array[T] }
+
+enum Tree[T] {
+    Leaf: T,
+    Node { left: *Tree[T], right: *Tree[T] },
+}
+
+own struct File { fd: int }
+fn close(file: own File) { #unsafe forget(own file) }
+
+fn bigger[T](a: T, b: T) -> T {
+    return if a > b then a else b
+}
+
+fn swap[A, B](pair: Pair[A, B]) -> Pair[B, A] {
+    return Pair(first = pair.second, second = pair.first)
+}
+
+fn Stack[T](allocator: *mut mem::Allocator, cap: int, first: T) -> Stack[T] {
+    let mut stack = Stack.with_fields(items = Array[T].with_cap(mut allocator, cap))
+    push(&mut stack.items, mut allocator, first)
+    return stack
+}
+
+fn push_all[T](allocator: *mut mem::Allocator, stack: *mut Stack[T], items: *Array[T]) {
+    mut stack.items.extend(mut allocator, items)
+}
+
+fn top[T](stack: *Stack[T]) -> ?T { return stack.items.last() }
+
+fn count_leaves[T](tree: *Tree[T]) -> int {
+    let node = *tree
+    return if node as Tree.{
+        Leaf => 1
+        Node => count_leaves(node.left) + count_leaves(node.right)
+    }
+}
+
+fn each_pair[T](items: *Array[T], body: #block(a: T, b: T)) {
+    for i in 1..items.len() { body(items[i - 1], items[i]) }
+}
+
+fn take_all[T](items: Array[T], done: #block(x: T)) {
+    for x in consume(own items) { done(own x) }
+}
+
+fn sum_f(values: *Array[f64]) -> f64 {
+    let mut sum = 0.0
+    for x in values { set sum += x }
+    return sum
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println(bigger(3, 7), " ", bigger(2.5, 1.5), " ", bigger(c'a', c'z'))
+    let pair    = Pair(first = 1, second = "one")
+    let swapped = swap(pair)
+    println(swapped.first, " ", swapped.second)
+    let mut stack = Stack(&mut memory, 8, 10)
+    push_all(&mut memory, &mut stack, &[20, 30])
+    println("top ", top(&stack) orelse 0, " len ", stack.items.len())
+    let mut names = Stack(&mut memory, 4, "ann")
+    push(&mut names.items, &mut memory, "bob")
+    println("names top ", top(&names) orelse "")
+    let leaf_one: Tree[int]   = Tree.Leaf(1)
+    let leaf_two: Tree[int]   = Tree.Leaf(2)
+    let leaf_three: Tree[int] = Tree.Leaf(3)
+    let inner: Tree[int]      = Tree.Node(left = &leaf_two, right = &leaf_three)
+    let root: Tree[int]       = Tree.Node(left = &leaf_one, right = &inner)
+    println("leaves ", count_leaves(&root))
+    let values = [1.0, 4.0, 9.0]
+    let mut diffs = Array[f64].with_cap(&mut memory, 4)
+    for earlier, later in each_pair(&values) { push(&mut diffs, &mut memory, later - earlier) }
+    println("diffs ", diffs[0], " ", diffs[1], " sum ", sum_f(&values))
+    let own files = Array[own File].with_cap(&mut memory, 2)
+    push(&mut files, &mut memory, own File(fd = 3))
+    push(&mut files, &mut memory, own File(fd = 4))
+    let mut closed = 0
+    for file in take_all(own files) {
+        set closed += file.fd
+        close(own file)
+    }
+    println("closed ", closed)
+}

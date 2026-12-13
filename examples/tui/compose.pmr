@@ -1,0 +1,217 @@
+// A message composer: a channel to pick, a subject, a body of several lines, and a preview that follows as you
+// type. tab moves between the fields, ctrl+o opens the menu, ctrl+s sends, ctrl+c quits.
+//
+//     build/pomar run examples/tui/compose.pmr
+import "./theme"
+import "std/os"
+import "std/tui"
+
+use tui
+
+let CHANNELS: Array[Str] = ["#general", "#random", "#pomarlang", "#release-notes", "#help"]
+let ACTIONS: Array[Str]  = ["Send", "Clear", "Sign it", "Quit"]
+let NOTE_SECS            = 2.5
+
+struct App {
+    channel: int,
+    subject: String,
+    body:    String,
+    preview: ScrollState,
+    menu:    bool,
+    sent:    int,
+    note:    String,
+    note_at: f64,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("compose: ", err.why)
+        return
+    }
+    let mut app = App(
+        channel = 2,
+        subject = String.with_cap(&mut session_memory, 60),
+        body    = String.with_cap(&mut session_memory, 4000),
+        preview = ScrollState.with_fields(top = 0),
+        menu    = false,
+        sent    = 0,
+        note    = String.with_cap(&mut session_memory, 256),
+        note_at = -10.0,
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let fading = (os::now() - app.note_at) < NOTE_SECS
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = if fading then some(0.05) else none)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    // the program's keys first: ctrl keys, which the fields do not take
+    if pressed(mut frame, Key.C, ctrl = true) then return true
+    if pressed(mut frame, Key.O, ctrl = true) {
+        set app.menu = true
+    }
+    if pressed(mut frame, Key.S, ctrl = true) {
+        send(mut allocator, mut app)
+    }
+    let area = inset(frame.area, 1)
+    let main = rows(mut allocator, area, [Size.Len(1), Size.Fill(1), Size.Len(1)], gap = 1)
+    let x    = tui::badge(
+        mut frame,
+        area.x,
+        area.y,
+        "Compose",
+        style = Style().fg(theme::cream()).bg(theme::purple()).bold(),
+    )
+    tui::put(mut frame, x + 1, area.y, fmt(mut allocator, app.sent, " sent"), style = theme::colored(theme::dim()))
+    let columns = cols(mut allocator, main[1], [Size.Percent(55), Size.Fill(1)], gap = 2)
+    fields(mut allocator, mut frame, columns[0], mut app)
+    let preview_area = block(
+        mut frame,
+        columns[1],
+        title  = " preview ",
+        style  = theme::colored(if next_focused(frame, columns[1]) then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    pager(
+        mut frame,
+        mut allocator,
+        inset(preview_area, 1),
+        rendered(mut allocator, app),
+        &mut app.preview,
+        style = theme::colored(theme::text()),
+    )
+    footer(mut frame, main[2], app)
+    // drawn last, so it shows over the fields; while it is up it takes every key
+    if let choice = menu(mut frame, area.x + 2, area.y + 2, ACTIONS, &mut app.menu) {
+        if choice == 0 {
+            send(mut allocator, mut app)
+        }
+        if choice == 1 {
+            clear_draft(mut app)
+        }
+        let sig = "\n\n— sent from std/tui"
+        if (choice == 2) and ((app.body.len() + sig.len()) <= app.body.cap()) {
+            if not mut app.body.try_push_str(sig) then panic("body full")
+        }
+        if choice == 3 then return true
+    }
+    return false
+}
+
+fn fields(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let rows         = rows(mut allocator, area, [Size.Len(1), Size.Len(3), Size.Fill(1), Size.Len(1)], gap = 1)
+    let channel_area = Rect(x = rows[0].x + 9, y = rows[0].y, w = 20, h = 1)
+    tui::put(mut frame, rows[0].x, rows[0].y, "To", style = label(next_focused(frame, channel_area)))
+    select(mut frame, channel_area, CHANNELS, &mut app.channel)
+    let subject = field(mut allocator, mut frame, rows[1], "Subject")
+    input(mut frame, mut allocator, subject, &mut app.subject, hint = "what it is about")
+    let body = field(mut allocator, mut frame, rows[2], "Message")
+    textarea(mut frame, mut allocator, body, &mut app.body, hint = "enter makes a new line; ctrl+s sends")
+    let text  = app.body.as_str()
+    let words = len(text.split_whitespace_collect(mut allocator))
+    tui::put(
+        mut frame,
+        rows[3].x,
+        rows[3].y,
+        fmt(
+            mut allocator,
+            words,
+            " word",
+            if words == 1 then "" else "s",
+            " · ",
+            text.len(),
+            " of ",
+            app.body.cap(),
+            " bytes",
+        ),
+        style = theme::colored(theme::dim()),
+    )
+}
+
+// a rounded box with a title, pink while the widget in it has the focus: the inside
+fn field(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, title: Str) -> Rect {
+    let focused = next_focused(frame, area)
+    let inner   = block(
+        mut frame,
+        area,
+        title  = fmt(mut allocator, " ", title, " "),
+        style  = theme::colored(if focused then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    return Rect(x = inner.x + 1, y = inner.y, w = inner.w - 2, h = inner.h)
+}
+
+fn label(focused: bool) -> Style {
+    return if focused then theme::colored(theme::pink()).bold() else theme::colored(theme::dim())
+}
+
+fn rendered(allocator: *mut mem::Allocator, app: *App) -> Str {
+    let subject = if app.subject.len() > 0 then app.subject.as_str() else "(no subject)"
+    let body    = if app.body.len()    > 0 then app.body.as_str()    else "(nothing yet)"
+    return fmt(
+        mut allocator,
+        "to ",
+        CHANNELS[app.channel],
+        "\n\n",
+        subject,
+        "\n",
+        "─".repeat(mut allocator, min(str_width(subject), 40)),
+        "\n\n",
+        body,
+    )
+}
+
+fn footer(frame: *mut Frame, area: Rect, app: *App) {
+    let shown = toast(
+        mut frame,
+        area,
+        app.note,
+        os::now() - app.note_at,
+        life   = NOTE_SECS,
+        fade   = 1.0,
+        corner = Corner.BottomLeft,
+        style  = Style().fg(theme::cream()).bg(theme::green()).bold(),
+    )
+    if shown then return
+    help(
+        mut frame,
+        area,
+        ["tab", "next field", "ctrl+o", "menu", "ctrl+s", "send", "ctrl+c", "quit"],
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+}
+
+fn send(allocator: *mut mem::Allocator, app: *mut App) {
+    if (app.subject.len() == 0) and (app.body.len() == 0) {
+        say(mut app, "Nothing to send")
+        return
+    }
+    set app.sent += 1
+    say(mut app, fmt(mut allocator, "Sent to ", CHANNELS[app.channel]))
+    clear_draft(mut app)
+}
+
+fn clear_draft(app: *mut App) {
+    mut app.subject.clear()
+    mut app.body.clear()
+    set app.preview.top = 0
+}
+
+// Keep the notification in the fixed buffer made at setup.
+fn say(app: *mut App, text: Str) {
+    mut app.note.clear()
+    if not mut app.note.try_push_str(text.slice(0, min(text.len(), app.note.cap()))) then panic("note full")
+    set app.note_at = os::now()
+}

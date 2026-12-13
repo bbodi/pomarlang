@@ -1,0 +1,85 @@
+#unsafe let mut last_seen    = 0
+#unsafe let mut saved: ?*int = none
+
+fn inspect(p: *int) {
+    let value = *p
+    #unsafe set last_seen = value
+}
+
+fn write_value(p: *mut int, value: int) {
+    set *p = value
+}
+
+fn writable(p: *int) -> *mut int { return #cast(*mut int, p) }
+
+fn remember(p: *mut int) {
+    #unsafe set saved = p
+}
+
+fn write_saved() {
+    let p            = saved orelse return
+    set *writable(p) = 37
+    #unsafe set saved = none
+}
+
+fn inspect_wrap(p: *int) { inspect(p) }
+fn save_readonly(p: *int) { #unsafe set saved = p }
+fn remember_wrap(p: *int) { save_readonly(p) }
+
+fn after_wrap(seed: int) -> int {
+    let value = seed
+    inspect_wrap(&value)
+    return value
+}
+
+fn after_inspect(seed: int) -> int {
+    let value = seed
+    inspect(&value)
+    return value
+}
+
+fn after_other_write(seed: int) -> int {
+    let mut left  = seed
+    let mut right = seed
+    write_value(&mut left, 19)
+    let before = left
+    inspect(&left)
+    write_value(&mut right, 23)
+    return before ^ left
+}
+
+fn main() {
+    let values: [10]int = [9, 3, 5, 1, 7, 0, 4, 8, 2, 6]
+    for i in 0..10 {
+        let x = values[i]
+        inspect(&x)
+        assert(last_seen == x)
+        println(x)
+    }
+    assert(after_inspect(last_seen) == 6)
+    assert(after_wrap(last_seen) == 6)
+    assert(after_other_write(last_seen) == 0)
+
+    let mut left  = 1
+    let mut right = 2
+    write_value(&mut left, 10)
+    inspect(&left)
+    write_value(&mut right, 20)
+    assert(left == last_seen)
+    assert(right == 20)
+    write_value(&mut left, right)
+    assert(left == 20)
+
+    let value = left
+    let mut alias = writable(&value)
+    set *alias = 31
+    assert(value == 31)
+
+    remember(&mut left)
+    write_saved()
+    assert(left == 37)
+    let another = 19
+    remember_wrap(&another)
+    write_saved()
+    assert(another == 37)
+}

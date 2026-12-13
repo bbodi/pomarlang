@@ -1,0 +1,149 @@
+// The functions every program has without an import: print, panic, some, clone, min, the math functions and
+// the bit counts.
+//
+// This module is part of the prelude, like std/str.pmr, so its names are visible unqualified in every module.
+// A #builtin fn is code the compiler supplies at the call; the other functions are ordinary code compiled from
+// source. Functions that belong to one type live in that type's module: std/array.pmr, std/map.pmr, std/str.pmr
+// and std/string.pmr. The mem:: functions are in std/mem.pmr.
+//
+// One notation appears only in #builtin fn declarations in std:
+//     values: ...   any number of values, each of any printable type: numbers (a c'x' char prints as its
+//                   byte), bool, Str, String, enums, errors and structs (printed as Name(field = value)),
+//                   optionals (some(4) or none) and pointers
+//
+// These are not functions, so they are not declared here:
+//     u8(x) i32(x) f64(x) ...   number conversions. A lossless one is implicit. Any other is written out,
+//                               and in a debug build it panics when the value does not fit
+//     #cast(T, x)               converts keeping the low bits, in every build
+//     #bitcast(T, x)            reinterprets the bits
+//     #sizeof(T)                the size of T in bytes
+//     #enum_count(T)            the number of variants of enum T, a constant: [#enum_count(T)]V has a slot per variant
+//     #unsafe call              marks a call of an extern, an #unsafe fn, a *#unsafe fn, forget or an unsafe mem:: function
+//     none                      the empty ?T, written as a plain value: let x: ?int = none
+//     range                     a..b writes a range; there is no range function
+
+// A place in the source: the file and the line.
+// A parameter whose default is #caller_location receives the line of the call:
+// fn f(loc: SourceCodeLocation = #caller_location).
+pub struct SourceCodeLocation { pub file: Str, pub line: int }
+
+// A zero-sized marker that stops a struct from being copied by value.
+// Embed a NoCopy field when the value's address must stay stable, as with locks, atomics and self-linked nodes.
+// Create the field in place with NoCopy() and share the struct by pointer (*T or *mut T).
+pub #builtin struct NoCopy
+
+// Prints its values to stdout one after another, with nothing between them: print("a = ", a, ", b = ", b).
+pub #builtin fn print(values: ...)
+
+// Prints its values to stdout and a newline: println("x = ", x).
+pub #builtin fn println(values: ...)
+
+// Prints its values to stderr followed by a newline, the same way println does for stdout.
+pub #builtin fn eprintln(values: ...)
+
+// Declares the hook that print, println and string interpolation call to write a value into a Writer.
+pub #decl fn fmt[T](x: T, w: *mut string::Writer)
+
+// Ends the program. It prints the values as println would and, in a debug build, the call chain.
+// panics: always
+pub #builtin fn panic(values: ...) -> Never
+
+// Checks that cond holds.
+// panics: cond is false, with message, or "assertion failed" when there is none
+pub #builtin fn assert(cond: bool, message: #text = "")
+
+// Writes x into the Writer the way println would print it. Use it in the body of a core::fmt.
+pub #builtin fn write[T](w: *mut string::Writer, x: T)
+
+// Wraps x in a ?T that holds a value.
+pub #builtin fn some[T](x: T) -> ?T
+
+// A deep copy of x: every buffer x reaches is copied, so the clone shares no memory with x.
+// It works on plain values only, meaning no own values and no *mut inside. Cloning a Slice[T] gives an
+// Array[T] that owns its elements.
+// cost: O(size of x), allocated in allocator
+pub #builtin fn clone[plain T](allocator: *mut mem::Allocator, x: T) -> T
+
+// Ends an own value without running anything, so whatever the value owned is leaked.
+// Call it as #unsafe forget(own x).
+pub #unsafe #builtin fn forget[T](x: T)
+
+// Empties an optional place and returns what it held, or none if it was already empty.
+// Call it as take_value(&mut place).
+pub #builtin fn take_value[T](place: *mut ?T) -> ?T
+
+// How one value compares to another: the result of an op::cmp. The variants must stay in this order,
+// because a < b is decided from it.
+pub enum Ordering { Less, Equal, Greater }
+
+// How a compares to b using <. It works on numbers, Str, and any struct or enum with a public #impl(op::cmp).
+// Use it in the body of an op::cmp: return Ordering.compare(a.bytes, b.bytes).
+pub fn Ordering.compare[T](a: T, b: T) -> Ordering {
+    if a < b then return Ordering.Less
+    if b < a then return Ordering.Greater
+    return Ordering.Equal
+}
+
+// The smaller (min) or the larger (max) of two values of one type. The type is a number, Str, or a struct or
+// enum that has an op::cmp, which decides the order as a < b does.
+// If the two compare equal, the first one is returned.
+pub #builtin fn min[T](a: T, b: T) -> T
+pub #builtin fn max[T](a: T, b: T) -> T
+
+// The absolute value of a number.
+// panics: x is the smallest integer of its type, because its absolute value does not fit (with --unchecked it wraps)
+pub #builtin fn abs[T](x: T) -> T
+
+// x limited to the range lo..hi. All three values have one type and are ordered the way min and max order them.
+pub #builtin fn clamp[T](x: T, lo: T, hi: T) -> T
+
+// The math functions. Each takes a float and returns a float of the same type; an integer argument becomes f64.
+pub #builtin fn sqrt[T](x: T) -> T
+pub #builtin fn sin [T](x: T) -> T
+pub #builtin fn cos [T](x: T) -> T
+pub #builtin fn tan [T](x: T) -> T
+pub #builtin fn asin[T](x: T) -> T
+pub #builtin fn acos[T](x: T) -> T
+pub #builtin fn atan[T](x: T) -> T
+pub #builtin fn exp [T](x: T) -> T
+pub #builtin fn log [T](x: T) -> T
+pub #builtin fn log2[T](x: T) -> T
+// Round down (floor), round up (ceil) and round to the nearest whole number (round).
+pub #builtin fn floor[T](x: T) -> T
+pub #builtin fn ceil [T](x: T) -> T
+pub #builtin fn round[T](x: T) -> T
+// atan2 is the angle of the point (x, y), pow is a to the power b, hypot is the length of (x, y)
+// and fmod is the remainder of a / b.
+pub #builtin fn atan2[T](y: T, x: T) -> T
+pub #builtin fn pow  [T](a: T, b: T) -> T
+pub #builtin fn hypot[T](x: T, y: T) -> T
+pub #builtin fn fmod [T](a: T, b: T) -> T
+
+// Add, subtract or multiply two integers of one type, wrapping around on overflow in every build.
+// Use them where wrapping is wanted, as in hashes and random generators.
+pub #builtin fn wrapping_add[T](a: T, b: T) -> T
+pub #builtin fn wrapping_sub[T](a: T, b: T) -> T
+pub #builtin fn wrapping_mul[T](a: T, b: T) -> T
+
+// Count bits of an integer: popcount the 1 bits, ctz the trailing zero bits, clz the leading zero bits.
+// For 0, ctz and clz give the width of the type in bits.
+pub #builtin fn popcount[T](x: T) -> int
+pub #builtin fn ctz     [T](x: T) -> int
+pub #builtin fn clz     [T](x: T) -> int
+
+// The smallest index in 0..count for which the block is true, or count if it is never true (like Go's sort.Search).
+// The block must be false up to some index and true from there on, or the result is not meaningful.
+// cost: O(log count) calls of the block
+pub fn binary_search(count: int, pred: #block(index: int) -> bool) -> int {
+    let mut low  = 0
+    let mut high = count
+    while low < high {
+        let mid = low + ((high - low) / 2)
+        if pred(mid) {
+            set high = mid
+        } else {
+            set low = mid + 1
+        }
+    }
+    return low
+}

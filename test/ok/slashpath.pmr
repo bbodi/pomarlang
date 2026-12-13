@@ -1,0 +1,73 @@
+// std/slashpath: clean, join, join_all, base, dir, ext, stem, split, is_abs (Go's package path)
+import "std/slashpath"
+
+fn quote(allocator: *mut mem::Allocator, text: Str) -> Str { return fmt(mut allocator, "\"", text, "\"") }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println("-- clean")
+    let cases = [
+        "",        ".",    "..",             "/",   "//",             "/..",   "/../a", "a",       "a/",      "a//b",  "a/./b",      "a/b/..", "a/b/../..", "a/b/../../..",
+        "a/../..", "../a", "../../a/b/../c", "./a", "/a/b/./c/../d/", "a/b//", "...",   "a/.../b", "a/..b/c", "../..", "/a/../../b",
+    ]
+    for case in cases {
+        println(quote(&mut memory, case), " -> ", quote(&mut memory, slashpath::clean(&mut memory, case)))
+    }
+
+    println("-- join")
+    println(quote(&mut memory, slashpath::join(&mut memory, "a", "b")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "a/", "/b")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "", "b")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "a", "")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "", "")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "/", "a")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "a", "../b")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "a", "../..")))
+    println(quote(&mut memory, slashpath::join(&mut memory, "a/b", "/c/d/")))
+    println(quote(&mut memory, slashpath::join_all(&mut memory, ["a", "", "b/", "../c"])))
+    println(quote(&mut memory, slashpath::join_all(&mut memory, ["", ""])))
+    println(quote(&mut memory, slashpath::join_all(&mut memory, Array[Str].with_len(&mut memory, 0))))
+    println(quote(&mut memory, slashpath::join_all(&mut memory, ["/", "x", "y"])))
+    println(quote(&mut memory, slashpath::join_all(&mut memory, ["only"])))
+
+    println("-- base dir ext stem split")
+    let names = [
+        "",
+        "/",
+        "///",
+        "a",
+        "a/",
+        "a/b",
+        "/a/b/",
+        "a/b.txt",
+        "a.b/c",
+        "a/b.tar.gz",
+        ".bashrc",
+        "a/.hidden",
+        "noext",
+        "dot.",
+        "/x.y/",
+    ]
+    for name in names {
+        let parts = slashpath::dir_and_file(name)
+        println(
+            quote(&mut memory, name),
+            ": base ",
+            quote(&mut memory, slashpath::base(name)),
+            " dir ",
+            quote(&mut memory, slashpath::dir(&mut memory, name)),
+            " ext ",
+            quote(&mut memory, slashpath::ext(name)),
+            " stem ",
+            quote(&mut memory, slashpath::stem(name)),
+            " split (",
+            quote(&mut memory, parts.dir),
+            ", ",
+            quote(&mut memory, parts.file),
+            ") abs ",
+            slashpath::is_abs(name),
+        )
+    }
+}

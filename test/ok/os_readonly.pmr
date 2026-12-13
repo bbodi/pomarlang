@@ -1,0 +1,28 @@
+// std/os: a read-only file is removed by remove_file and remove_all, as on Unix (git's objects are read-only)
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let dir = fmt(&mut memory, os::temp_dir(&mut memory), "/pomar_test_readonly")
+    os::remove_all(&mut memory, dir)                orelse panic("cleanup failed")
+    os::make_dir_all(fmt(&mut memory, dir, "/sub")) orelse panic("mkdir failed")
+    let alone = fmt(&mut memory, dir, "/alone.txt")
+    let inner = fmt(&mut memory, dir, "/sub/inner.txt")
+    for path in [alone, inner] {
+        os::write_file(path, "data".as_bytes()) orelse panic("write failed")
+        os::chmod(path, 0o444) orelse panic("chmod failed")
+    }
+    let removed_file = if let _ = os::remove_file(alone) {
+        true
+    } else {
+        false
+    }
+    println("remove_file ", removed_file, " ", os::exists(alone))
+    let removed_all = if let _ = os::remove_all(&mut memory, dir) {
+        true
+    } else {
+        false
+    }
+    println("remove_all ", removed_all, " ", os::exists(dir))
+}

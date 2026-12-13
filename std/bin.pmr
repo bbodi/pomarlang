@@ -1,0 +1,472 @@
+// Reads and writes numbers in byte buffers, after Go's encoding/binary.
+//
+// Import it with `import "std/bin"`, then call `bin::u32le(data, offset)`. A buffer is an Array[u8], a
+// [N]u8 or a slice of bytes, and `offset` is a byte offset into it. The suffix le means little endian and
+// be means big endian. Three groups of functions take different buffer types:
+//
+// - Reads take `[]u8`, so the call needs no mark.
+// - Puts overwrite bytes that are already in the buffer and take `[]mut u8` (`&mut data`).
+// - Appends add bytes at the end of an `Array[u8]` (`&mut data`) and grow it as push does.
+//
+// The functions are:
+//
+//   get   u16le u32le u64le i16le i32le i64le f32le f64le   (and be): the number at an offset
+//   put   put_u16le ... put_f64le   (and be): write a number at an offset
+//   push  append_u16le ... append_f64le   (and be): add a number at the end
+//   varint  uvarint varint put_uvarint put_varint append_uvarint append_varint uvarint_len:
+//         Go's LEB128-style numbers, 7 bits per byte with the low group first. varint is zigzag-encoded.
+//
+// Nothing here allocates except the appends, which grow the array. An access that does not fit in the
+// buffer panics before anything is read or written, with a message like
+// "bin::u32le: offset 10 + 4 past length 12". A negative offset panics too.
+
+// The most bytes a 64-bit varint takes.
+pub let MAX_VARINT_LEN = 10
+
+// The result of reading an unsigned varint: the value and the number of bytes it took (size).
+// size is 0 when the buffer ended inside the varint, or when there is nothing at the offset.
+// size is -k when the number does not fit in 64 bits, where k is the number of bytes read. Go does the same.
+pub struct Uvarint { pub value: u64, pub size: int }
+
+// The result of reading a signed (zigzag) varint: the value and the number of bytes it took, as in Uvarint.
+pub struct Varint { pub value: i64, pub size: int }
+
+fn check_get(name: Str, b: []u8, offset: int, width: int) {
+    if (offset < 0) or (offset > (b.len() - width)) {
+        panic("bin::", name, ": offset ", offset, " + ", width, " past length ", b.len())
+    }
+}
+
+fn check_put(name: Str, b: []u8, offset: int, width: int) {
+    if (offset < 0) or (offset > (b.len() - width)) {
+        panic("bin::", name, ": offset ", offset, " + ", width, " past length ", b.len())
+    }
+}
+
+fn load_le(b: []u8, offset: int, width: int) -> u64 {
+    let mut value: u64 = 0
+    for i in 0..width { set value = value | (u64(b[offset + i]) << (8 * i)) }
+    return value
+}
+
+fn load_be(b: []u8, offset: int, width: int) -> u64 {
+    let mut value: u64 = 0
+    for i in 0..width { set value = (value << 8) | u64(b[offset + i]) }
+    return value
+}
+
+fn store_le(mut b: []mut u8, offset: int, width: int, value: u64) {
+    for i in 0..width { set b[offset + i] = #cast(u8, value >> (8 * i)) }
+}
+
+fn store_be(mut b: []mut u8, offset: int, width: int, value: u64) {
+    for i in 0..width { set b[offset + i] = #cast(u8, value >> (8 * ((width - 1) - i))) }
+}
+
+fn push_le(b: *mut Array[u8], allocator: *mut mem::Allocator, width: int, value: u64) {
+    for i in 0..width { mut b.push(mut allocator, #cast(u8, value >> (8 * i))) }
+}
+
+fn push_be(b: *mut Array[u8], allocator: *mut mem::Allocator, width: int, value: u64) {
+    for i in 0..width { mut b.push(mut allocator, #cast(u8, value >> (8 * ((width - 1) - i)))) }
+}
+
+// The u16 at offset, little endian.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn u16le(b: []u8, offset: int) -> u16 {
+    check_get("u16le", b, offset, 2)
+    return #cast(u16, load_le(b, offset, 2))
+}
+
+// The u32 at offset, little endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn u32le(b: []u8, offset: int) -> u32 {
+    check_get("u32le", b, offset, 4)
+    return #cast(u32, load_le(b, offset, 4))
+}
+
+// The u64 at offset, little endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn u64le(b: []u8, offset: int) -> u64 {
+    check_get("u64le", b, offset, 8)
+    return #cast(u64, load_le(b, offset, 8))
+}
+
+// The i16 at offset, little endian.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn i16le(b: []u8, offset: int) -> i16 {
+    check_get("i16le", b, offset, 2)
+    return #cast(i16, load_le(b, offset, 2))
+}
+
+// The i32 at offset, little endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn i32le(b: []u8, offset: int) -> i32 {
+    check_get("i32le", b, offset, 4)
+    return #cast(i32, load_le(b, offset, 4))
+}
+
+// The i64 at offset, little endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn i64le(b: []u8, offset: int) -> i64 {
+    check_get("i64le", b, offset, 8)
+    return #cast(i64, load_le(b, offset, 8))
+}
+
+// The f32 at offset, little endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn f32le(b: []u8, offset: int) -> f32 {
+    check_get("f32le", b, offset, 4)
+    return #bitcast(f32, #cast(u32, load_le(b, offset, 4)))
+}
+
+// The f64 at offset, little endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn f64le(b: []u8, offset: int) -> f64 {
+    check_get("f64le", b, offset, 8)
+    return #bitcast(f64, load_le(b, offset, 8))
+}
+
+// The u16 at offset, big endian.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn u16be(b: []u8, offset: int) -> u16 {
+    check_get("u16be", b, offset, 2)
+    return #cast(u16, load_be(b, offset, 2))
+}
+
+// The u32 at offset, big endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn u32be(b: []u8, offset: int) -> u32 {
+    check_get("u32be", b, offset, 4)
+    return #cast(u32, load_be(b, offset, 4))
+}
+
+// The u64 at offset, big endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn u64be(b: []u8, offset: int) -> u64 {
+    check_get("u64be", b, offset, 8)
+    return #cast(u64, load_be(b, offset, 8))
+}
+
+// The i16 at offset, big endian.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn i16be(b: []u8, offset: int) -> i16 {
+    check_get("i16be", b, offset, 2)
+    return #cast(i16, load_be(b, offset, 2))
+}
+
+// The i32 at offset, big endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn i32be(b: []u8, offset: int) -> i32 {
+    check_get("i32be", b, offset, 4)
+    return #cast(i32, load_be(b, offset, 4))
+}
+
+// The i64 at offset, big endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn i64be(b: []u8, offset: int) -> i64 {
+    check_get("i64be", b, offset, 8)
+    return #cast(i64, load_be(b, offset, 8))
+}
+
+// The f32 at offset, big endian.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn f32be(b: []u8, offset: int) -> f32 {
+    check_get("f32be", b, offset, 4)
+    return #bitcast(f32, #cast(u32, load_be(b, offset, 4)))
+}
+
+// The f64 at offset, big endian.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn f64be(b: []u8, offset: int) -> f64 {
+    check_get("f64be", b, offset, 8)
+    return #bitcast(f64, load_be(b, offset, 8))
+}
+
+// Writes x as 2 little endian bytes at offset.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn put_u16le(mut b: []mut u8, offset: int, x: u16) {
+    check_put("put_u16le", b, offset, 2)
+    store_le(mut b, offset, 2, u64(x))
+}
+
+// Writes x as 4 little endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_u32le(mut b: []mut u8, offset: int, x: u32) {
+    check_put("put_u32le", b, offset, 4)
+    store_le(mut b, offset, 4, u64(x))
+}
+
+// Writes x as 8 little endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_u64le(mut b: []mut u8, offset: int, x: u64) {
+    check_put("put_u64le", b, offset, 8)
+    store_le(mut b, offset, 8, #cast(u64, x))
+}
+
+// Writes x as 2 little endian bytes at offset.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn put_i16le(mut b: []mut u8, offset: int, x: i16) {
+    check_put("put_i16le", b, offset, 2)
+    store_le(mut b, offset, 2, #cast(u64, x))
+}
+
+// Writes x as 4 little endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_i32le(mut b: []mut u8, offset: int, x: i32) {
+    check_put("put_i32le", b, offset, 4)
+    store_le(mut b, offset, 4, #cast(u64, x))
+}
+
+// Writes x as 8 little endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_i64le(mut b: []mut u8, offset: int, x: i64) {
+    check_put("put_i64le", b, offset, 8)
+    store_le(mut b, offset, 8, #cast(u64, x))
+}
+
+// Writes x as 4 little endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_f32le(mut b: []mut u8, offset: int, x: f32) {
+    check_put("put_f32le", b, offset, 4)
+    store_le(mut b, offset, 4, u64(#bitcast(u32, x)))
+}
+
+// Writes x as 8 little endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_f64le(mut b: []mut u8, offset: int, x: f64) {
+    check_put("put_f64le", b, offset, 8)
+    store_le(mut b, offset, 8, #bitcast(u64, x))
+}
+
+// Writes x as 2 big endian bytes at offset.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn put_u16be(mut b: []mut u8, offset: int, x: u16) {
+    check_put("put_u16be", b, offset, 2)
+    store_be(mut b, offset, 2, u64(x))
+}
+
+// Writes x as 4 big endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_u32be(mut b: []mut u8, offset: int, x: u32) {
+    check_put("put_u32be", b, offset, 4)
+    store_be(mut b, offset, 4, u64(x))
+}
+
+// Writes x as 8 big endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_u64be(mut b: []mut u8, offset: int, x: u64) {
+    check_put("put_u64be", b, offset, 8)
+    store_be(mut b, offset, 8, #cast(u64, x))
+}
+
+// Writes x as 2 big endian bytes at offset.
+// panics: offset is negative or fewer than 2 bytes remain in b at offset
+pub fn put_i16be(mut b: []mut u8, offset: int, x: i16) {
+    check_put("put_i16be", b, offset, 2)
+    store_be(mut b, offset, 2, #cast(u64, x))
+}
+
+// Writes x as 4 big endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_i32be(mut b: []mut u8, offset: int, x: i32) {
+    check_put("put_i32be", b, offset, 4)
+    store_be(mut b, offset, 4, #cast(u64, x))
+}
+
+// Writes x as 8 big endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_i64be(mut b: []mut u8, offset: int, x: i64) {
+    check_put("put_i64be", b, offset, 8)
+    store_be(mut b, offset, 8, #cast(u64, x))
+}
+
+// Writes x as 4 big endian bytes at offset.
+// panics: offset is negative or fewer than 4 bytes remain in b at offset
+pub fn put_f32be(mut b: []mut u8, offset: int, x: f32) {
+    check_put("put_f32be", b, offset, 4)
+    store_be(mut b, offset, 4, u64(#bitcast(u32, x)))
+}
+
+// Writes x as 8 big endian bytes at offset.
+// panics: offset is negative or fewer than 8 bytes remain in b at offset
+pub fn put_f64be(mut b: []mut u8, offset: int, x: f64) {
+    check_put("put_f64be", b, offset, 8)
+    store_be(mut b, offset, 8, #bitcast(u64, x))
+}
+
+// Adds x as 2 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u16le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u16) {
+    push_le(mut b, mut allocator, 2, u64(x))
+}
+
+// Adds x as 4 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u32le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u32) {
+    push_le(mut b, mut allocator, 4, u64(x))
+}
+
+// Adds x as 8 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u64le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u64) {
+    push_le(mut b, mut allocator, 8, #cast(u64, x))
+}
+
+// Adds x as 2 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i16le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i16) {
+    push_le(mut b, mut allocator, 2, #cast(u64, x))
+}
+
+// Adds x as 4 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i32le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i32) {
+    push_le(mut b, mut allocator, 4, #cast(u64, x))
+}
+
+// Adds x as 8 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i64le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i64) {
+    push_le(mut b, mut allocator, 8, #cast(u64, x))
+}
+
+// Adds x as 4 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_f32le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: f32) {
+    push_le(mut b, mut allocator, 4, u64(#bitcast(u32, x)))
+}
+
+// Adds x as 8 little endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_f64le(b: *mut Array[u8], allocator: *mut mem::Allocator, x: f64) {
+    push_le(mut b, mut allocator, 8, #bitcast(u64, x))
+}
+
+// Adds x as 2 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u16be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u16) {
+    push_be(mut b, mut allocator, 2, u64(x))
+}
+
+// Adds x as 4 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u32be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u32) {
+    push_be(mut b, mut allocator, 4, u64(x))
+}
+
+// Adds x as 8 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_u64be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: u64) {
+    push_be(mut b, mut allocator, 8, #cast(u64, x))
+}
+
+// Adds x as 2 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i16be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i16) {
+    push_be(mut b, mut allocator, 2, #cast(u64, x))
+}
+
+// Adds x as 4 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i32be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i32) {
+    push_be(mut b, mut allocator, 4, #cast(u64, x))
+}
+
+// Adds x as 8 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_i64be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i64) {
+    push_be(mut b, mut allocator, 8, #cast(u64, x))
+}
+
+// Adds x as 4 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_f32be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: f32) {
+    push_be(mut b, mut allocator, 4, u64(#bitcast(u32, x)))
+}
+
+// Adds x as 8 big endian bytes at the end of b, growing it through allocator as push does.
+pub fn append_f64be(b: *mut Array[u8], allocator: *mut mem::Allocator, x: f64) {
+    push_be(mut b, mut allocator, 8, #bitcast(u64, x))
+}
+
+// ---- varints ----
+
+// The number of bytes value takes as a varint, from 1 to 10.
+pub fn uvarint_len(value: u64) -> int {
+    let mut byte_count = 1
+    let mut rest       = value
+    while rest >= 128 {
+        set rest = rest >> 7
+        set byte_count += 1
+    }
+    return byte_count
+}
+
+// Reads an unsigned varint at offset.
+// offset may be anything from 0 to len(b). At len(b) there is nothing to read, so the size is 0.
+// See Uvarint for the meaning of the size.
+// panics: offset is outside 0..len(b)
+pub fn uvarint(b: []u8, offset: int) -> Uvarint {
+    if (offset < 0) or (offset > b.len()) then panic("bin::uvarint: offset ", offset, " past length ", b.len())
+    let mut value: u64 = 0
+    let mut shift      = 0
+    let mut cursor     = offset
+    while cursor < b.len() {
+        let byte  = b[cursor]
+        let taken = (cursor - offset) + 1
+        if taken > MAX_VARINT_LEN then return Uvarint(value = 0, size = -taken)
+        if byte < 128 {
+            if (taken == MAX_VARINT_LEN) and (byte > 1) then return Uvarint(value = 0, size = -taken)
+            return Uvarint(value = value | (u64(byte) << shift), size = taken)
+        }
+        set value = value | (u64(byte & 127) << shift)
+        set shift  += 7
+        set cursor += 1
+    }
+    return Uvarint(value = 0, size = 0)
+}
+
+// Reads a signed (zigzag) varint at offset, the way uvarint reads an unsigned one.
+// panics: offset is outside 0..len(b)
+pub fn varint(b: []u8, offset: int) -> Varint {
+    let decoded = uvarint(b, offset)
+    return Varint(value = unzigzag(decoded.value), size = decoded.size)
+}
+
+fn zigzag(x: i64) -> u64 {
+    return #cast(u64, (x << 1) ^ (x >> 63))
+}
+
+fn unzigzag(zigzagged: u64) -> i64 {
+    let x = #cast(i64, zigzagged >> 1)
+    if (zigzagged & 1) != 0 then return ~x
+    return x
+}
+
+// Writes value as a varint at offset and returns the number of bytes written.
+// panics: offset is negative or the varint does not fit in b at offset
+pub fn put_uvarint(mut b: []mut u8, offset: int, value: u64) -> int {
+    let byte_count = uvarint_len(value)
+    check_put("put_uvarint", b, offset, byte_count)
+    let mut rest = value
+    for i in 0..byte_count {
+        if i < (byte_count - 1) {
+            set b[offset + i] = #cast(u8, rest) | 128
+        } else {
+            set b[offset + i] = #cast(u8, rest)
+        }
+        set rest = rest >> 7
+    }
+    return byte_count
+}
+
+// Writes x as a signed (zigzag) varint at offset and returns the number of bytes written.
+// panics: offset is negative or the varint does not fit in b at offset
+pub fn put_varint(mut b: []mut u8, offset: int, x: i64) -> int {
+    return put_uvarint(mut b, offset, zigzag(x))
+}
+
+// Adds value as a varint at the end of b, growing it through allocator as push does, and returns the number
+// of bytes added.
+pub fn append_uvarint(b: *mut Array[u8], allocator: *mut mem::Allocator, value: u64) -> int {
+    let byte_count = uvarint_len(value)
+    let mut rest = value
+    while rest >= 128 {
+        mut b.push(mut allocator, #cast(u8, rest) | 128)
+        set rest = rest >> 7
+    }
+    mut b.push(mut allocator, #cast(u8, rest))
+    return byte_count
+}
+
+// Adds x as a signed (zigzag) varint at the end of b, growing it through allocator as push does, and returns
+// the number of bytes added.
+pub fn append_varint(b: *mut Array[u8], allocator: *mut mem::Allocator, x: i64) -> int {
+    return append_uvarint(mut b, mut allocator, zigzag(x))
+}

@@ -1,0 +1,120 @@
+// Map, the hash map, and the functions the compiler supplies for it.
+//
+// This module is part of the prelude, like std/array.pmr, so every program has it with no import. A Map[K, V]
+// is the compiler's builtin map type: one pointer to a table that only the compiler and the runtime know.
+// Nothing here is compiled from source, so the #builtin declarations are the reference.
+//
+// Keys must be plain and must not hold an Array, Slice or Map. Keys are compared field by field, text by its
+// bytes and floats by their bits. A struct or enum key, or a key with such a part, is compared through its
+// op::eq instead, and then it also needs op::hash(x: T) -> u64.
+// The functions that only read take *Map[K, V], not Map[K, V], because the values may be own and passing such a
+// Map by value would consume it.
+//
+// Reading and writing by key:
+// - m[k] reads the value for k and panics when k is not in the Map.
+// - get(m, k) is the read that may miss: it gives a ?V.
+// - set m[k] = v stores v whether k is new or not. It panics when k is new and the Map is full;
+//   mut m.put(mut allocator, k, v) grows the Map instead.
+// - set m[k] += 1, &mut m[k] and a write to a field of m[k] all need k to be in the Map.
+//
+// Own values:
+// - set m[k] = own v needs a new key. It panics otherwise, so that no value is lost.
+// - mem::replace(&mut m[k], own v) swaps the value of a key that is already there.
+// - for k, v in consume(own m) hands every value over and consumes the Map.
+// - free(own m, mut allocator) does the same and also gives the tables back.
+
+import "std/iterator"
+
+// A hash map from keys of type K to values of type V. It is one pointer to the runtime's table.
+pub #builtin struct Map[K, V]
+
+// An empty Map with room for cap entries, allocated from allocator.
+// Call it as Map[K, V].with_cap(mut allocator, n).
+// panics: cap is negative
+// cost: a table of 2 * cap slots or more, in allocator
+pub #builtin fn Map.with_cap[K, V](allocator: *mut mem::Allocator, cap: int) -> Map[K, V]
+
+// Stores val under key and returns the value it replaced, or none if key was new.
+// When key is new and the Map is full, the Map first grows through allocator to twice its capacity (8 at least).
+// Use try_put to store without ever allocating.
+// cost: O(1) amortized; new tables in allocator when it grows
+pub #builtin fn put[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, key: K, val: V) -> ?V
+
+// Stores val under key and returns true, if key is already there or the Map has room.
+// If key is new and the Map is full, it returns false and changes nothing. It never allocates.
+// It works for plain values only: the compiler rejects own values, so use put for those.
+// cost: O(1)
+pub #builtin fn try_put[K, V](map: *mut Map[K, V], key: K, val: V) -> bool
+
+// A copy of the value under key, or none if key is not there.
+// It works for plain values. For own values use get_ptr or remove.
+// cost: O(1)
+pub #builtin fn get[K, V](map: *Map[K, V], key: K) -> ?V
+
+// A writable pointer to the value under key, or none if key is not there.
+// cost: O(1)
+pub #builtin fn get_ptr[K, V](map: *mut Map[K, V], key: K) -> ?*mut V
+
+// Whether key is in the Map.
+// cost: O(1)
+pub #builtin fn has[K, V](map: *Map[K, V], key: K) -> bool
+
+// Whether key is in the Map, even when its value is an empty optional. Same as has.
+pub fn contains[K, V](map: *Map[K, V], key: K) -> bool { return map.has(key) }
+
+// Takes key out of the Map and returns its value, or none if key was not there.
+// cost: O(1)
+pub #builtin fn remove[K, V](map: *mut Map[K, V], key: K) -> ?V
+
+// The number of entries in the Map.
+pub #builtin fn len[K, V](map: *Map[K, V]) -> int
+
+// Whether the Map has no entries.
+pub fn is_empty[K, V](map: *Map[K, V]) -> bool { return map.len() == 0 }
+
+// The number of entries the Map can hold before it must grow.
+pub #builtin fn cap[K, V](map: *Map[K, V]) -> int
+
+// Removes every entry. It works for plain values only.
+// cost: O(slots)
+pub #builtin fn clear[K, V](map: *mut Map[K, V])
+
+// Cursors over the keys and over the values (see std/iterator), made by m.keys() and m.values().
+// Use them like this: for k in m.keys() { }, m.values().into_array(mut allocator), mut out.extend(m.values()).
+// They follow the Map's own order, which is not sorted, so sort the result when the order matters.
+// Values are copied out, so V must be plain.
+pub struct Keys[K, V]   { entries: *Map[K, V] }
+pub struct Values[K, V] { entries: *Map[K, V] }
+
+// Calls body with each key. A for loop and the std/iterator functions run this.
+pub #impl(op::each) fn visit[K, V](cursor: *Keys[K, V], body: #block(key: K)) {
+    for k, _ in cursor.entries { body(k) }
+}
+
+// Calls body with a copy of each value.
+pub #impl(op::each) fn visit[K, V](cursor: *Values[K, V], body: #block(value: V)) {
+    for _, value in cursor.entries { body(value) }
+}
+
+// The keys of the Map as an iterator.
+pub fn keys[K, V](map: *Map[K, V]) -> iterator::Iter[Keys[K, V], K] { return iterator::Iter.from(Keys(entries = map)) }
+
+// The values of the Map as an iterator.
+pub fn values[K, V](map: *Map[K, V]) -> iterator::Iter[Values[K, V], V] {
+    return iterator::Iter.from(Values(entries = map))
+}
+
+// Rebuilds the tables with room for cap entries, allocated from allocator.
+pub #builtin fn grow[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, cap: int)
+
+// Gives map's tables back to allocator, which must be the one that made them.
+// Whatever the values point to is left alone.
+pub #builtin fn free[K, plain V](map: Map[K, V], allocator: *mut mem::Allocator)
+
+// Hands out every own value of map, then gives its tables back to allocator.
+// Write `for k, v in free(own map, mut allocator) { }`. Only for loops can call it.
+pub #builtin fn free[K, own V](map: Map[K, V], allocator: *mut mem::Allocator, body: #block(k: K, v: V))
+
+// A for-loop source that hands out every own value and ends the Map, leaving the tables with the allocator.
+// Write `for k, v in consume(own map) { }`. Only for loops can call it.
+pub #builtin fn consume[K, V](map: Map[K, V], body: #block(k: K, v: V))

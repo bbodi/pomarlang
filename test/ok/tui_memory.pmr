@@ -1,0 +1,101 @@
+// std/tui state made in a long-lived arena and used from frame arenas: log lines, edits, resizes and folder changes keep the
+// long-lived arena from growing once each buffer has met its biggest size
+import "std/os"
+import "std/path"
+import "std/tui"
+
+fn frames(allocator: *mut mem::Allocator, terminal: *mut tui::Terminal, text: *mut String, keys: Str) {
+    tui::feed(mut terminal, keys)
+    let mut frame_count = 0
+    loop {
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        if frame_count > 0 {
+            if let event = frame.event {} else {
+                break
+            }
+        }
+        tui::textarea(&mut frame, mut allocator, frame.area, mut text)
+        tui::show(&mut frame)
+        set frame_count += 1
+    }
+}
+
+fn one_round(
+    live:         *mut mem::Allocator,
+    round_memory: *mut mem::Allocator,
+    round_index:  int,
+    terminal:     *mut tui::Terminal,
+    text:         *mut String,
+    log:          *mut tui::Log,
+    fs:           *mut tui::FileState,
+    root:         Str,
+) {
+    // lines of 0 to 299 bytes, and now and then one longer than the whole log
+    mut log.push(fmt(mut round_memory, "line ", round_index, " ", "x".repeat(mut round_memory, round_index % 290)))
+    if (round_index % 37) == 0 {
+        mut log.push("y".repeat(mut round_memory, 5000))
+    }
+    let sizes = [10, 5, 80, 24, 40, 40, 200, 60, 1, 1]
+    let slot  = (round_index % 5) * 2
+    tui::set_size(mut terminal, mut live, sizes[slot], sizes[slot + 1])
+    // a paste, then ctrl+u cuts it: 20000 bytes of history a round
+    frames(
+        mut round_memory,
+        mut terminal,
+        mut text,
+        fmt(mut round_memory, "\x1b[200~", "z".repeat(mut round_memory, 10000), "\x1b[201~\x15"),
+    )
+    tui::file_go(
+        mut fs,
+        mut live,
+        path::join(
+            mut round_memory,
+            root,
+            if (round_index % 2) == 0 then "a" else "b/a_folder_with_a_much_longer_name",
+        ),
+    )
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(8 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut round_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "round_memory")
+    let mut round_memory         = mut round_memory_arena.allocator()
+
+    os::chdir(os::temp_dir(&mut session_memory)) orelse panic("chdir")
+    let root = "pomar_tui_memory_test"
+    let _ = os::remove_all(&mut session_memory, root)
+    os::make_dir_all(path::join(&mut session_memory, root, "a")) orelse panic("mkdir")
+    os::make_dir_all(path::join(&mut session_memory, root, "b/a_folder_with_a_much_longer_name")) orelse panic("mkdir")
+    for j in 0..300 {
+        os::write_file(
+            path::join(
+                &mut session_memory,
+                root,
+                fmt(&mut session_memory, "b/a_folder_with_a_much_longer_name/file_", j, ".txt"),
+            ),
+            "x",
+        ) orelse panic("write")
+    }
+    let own terminal = tui::Terminal.headless(&mut session_memory, 20, 10, max_width = 200, max_height = 60)
+    let mut text     = String.with_cap(&mut session_memory, 20000)
+    let mut log      = tui::Log(&mut session_memory, 50, room = 4096)
+    let mut fs       = tui::FileState(&mut session_memory, root)
+    for i in 0..400 {
+        one_round(&mut session_memory, &mut round_memory, i, &mut terminal, &mut text, &mut log, &mut fs, root)
+        mut round_memory_arena.free_all()
+    }
+    println("log: ", log.len(), " lines, last [", log.get(log.len() - 1).slice(0, 8), "]")
+    // to_slash: the folder prints the same on Windows
+    println("folder ", path::to_slash(&mut session_memory, tui::file_dir(&fs)))
+    println("text ", text.len(), " bytes")
+    // the history still works: undo the cut, then the paste
+    frames(&mut session_memory, &mut terminal, &mut text, "\x1a")
+    println("undo: ", text.len(), " bytes")
+    frames(&mut session_memory, &mut terminal, &mut text, "\x1a")
+    println("undo: ", text.len(), " bytes")
+    frames(&mut session_memory, &mut terminal, &mut text, "\x19")
+    println("redo: ", text.len(), " bytes")
+    tui::close(own terminal)
+    let _ = os::remove_all(&mut session_memory, root)
+}

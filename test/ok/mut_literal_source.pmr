@@ -1,0 +1,13 @@
+// A let mut whose parts go into a mut-marked literal is written through it: not "let mut but never changed".
+struct Snap { ranges: Array[int], main: int }
+struct Jump { ranges: Array[int], main: int }
+
+fn Snap.origin(allocator: *mut mem::Allocator) -> Snap { return Snap(ranges = Array[int].with_cap(mut allocator, 4), main = 1) }
+fn push_jump  (mut jump: Jump)                 -> int  { return jump.ranges.len() + jump.main }
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::KB, name = "test")
+    let mut allocator = mut arena.allocator()
+    let mut marked    = Snap.origin(&mut allocator)
+    println(push_jump(mut Jump(ranges = marked.ranges, main = marked.main)))
+}

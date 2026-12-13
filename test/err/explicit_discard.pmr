@@ -1,0 +1,26 @@
+error Failed
+own struct Ticket { number: int }
+own error Lost    { ticket: own Ticket }
+
+fn Ticket.issue(number: int) -> own Ticket | Failed {
+    return Ticket(number = number)
+}
+
+fn lose(ticket: own Ticket) -> ?own Lost {
+    return Lost(ticket = own ticket)
+}
+
+let _ = Ticket(number = 0)   // error: let _ is only allowed inside a function
+pub let _ = 1                // error: a discard has no name to publish: remove pub
+
+fn main() {
+    let _ = Ticket(number = 1)   // error: cannot discard an own value of type own Ticket
+    let _ = Ticket.issue(2)      // error: cannot discard an own value of type own Ticket | Failed
+    let own lost = Ticket(number = 3)
+    let _ = lose(own lost)       // error: cannot discard an own value of type ?own Lost
+    let own ticket = Ticket(number = 4)
+    let _ = ticket               // no error: write own ticket
+    #unsafe forget(own ticket)
+    let _ = 1
+    println(_)                   // error: unknown name _
+}

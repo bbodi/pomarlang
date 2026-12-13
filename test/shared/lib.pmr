@@ -1,0 +1,25 @@
+// pomar build test/shared/lib.pmr --shared: a library whose pomar_main the loader calls. With an argument
+// it panics, and the call chain still names the library's lines.
+import "std/os"
+import "std/thread"
+
+fn add_answer(value: *mut int) { set *value += 41 }
+
+fn deep(depth: int) -> int {
+    if depth == 0 {
+        let empty: Array[int] = []
+        return empty[3]
+    }
+    return deep(depth - 1) + 1
+}
+
+#alloc fn main() {
+    println("library, arguments ", os::args().len())
+    let mut value = 1
+    let own worker = #alloc thread::spawn(add_answer, &mut value)
+    thread::join(own worker)
+    println("from a thread ", value)
+    if os::args().len() > 0 {
+        println(deep(2))
+    }
+}

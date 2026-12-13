@@ -1,0 +1,121 @@
+// if let through a pointer to an optional: the binding points at the payload, writes land in the original.
+
+struct Ship { health: int }
+struct Fleet { elems: Array[?Ship], spare: ?Ship }
+
+fn hit(slot: *mut ?Ship) -> bool {
+    if let mut ship = slot {
+        set ship.health -= 1
+        return true
+    } else {
+        return false
+    }
+}
+
+fn peek(slot: *?Ship) -> int {
+    if let ship = slot { return ship.health }
+    return -1
+}
+
+fn heal(fleet: *mut Fleet, index: int) {
+    if let mut ship = &mut fleet.elems[index] {
+        set ship.health = 100
+    } else {
+        println("slot ", index, " empty")
+    }
+}
+
+fn first_hp(slot: *mut ?int) -> int {
+    if let mut number = slot {
+        set *number += 5
+        return *number
+    }
+    return 0
+}
+
+own struct Conn { id: int }
+
+fn bump_conn(slot: *mut ?own Conn) {
+    if let mut x = slot {
+        set x.id += 10
+    }
+}
+
+fn reset[T](slot: *mut ?T, value: T) {
+    if let mut payload = slot {
+        set *payload = value
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut g: ?int      = some(3)
+    reset(&mut g, 9)
+    if let x = g {
+        println("g ", x)
+    }
+    let mut text_slot: ?Str = some("a")
+    reset(&mut text_slot, "b")
+    if let x = text_slot {
+        println("gs ", x)
+    }
+
+    let mut a: ?Ship = some(Ship(health = 5))
+    if let mut ship = &mut a {
+        set ship.health = 1
+    }
+    println(peek(&a))
+    println(hit(&mut a))
+    println(peek(&a))
+    let mut none_ship: ?Ship = none
+    println(hit(&mut none_ship))
+    if let missing_ship = &none_ship {
+        println("no ", missing_ship.health)
+    } else {
+        println("else ran")
+    }
+
+    // without mut on the binding: a read-only *Ship
+    if let read_ship = &a {
+        println("read ", read_ship.health)
+    }
+
+    // a copy is still a copy
+    if let mut ship_copy = a {
+        set ship_copy.health = 77
+    }
+    println(peek(&a))
+
+    let mut fleet = Fleet(elems = clone(&mut memory, [some(Ship(health = 1)), none]), spare = none)
+    heal(&mut fleet, 0)
+    heal(&mut fleet, 1)
+    println(peek(&fleet.elems[0]))
+    if let mut spare_ship = &mut fleet.spare {
+        set spare_ship.health = 1
+    } else {
+        println("spare is none")
+    }
+    set fleet.spare = some(Ship(health = 2))
+    if let mut spare_ship = &mut fleet.spare {
+        set spare_ship.health += 40
+    }
+    println(peek(&fleet.spare))
+
+    let mut number: ?int = some(1)
+    println(first_hp(&mut number))
+    if let value = number {
+        println("n ", value)
+    }
+
+    // an own payload is borrowed in place, not moved
+    let own slot: ?own Conn = some(Conn(id = 1))
+    bump_conn(&mut slot)
+    if let x = &slot {
+        println("conn ", x.id)
+    }
+    if let closing = own slot {
+        println("close ", closing.id)
+        #unsafe forget(own closing)
+    }
+}

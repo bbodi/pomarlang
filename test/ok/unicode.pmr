@@ -1,0 +1,109 @@
+// std/unicode: classes, simple case mapping, case folding and grapheme clusters, ASCII and beyond.
+import "std/unicode"
+import "std/utf8"
+
+fn classes(allocator: *mut mem::Allocator, text: Str) {
+    for codepoint in text.chars() {
+        let mut line = String.with_cap(mut allocator, 16)
+        if unicode::is_letter(codepoint) {
+            push(&mut line, mut allocator, c'L')
+        }
+        if unicode::is_upper(codepoint) {
+            push(&mut line, mut allocator, c'U')
+        }
+        if unicode::is_lower(codepoint) {
+            push(&mut line, mut allocator, c'l')
+        }
+        if unicode::is_digit(codepoint) {
+            push(&mut line, mut allocator, c'D')
+        }
+        if unicode::is_mark(codepoint) {
+            push(&mut line, mut allocator, c'M')
+        }
+        if unicode::is_punct(codepoint) {
+            push(&mut line, mut allocator, c'P')
+        }
+        if unicode::is_space(codepoint) {
+            push(&mut line, mut allocator, c'S')
+        }
+        if unicode::is_control(codepoint) {
+            push(&mut line, mut allocator, c'C')
+        }
+        print(codepoint, ":", line, " ")
+    }
+    println("")
+}
+
+// the code points as a Str
+fn cps(allocator: *mut mem::Allocator, codepoints: []int) -> Str {
+    let mut out = String.with_cap(mut allocator, codepoints.len() * 4)
+    for codepoint in codepoints { utf8::encode(&mut out, mut allocator, #cast(u32, codepoint)) }
+    return out.as_str()
+}
+
+fn clusters(text: Str) {
+    print(unicode::grapheme_count(text), " clusters:")
+    for grapheme in unicode::graphemes(text) { print(" [", grapheme, "]") }
+    println("")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println("unicode ", unicode::VERSION)
+    classes(&mut memory, "aZ5_ \t$")
+    // é, Σ, ß, ǅ (title case), Ⅷ (a number with a case), ٣ (Arabic-Indic three), U+0301, «, U+3000, U+0085
+    classes(&mut memory, cps(&mut memory, [0xE9, 0x3A3, 0xDF, 0x1C5, 0x2167, 0x663, 0x301, 0xAB, 0x3000, 0x85]))
+    println(
+        "digit ",
+        unicode::digit_value(0x37) orelse -1,
+        " ",
+        unicode::digit_value(0x663) orelse -1,
+        " ",
+        unicode::digit_value(0x1D7D9) orelse -1,
+    )
+    println(
+        "upper ",
+        unicode::upper(0x61),
+        " ",
+        unicode::upper(0xE9),
+        " ",
+        unicode::upper(0x101),
+        " ",
+        unicode::upper(0xDF),
+    )
+    println("lower ", unicode::lower(0x100), " ", unicode::lower(0x3A3), " ", unicode::lower(0x10400))
+
+    println(unicode::to_upper("Straße, ÿ, ǆ, ı, ⱥ", &mut memory))
+    println(unicode::to_lower("ÀÉÎÕÜ ΣΑΣ İ", &mut memory))
+    let same = "plain ascii 123"
+    println("unchanged ", unicode::to_upper("ABC 123", &mut memory) == "ABC 123")
+    println("bad byte kept ", unicode::to_upper("a\xFFb", &mut memory) == "A\xFFB")
+    println(
+        "fold ",
+        unicode::equal_fold("Straße", "STRAßE"),
+        " ",
+        unicode::equal_fold("Kelvin", cps(&mut memory, [0x212A, 0x65, 0x6C, 0x76, 0x69, 0x6E])),
+        " ",
+        unicode::equal_fold("ſ", "S"),
+        " ",
+        unicode::equal_fold(same, "PLAIN ASCII 123"),
+    )
+    println(
+        "no fold ",
+        unicode::equal_fold("Straße", "STRASSE"),
+        " ",
+        unicode::equal_fold("ı", "i"),
+        " ",
+        unicode::equal_fold("ab", "abc"),
+    )
+
+    clusters("abc\r\nd")
+    clusters(cps(&mut memory, [0x65, 0x301, 0x302, 0x78]))                                   // marks join their base
+    clusters("🇭🇺🇯🇵🇺")                                                                        // flags pair up, an odd one stands alone
+    clusters(cps(&mut memory, [0x1F469, 0x200D, 0x1F469, 0x200D, 0x1F467, 0x1F3FD, 0x21]))   // a ZWJ family, then a skin tone
+    clusters(cps(&mut memory, [0x1100, 0x1161, 0x11A8, 0xAC00, 0x11A8]))                     // Hangul jamo and a syllable
+    clusters(cps(&mut memory, [0x915, 0x94D, 0x937, 0x93F]))                                 // Devanagari kssa: GB9c
+    clusters("")
+}

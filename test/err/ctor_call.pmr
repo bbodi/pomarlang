@@ -1,0 +1,21 @@
+// Type.fn(args): the lookup and its errors.
+import "lib/geom"
+import "lib/ctor_lib" as cl
+
+struct Local { v: int }
+fn count(l: Local) -> int { return l.v }
+
+fn main() {
+    let a = geom::Vec2.nope()                   // error: Vec2 has no function nope in geom
+    let b = geom::Vec2.len(geom::Vec2.zero())   // error: Vec2 has no function len in geom
+    let c = Str.nope("x")                       // error: Str has no function nope in str
+    let d = Array.make()                        // error: Array has no function make in array
+    let e = cl::Counter.secret()                // error: secret is private to module
+    let f = cl::Stack[int].from("x")            // error: Stack.from needs an allocator first
+    let g = cl::Stack[int].raw()                // error: Stack.raw is unsafe, write #unsafe Stack.raw(...)
+    let h = #unsafe cl::Counter.start(1)        // error: #unsafe marks a call to an extern, an #unsafe fn, a *#unsafe fn, forget or an unsafe mem:: function
+    let i = cl::Stack[int, int].make()          // error: Stack takes 1 type argument
+    let j = Local.count(Local(v = 1))           // error: Local has no function count in ctor_call
+    let k = cl::Stack.make()                    // error: cannot infer T for Stack.make
+    let l = Nope.make()                         // error: unknown type Nope
+}

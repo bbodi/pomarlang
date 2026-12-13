@@ -1,0 +1,228 @@
+// TLS 1.2 over std/net, with BearSSL.
+//
+//     import "std/tls"
+//
+//     let own c = tls::Conn.connect(mut allocator, "example.com", 443) orelse err { ... }   // checked against the system's CAs
+//     tls::write(&mut c, mut allocator, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n") orelse err { ... }
+//     let page = tls::read_all(&mut c, mut allocator) orelse err { ... }
+//     tls::close(own c)
+//
+//     let id = tls::Identity(mut allocator, cert_pem, key_pem) orelse err { ... }      // once, at start
+//     let own raw = net::Conn.accept(mut allocator, &l) orelse err { ... }
+//     let own c = tls::Conn.server(mut allocator, own raw, id) orelse err { ... }      // the handshake happens here
+//
+// A client always checks the server's certificate chain against Roots, and the server's name against the host
+// it was given. There is no way to skip the check. A host may be a name or an IP address; an IP address must
+// appear in the certificate's subjectAltName.
+// Roots.system loads the CAs once per program, from the file named by the SSL_CERT_FILE environment variable
+// if it is set, otherwise from the system's bundle (the usual paths on linux and macos, the ROOT store on
+// windows).
+//
+// Only TLS 1.2 is supported, because BearSSL has no 1.3. Nearly every server speaks 1.2, but one that speaks
+// only 1.3 fails the handshake with a "protocol version" alert. Only ECDHE key exchange with ChaCha20-Poly1305
+// or AES-GCM is supported, so a server that offers just CBC, 3DES or RSA key exchange fails too.
+// Server keys may be RSA or EC.
+//
+// Roots and Identity are made once and kept until the program ends. Threads may share them.
+// A Conn wraps a net::Conn and is own: close sends close_notify and then closes the socket.
+// After a TimedOut in a read the connection still works; after one in a write it does not.
+//
+// The TLS code is C: c/tls.c plus the parts of BearSSL it needs, in c/bearssl (see its README).
+// A wasm build has no TLS, so there every call fails.
+
+import "std/net"
+
+#link("pmr_tls_state_size") extern fn c_state_size() -> int
+#link("pmr_tls_error")      extern fn c_error     () -> *u8
+#link("pmr_net_error")      extern fn c_net_error () -> *u8
+// Known limit: loading roots (Anchors) and identities (Identity) in c/tls.c malloc in C,
+// outside the arenas. Connection TLS state lives in caller memory (mem::alloc).
+#link("pmr_tls_roots_pem")    extern fn c_roots_pem   (pem: *u8, n: int)                               -> int
+#link("pmr_tls_roots_system") extern fn c_roots_system()                                               -> int
+#link("pmr_tls_roots_count")  extern fn c_roots_count (h: int)                                         -> int
+#link("pmr_tls_identity")     extern fn c_identity    (cert: *u8, clen: int, key: *u8, klen: int)      -> int
+#link("pmr_tls_client")       extern fn c_client      (state: *mut u8, fd: int, host: *u8, roots: int) -> int
+#link("pmr_tls_server")       extern fn c_server      (state: *mut u8, fd: int, id: int)               -> int
+#link("pmr_tls_read")         extern fn c_read        (h: int, buf: *mut u8, n: int)                   -> int
+#link("pmr_tls_write")        extern fn c_write       (h: int, buf: *u8, n: int)                       -> int
+#link("pmr_tls_close")        extern fn c_close(h: int)
+
+// The handshake or the stream failed, for example because a certificate is not trusted, there is no common
+// cipher, or a record is broken. reason holds the TLS library's message.
+pub error TlsFailed { reason: Str }
+// Any error a tls call can return: a TLS failure, or a failure of the connection underneath.
+pub error TlsError = net::NetError | TlsFailed
+
+// The certificates of the CAs that a client trusts.
+// Make them once and keep them until the program ends. Threads may share them.
+pub struct Roots { h: int }
+
+// A server's certificate chain, leaf first, and its private key.
+// shake is the server handshake. Only Identity makes one, so a program that never makes an Identity
+// links no TLS server.
+pub struct Identity { h: int, shake: *fn(*mut u8, int, int) -> int }
+
+// A TLS connection over a net::Conn. It is own: close it on every path.
+// peer is the underlying net::Conn's peer.
+pub own struct Conn { raw: own net::Conn, h: int, pub peer: Str }
+
+let TIMEOUT    = -2
+let NET_FAILED = -1
+
+fn reason(allocator: *mut mem::Allocator) -> Str {
+    return clone(mut allocator, #unsafe Str.from_cstr(#unsafe c_error(), 256))
+}
+
+fn TlsFailed.failed(allocator: *mut mem::Allocator) -> TlsFailed { return TlsFailed(reason = reason(mut allocator)) }
+
+fn TlsFailed.no_tls() -> TlsFailed { return TlsFailed(reason = "no TLS under wasm") }
+
+// a failure code of the C as an error
+fn error_of(allocator: *mut mem::Allocator, code: int, operation: Str) -> TlsError {
+    if code == TIMEOUT then return net::TimedOut
+    if code == NET_FAILED then return net::NetFailed(op = operation, reason = reason(mut allocator))
+    return TlsFailed.failed(mut allocator)
+}
+
+// The CAs the system trusts, or those in the file that the SSL_CERT_FILE environment variable names.
+// They are read once per program.
+// cost: the first call reads and parses the bundle, onto the C heap
+pub fn Roots.system(allocator: *mut mem::Allocator) -> Roots | TlsFailed {
+    if not TLS then return TlsFailed.no_tls()
+    let h = #unsafe c_roots_system()
+    if h == 0 then return TlsFailed.failed(mut allocator)
+    return Roots(h = h)
+}
+
+// Makes CAs to trust from certificates in PEM text (BEGIN CERTIFICATE blocks).
+// cost: the CAs on the C heap, kept until the program ends
+pub fn Roots.from_pem(allocator: *mut mem::Allocator, pem: Str) -> Roots | TlsFailed {
+    if not TLS then return TlsFailed.no_tls()
+    let h = #unsafe c_roots_pem(pem.ptr(), pem.len())
+    if h == 0 then return TlsFailed.failed(mut allocator)
+    return Roots(h = h)
+}
+
+// How many CAs r holds.
+pub fn len(r: Roots) -> int {
+    if not TLS then return 0
+    return #unsafe c_roots_count(r.h)
+}
+
+// Makes a server's identity from PEM text: the certificate chain, leaf first, and its private key.
+// The key must be unencrypted, RSA or EC, in PKCS#1, SEC 1 or PKCS#8 form.
+// cost: the chain and key on the C heap, kept until the program ends
+pub fn Identity(allocator: *mut mem::Allocator, cert_pem: Str, key_pem: Str) -> Identity | TlsFailed {
+    if not TLS then return TlsFailed.no_tls()
+    let h = #unsafe c_identity(cert_pem.ptr(), cert_pem.len(), key_pem.ptr(), key_pem.len())
+    if h == 0 then return TlsFailed.failed(mut allocator)
+    return Identity.with_fields(h = h, shake = server_shake)
+}
+
+fn server_shake(state: *mut u8, fd: int, id: int) -> int { return #unsafe c_server(mut state, fd, id) }
+
+// Starts TLS as the client on conn, talking to host, and checks the server's certificate against roots.
+// The result takes over conn. If the handshake fails, conn is closed too.
+// cost: connection state and a 64 KiB certificate buffer in allocator; retained until reset or free
+pub fn Conn.client(
+    allocator: *mut mem::Allocator,
+    conn:      own net::Conn,
+    host:      Str,
+    roots:     Roots,
+) -> own Conn | TlsError {
+    if not TLS {
+        net::close(own conn)
+        return TlsFailed.no_tls()
+    }
+    let name       = host.to_cstr(mut allocator)
+    let state_size = #unsafe c_state_size()
+    let mut state = #unsafe mem::alloc[u8](mut allocator, state_size)
+    let h = #unsafe c_client(mut state, #unsafe net::handle(&conn), name.ptr(), roots.h)
+    name.free(mut allocator)
+    if h == 0 {
+        let failure = TlsFailed.failed(mut allocator)
+        mem::free_bytes(mut allocator, state)
+        net::close(own conn)
+        return failure
+    }
+    let peer = conn.peer
+    return Conn(raw = own conn, h = h, peer = peer)
+}
+
+// Dials host at port and starts TLS on it, checking the server's certificate against the system's CAs.
+pub fn Conn.connect(allocator: *mut mem::Allocator, host: Str, port: int) -> own Conn | TlsError {
+    let roots = Roots.system(mut allocator) orelse return
+    let own dialed = net::Conn.dial(mut allocator, host, port) orelse return
+    return Conn.client(mut allocator, own dialed, host, roots)
+}
+
+// Starts TLS as the server on conn, using the certificate and key of id.
+// The result takes over conn. If the handshake fails, conn is closed too.
+// Set a timeout on conn first, because the handshake waits for the client.
+// cost: connection state and a 64 KiB certificate buffer in allocator; retained until reset or free
+pub fn Conn.server(allocator: *mut mem::Allocator, conn: own net::Conn, id: Identity) -> own Conn | TlsError {
+    if not TLS {
+        net::close(own conn)
+        return TlsFailed.no_tls()
+    }
+    let state_size = #unsafe c_state_size()
+    let mut state = #unsafe mem::alloc[u8](mut allocator, state_size)
+    let h = id.shake(mut state, #unsafe net::handle(&conn), id.h)
+    if h == 0 {
+        let failure = TlsFailed.failed(mut allocator)
+        mem::free_bytes(mut allocator, state)
+        net::close(own conn)
+        return failure
+    }
+    let peer = conn.peer
+    return Conn(raw = own conn, h = h, peer = peer)
+}
+
+// Reads the bytes that have arrived into buf, waiting until there is at least one, and returns how many.
+// The count is 0 once the other side has closed.
+pub fn read(conn: *mut Conn, allocator: *mut mem::Allocator, mut buf: []mut u8) -> int | TlsError {
+    if buf.len() == 0 then return 0
+    let received = #unsafe c_read(conn.h, &mut buf[0], buf.len())
+    if received < 0 then return error_of(mut allocator, received, "read")
+    return received
+}
+
+// Reads until the other side ends the stream and returns everything read, in a new Array.
+// cost: the Array in allocator, starting at 4 KiB and doubling as it fills; each outgrown buffer is freed, which an arena ignores
+pub fn read_all(conn: *mut Conn, allocator: *mut mem::Allocator) -> Array[u8] | TlsError {
+    let mut out    = Array[u8].with_len(mut allocator, 4096)
+    let mut filled = 0
+    loop {
+        if filled == out.len() {
+            let mut more = Array[u8].with_len(mut allocator, out.len() * 2)
+            #unsafe mem::copy(&mut more[0], out.ptr(), filled)
+            out.free(mut allocator)
+            set out = more
+        }
+        let mut room = mut out.slice(filled, out.len())
+        let got = read(mut conn, mut allocator, &mut room) orelse err {
+            out.free(mut allocator)
+            return err
+        }
+        if got == 0 then break
+        set filled += got
+    }
+    mut out.resize(mut allocator, filled)
+    return out
+}
+
+// Sends all of data. Gives the TlsError when it fails.
+pub fn write(conn: *mut Conn, allocator: *mut mem::Allocator, data: []u8) -> Nothing | TlsError {
+    if data.len() == 0 then return
+    let written = #unsafe c_write(conn.h, data.ptr(), data.len())
+    if written < 0 then return error_of(mut allocator, written, "write")
+}
+
+// Works like net::set_timeout, on the connection under conn.
+pub fn set_timeout(conn: *mut Conn, seconds: f64) { net::set_timeout(&mut conn.raw, seconds) }
+
+// Sends close_notify to the other side, then closes the connection.
+pub fn close(conn: own Conn) {
+    #unsafe c_close(conn.h)
+    net::close(own conn.raw)
+}

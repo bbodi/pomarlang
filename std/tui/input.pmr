@@ -1,0 +1,649 @@
+import "std/collections"
+import "std/os"
+import "std/utf8"
+
+// ---- input ----
+
+// Queues input on a headless terminal, as a real terminal would send it: "q", "\x1b[A" for up, "\r" for enter.
+// Bytes that do not fit in the 64 KB input buffer are dropped.
+pub fn feed(terminal: *mut Terminal, b: Str) {
+    compact(mut terminal)
+    let count = min(b.len(), IN_CAP - terminal.in_end)
+    for i in 0..count { set terminal.input[terminal.in_end + i] = b.as_bytes()[i] }
+    set terminal.in_end += count
+}
+
+fn compact(terminal: *mut Terminal) {
+    if terminal.in_at == 0 then return
+    let unread = terminal.in_end - terminal.in_at
+    shift_down(&mut terminal.input, terminal.in_at, unread)
+    set terminal.in_at  = 0
+    set terminal.in_end = unread
+}
+
+// more input bytes, waiting ms at most (-1 for ever): their count, 0 for none in time, -1 when input is gone
+fn read_more(terminal: *mut Terminal, wait_ms: int) -> int {
+    compact(mut terminal)
+    if terminal.in_end == IN_CAP then return 0
+    let count = sys_read(&mut terminal.input[terminal.in_end], IN_CAP - terminal.in_end, wait_ms)
+    if count > 0 {
+        set terminal.in_end += count
+    }
+    return count
+}
+
+fn Event.next(allocator: *mut mem::Allocator, terminal: *mut Terminal, wait: ?f64) -> ?Event {
+    let deadline: ?f64 = if let seconds = wait then some(os::now() + seconds) else none
+    loop {
+        if terminal.real {
+            let window_size = Size2.sys_size()
+            let w           = clamp(window_size.w, 1, terminal.max_w)
+            let h           = clamp(view_height(terminal, window_size.h), 1, terminal.max_h)
+            if (w != terminal.w) or (h != terminal.h) {
+                resize(mut allocator, mut terminal, w, h)
+                learn_cell_size(mut terminal, window_size)
+                return some(Event.Resize(w = terminal.w, h = terminal.h))
+            }
+        }
+        if took_cursor_report(mut terminal) or took_kitty_reply(mut terminal) then continue
+        // a new cell size or image protocol changes how images are drawn, so a frame draws them again
+        if let changed = took_cell_report(mut terminal) {
+            if changed then return none
+            continue
+        }
+        if let changed = took_attributes_report(mut terminal) {
+            if changed then return none
+            continue
+        }
+        if terminal.in_at < terminal.in_end {
+            let mut parsed = parse_next(mut terminal, last = false)
+            // a sequence cut short: the rest comes soon, or it is all there is (esc alone)
+            if parsed.byte_count == 0 {
+                if (not terminal.real) or ((read_more(mut terminal, 30)) <= 0) {
+                    set parsed = parse_next(mut terminal, last = true)
+                }
+            }
+            if parsed.byte_count > 0 {
+                let taken = Str.from_bytes(terminal.input.slice(terminal.in_at, terminal.in_at + parsed.byte_count))
+                // a paste bigger than the buffer, or slower than the wait, comes in more Paste events until its end
+                let is_paste = if let event = parsed.event then (event as Event.Paste) else false
+                if is_paste or terminal.pasting {
+                    set terminal.pasting = not taken.ends_with(PASTE_END)
+                }
+                set terminal.in_at += parsed.byte_count
+                if terminal.held_keys and (parsed.event != none) {
+                    note_key(mut terminal, parsed)
+                }
+                if parsed.phase == KeyPhase.Release {
+                    // no press: it wakes a frame only for what held says
+                    if terminal.held_keys then return none
+                    continue
+                }
+                if let event = parsed.event {
+                    if let shown = event.in_view(terminal) {
+                        if not (terminal.catch_up and superseded(mut terminal, shown)) then return some(shown)
+                    }
+                }
+            }
+            continue
+        }
+        if not terminal.real then return none
+        // a skipped frame left the screen behind, and what woke it may have been taken without an event (an
+        // answer to a query, a key release): the next frame draws now rather than after the wait
+        if terminal.skipped > 0 {
+            if (read_more(mut terminal, 0)) > 0 then continue
+            return none
+        }
+        let wait_ms = if let until = deadline {
+            // Even at the deadline, poll the terminal for keys already waiting.
+            int(ceil(max(0.0, until - os::now()) * 1000.0))
+        } else {
+            -1   // the terminal driver's infinite poll timeout
+        }
+        let count = read_more(mut terminal, wait_ms)
+        // a host that cannot wait gives nothing at once, before the deadline: looping again would spin until it
+        if (count == 0) and ((wait_ms == 0) or not sys_read_waits()) then return none
+        // input is gone: nothing will come, so do not spin
+        if count < 0 {
+            os::sleep(wait orelse 0.1)
+            return none
+        }
+    }
+}
+
+// Whether a mouse move or drag is followed, in input already there, by another of the same kind, button and
+// modifiers, which makes it stale: catch_up keeps only the last of a run.
+fn superseded(terminal: *mut Terminal, event: Event) -> bool {
+    if event as Event.Mouse {
+        if (event.kind != MouseKind.Move) and (event.kind != MouseKind.Drag) then return false
+        if terminal.real and (terminal.in_at == terminal.in_end) {
+            read_more(mut terminal, 0)
+        }
+        if terminal.in_at == terminal.in_end then return false
+        let next      = parse_next(mut terminal, last = false)
+        let following = next.event orelse return false
+        let later     = following.in_view(terminal) orelse return false
+        if later as Event.Mouse {
+            return (later.kind == event.kind) and (later.button == event.button) and (later.mods == event.mods)
+        }
+    }
+    return false
+}
+
+// An inline UI's answer to where the cursor was when its rows were cleared (esc [ row ; col R): the screen row of
+// its top. Read only while one is awaited, since xterm sends ctrl+F3 as esc [ 1 ; 5 R.
+fn took_cursor_report(terminal: *mut Terminal) -> bool {
+    let view = terminal.inline orelse return false
+    if (not view.asked) or terminal.pasting then return false
+    let unread = terminal.input.slice(terminal.in_at, terminal.in_end)
+    if (len(unread) < 6) or (unread[0] != 0x1b) or (unread[1] != c'[') then return false
+    let mut numbers = [2]int(fill = 0)
+    let mut field   = 0
+    for j in 2..len(unread) {
+        let byte = unread[j]
+        if is_digit(byte) {
+            set numbers[field] = (numbers[field] * 10) + int(byte - c'0')
+        } else if (byte == c';') and (field == 0) {
+            set field = 1
+        } else if (byte == c'R') and (field == 1) and (numbers[0] > 0) {
+            set terminal.in_at += j + 1
+            if let mut placed = &mut terminal.inline {
+                set placed.top   = some(numbers[0] - 1)
+                set placed.asked = false
+            }
+            return true
+        } else {
+            return false
+        }
+    }
+    return false
+}
+
+// The terminal's answer to CSI 16 t, a cell's size in pixels (esc [ 6 ; height ; width t): none when the input
+// does not start with one, else whether the size changed. No key ends in t, so it is taken whenever it comes; an
+// answer of 0 pixels is dropped.
+fn took_cell_report(terminal: *mut Terminal) -> ?bool {
+    if terminal.pasting then return none
+    let unread = terminal.input.slice(terminal.in_at, terminal.in_end)
+    if (len(unread) < 8) or (unread[0] != 0x1b) or (unread[1] != c'[') or (unread[2] != c'6') or (unread[3] != c';') {
+        return none
+    }
+    let mut numbers = [2]int(fill = 0)
+    let mut field   = 0
+    for j in 4..len(unread) {
+        let byte = unread[j]
+        if is_digit(byte) {
+            set numbers[field] = (numbers[field] * 10) + int(byte - c'0')
+        } else if (byte == c';') and (field == 0) {
+            set field = 1
+        } else if (byte == c't') and (field == 1) {
+            set terminal.in_at += j + 1
+            if (numbers[0] <= 0) or (numbers[1] <= 0) then return some(false)
+            if let known = terminal.cell_size and (known.w == numbers[1]) and (known.h == numbers[0]) {
+                return some(false)
+            }
+            set terminal.cell_size = some(CellSize(w = numbers[1], h = numbers[0]))
+            set terminal.redraw    = true
+            return some(true)
+        } else {
+            return none
+        }
+    }
+    return none
+}
+
+// The terminal's answer to the device attributes (DA1) Terminal.open asked for: esc [ ? then numbers split by ;
+// and a c, as esc [ ? 62 ; 4 ; 22 c. None when the input does not start with one, else whether the image protocol
+// changed. The first number is the terminal's level; a 4 after it says it draws sixel graphics. Read only while it
+// is awaited.
+fn took_attributes_report(terminal: *mut Terminal) -> ?bool {
+    if (not terminal.attributes_asked) or terminal.pasting then return none
+    let unread = terminal.input.slice(terminal.in_at, terminal.in_end)
+    if (len(unread) < 4) or (unread[0] != 0x1b) or (unread[1] != c'[') or (unread[2] != c'?') then return none
+    let mut number = 0
+    let mut field  = 0
+    let mut sixel  = false
+    for j in 3..len(unread) {
+        let byte = unread[j]
+        if is_digit(byte) {
+            set number = (number * 10) + int(byte - c'0')
+            continue
+        }
+        if (byte != c';') and (byte != c'c') then return none
+        if (field > 0) and (number == 4) {
+            set sixel = true
+        }
+        set number = 0
+        set field += 1
+        if byte == c'c' {
+            set terminal.in_at += j + 1
+            set terminal.attributes_asked = false
+            let before = image_protocol(terminal)
+            if terminal.kitty_probe == {
+                KittyProbe.Answered => set terminal.image_found = ImageProtocol.Kitty
+                // DA1 came first, so kitty's query has no answer: TERM said kitty, but it is not
+                KittyProbe.Asked => if terminal.image_found == ImageProtocol.Kitty {
+                    set terminal.image_found = ImageProtocol.HalfBlocks
+                }
+                KittyProbe.Idle => {}
+            }
+            set terminal.kitty_probe = KittyProbe.Idle
+            if sixel and (terminal.image_found == ImageProtocol.HalfBlocks) {
+                set terminal.image_found = ImageProtocol.Sixel
+            }
+            if image_protocol(terminal) == before then return some(false)
+            set terminal.redraw = true
+            return some(true)
+        }
+    }
+    return none
+}
+
+// A kitty graphics answer, esc _ G keys ; message esc \, taken whenever it comes, as no key sends one. The answer
+// to ask_images's query (i=31) with the message OK, while it is awaited, says the terminal has kitty's graphics;
+// see took_attributes_report.
+fn took_kitty_reply(terminal: *mut Terminal) -> bool {
+    if terminal.pasting then return false
+    let unread = Str.from_bytes(terminal.input.slice(terminal.in_at, terminal.in_end))
+    if not unread.starts_with("\x1b_G") then return false
+    // the first esc after the start must be the end: anything else is not an answer
+    let end = (unread.slice(3, unread.len()).index_of_byte(0x1b) orelse return false) + 3
+    if (end + 1 >= unread.len()) or (unread.as_bytes()[end + 1] != c'\\') then return false
+    set terminal.in_at += end + 2
+    let cut  = unread.slice(3, end).split_once(";") orelse return true
+    let ours = (cut.before == "i=31") or cut.before.starts_with("i=31,")
+    if ours and (cut.after == "OK") and (terminal.kitty_probe == KittyProbe.Asked) {
+        set terminal.kitty_probe = KittyProbe.Answered
+    }
+    return true
+}
+
+// The event as a frame sees it: an inline UI's mouse rows counted from its top, and a mouse event outside it, or
+// before the terminal said where it is, dropped.
+fn in_view(event: Event, terminal: *Terminal) -> ?Event {
+    let view = terminal.inline orelse return some(event)
+    if event as Event.Mouse {
+        let top = view.top orelse return none
+        let y   = event.y - top
+        if (y < 0) or (y >= terminal.h) then return none
+        return some(Event.Mouse(kind = event.kind, button = event.button, x = event.x, y = y, mods = event.mods))
+    }
+    return some(event)
+}
+
+fn parse_next(terminal: *mut Terminal, last: bool) -> Parsed {
+    let unread = terminal.input.slice(terminal.in_at, terminal.in_end)
+    return if terminal.pasting then paste_text(unread, 0, last) else parse(unread, last)
+}
+
+// byte_count bytes of the input made event; 0 bytes: they are a cut sequence, more must come. No event: bytes to
+// skip. A key event's phase is kitty's event type (a press when the terminal does not say), and base the key's own
+// code, which a key's text (kitty's every-key mode) may differ from: held keys go by it.
+struct Parsed { byte_count: int, event: ?Event, phase: KeyPhase, base: u32 }
+
+// A key's press, its repeat while held, or its release, as kitty's protocol tells them apart.
+enum KeyPhase { Press, Repeat, Release }
+
+fn Parsed(byte_count: int, event: ?Event) -> Parsed {
+    return Parsed.with_fields(byte_count = byte_count, event = event, phase = KeyPhase.Press, base = 0)
+}
+
+fn Parsed.key(consumed: int, code: u32, mods: collections::BitSet[Mod]) -> Parsed {
+    let event = some(Event.Key(code = code, mods = mods))
+    return Parsed.with_fields(byte_count = consumed, event = event, phase = KeyPhase.Press, base = code)
+}
+
+// a key with no modifier held
+fn Parsed.plain_key(consumed: int, code: u32) -> Parsed {
+    return Parsed.key(consumed, code, collections::BitSet[Mod].empty())
+}
+
+fn Parsed.skip(consumed: int) -> Parsed { return Parsed(byte_count = consumed, event = none) }
+
+// One event from the start of b. With last, nothing more is coming, so a cut sequence is taken as it is.
+fn parse(b: Slice[u8], last: bool) -> Parsed {
+    let lead = b[0]
+    if lead == {
+        0x1b => {
+            if len(b) == 1 {
+                return if last then Parsed.plain_key(1, KEY_ESC) else Parsed(byte_count = 0, event = none)
+            }
+            let second = b[1]
+            if second == c'[' { return csi(b, last) }
+            // the start of a kitty graphics answer, which took_kitty_reply takes once its end is there; with nothing
+            // more coming it was alt+_ and keys
+            if (second == c'_') and (not last) and ((len(b) == 2) or (b[2] == c'G')) {
+                return Parsed(byte_count = 0, event = none)
+            }
+            if second == c'O' {
+                if len(b) < 3 {
+                    return if last {
+                        Parsed.key(2, u32(c'O'), collections::BitSet.one(Mod.Alt))
+                    } else {
+                        Parsed(byte_count = 0, event = none)
+                    }
+                }
+                let key_code = final_key(b[2])
+                if key_code == 0 then return Parsed.skip(3)
+                return Parsed.plain_key(3, key_code)
+            }
+            // alt and a key: esc before it
+            let inner = parse(b.slice(1, len(b)), last)
+            if inner.byte_count == 0 then return inner
+            if let event = inner.event {
+                if event as Event.Key {
+                    let mut alt = Parsed.key(inner.byte_count + 1, event.code, event.mods.with(Mod.Alt))
+                    set alt.base = inner.base
+                    return alt
+                }
+            }
+            return Parsed.skip(1)
+        }
+        c'\r', c'\n'     => return Parsed.plain_key(1, KEY_ENTER)
+        c'\t'            => return Parsed.plain_key(1, KEY_TAB)
+        c'\x7f', c'\x08' => return Parsed.plain_key(1, KEY_BACKSPACE)
+        0                => return Parsed.key(1, u32(c' '), collections::BitSet.one(Mod.Ctrl))
+        else             => {}
+    }
+    if lead < c'\x1b' then return Parsed.key(1, u32(lead) + 96, collections::BitSet.one(Mod.Ctrl))
+    if lead < c' ' then return Parsed.key(1, u32(lead) + 64, collections::BitSet.one(Mod.Ctrl))
+    // text: one code point, its bytes all there
+    let need = if lead < 0x80 then 1 else if lead < 0xE0 then 2 else if lead < 0xF0 then 3 else 4
+    if len(b) < need {
+        if not last then return Parsed(byte_count = 0, event = none)
+        return Parsed.skip(len(b))
+    }
+    let decoded = utf8::decode(Str.from_bytes(b.slice(0, need)), 0)
+    return Parsed.plain_key(max(decoded.size, 1), decoded.code_point)
+}
+
+// esc [ params final: keys, SGR mouse, paste
+fn csi(b: Slice[u8], last: bool) -> Parsed {
+    let final_at = {
+        let mut cursor = 2
+        while (cursor < len(b)) and ((b[cursor] < 0x40) or (b[cursor] > 0x7E)) { set cursor += 1 }
+        cursor
+    }
+    if final_at == len(b) {
+        if last then return Parsed.key(2, u32(c'['), collections::BitSet.one(Mod.Alt))
+        return Parsed(byte_count = 0, event = none)
+    }
+    let fin      = b[final_at]
+    let consumed = final_at + 1
+    // focus reporting: esc [ I in, esc [ O out
+    if (final_at == 2) and ((fin == c'I') or (fin == c'O')) {
+        return Parsed(byte_count = consumed, event = some(Event.Focus(fin == c'I')))
+    }
+    if (b[2] == c'<') and ((fin == c'M') or (fin == c'm')) { return mouse(b, 3, final_at, fin == c'm') }
+    // up to three fields split by ;, each its first number; after a : come kitty's sub-parameters: alternate keys in
+    // the first field (ignored), the event type in the second (1 press, 2 repeat, 3 release), more of the text's
+    // code points in the third (ignored)
+    let fields = {
+        let mut numbers = [3]int(fill = -1)
+        let mut field   = 0
+        let mut sub     = 0
+        let mut event   = 1
+        for j in 2..final_at {
+            let byte = b[j]
+            if (byte >= c'0') and (byte <= c'9') {
+                let digit = int(byte - c'0')
+                if (sub == 0) and (field < 3) {
+                    set numbers[field] = (if numbers[field] < 0 then 0 else numbers[field] * 10) + digit
+                } else if (sub == 1) and (field == 1) {
+                    set event = (event * 10) + digit
+                }
+            } else if byte == c';' {
+                set field += 1
+                set sub = 0
+            } else if byte == c':' {
+                set sub += 1
+                if (sub == 1) and (field == 1) {
+                    set event = 0
+                }
+            }
+        }
+        struct(numbers = numbers, event = event)
+    }
+    let phase = if fields.event == {
+        2    => KeyPhase.Repeat
+        3    => KeyPhase.Release
+        else => KeyPhase.Press
+    }
+    let mut parsed = csi_key(b, consumed, fin, fields.numbers, last)
+    set parsed.phase = phase
+    return parsed
+}
+
+// esc [ numbers fin as a key, or as the start of a paste; numbers as csi read them
+fn csi_key(b: Slice[u8], consumed: int, fin: u8, numbers: [3]int, last: bool) -> Parsed {
+    let mods = if numbers[1] >= 2 then mods_of(numbers[1]) else collections::BitSet[Mod].empty()
+    if fin == {
+        c'~' => {
+            if numbers[0] == 200 { return paste_text(b, consumed, last) }
+            // xterm's modifyOtherKeys: 27 ; mods ; code
+            if (numbers[0] == 27) and (numbers[2] >= 0) {
+                let code = legacy_code(numbers[2])
+                if code == 0 then return Parsed.skip(consumed)
+                return Parsed.key(consumed, code, mods)
+            }
+            let code = if (numbers[0] == 1) or (numbers[0] == 7) then KEY_HOME else tilde_key(numbers[0])
+            if code == 0 then return Parsed.skip(consumed)
+            return Parsed.key(consumed, code, mods)
+        }
+        c'u' => {
+            let base = legacy_code(numbers[0])
+            if base == 0 then return Parsed.skip(consumed)
+            // kitty's every-key mode sends the text a key types as a third field: shift+a types A
+            let mut key = Parsed.key(consumed, if numbers[2] >= 32 then u32(numbers[2]) else base, mods)
+            set key.base = base
+            return key
+        }
+        c'Z' => return Parsed.key(consumed, KEY_TAB, collections::BitSet.one(Mod.Shift))
+        else => {}
+    }
+    let code = final_key(fin)
+    if code == 0 then return Parsed.skip(consumed)
+    return Parsed.key(consumed, code, mods)
+}
+
+// A key number in kitty's or xterm's encoding as the code this module gives the key; 0 for one it has no code for.
+// Kitty numbers the keys that type no text from 57344 (in Unicode's private use area): the keypad's become the keys
+// they stand for, the rest (media keys, F13 and up, lone modifiers) are left out.
+fn legacy_code(number: int) -> u32 {
+    if number == {
+        c'\r', c'\n'     => return KEY_ENTER
+        c'\t'            => return KEY_TAB
+        c'\x7f', c'\x08' => return KEY_BACKSPACE
+        57399..=57408    => return u32(c'0') + u32(number - 57399)
+        57409            => return c'.'
+        57410            => return c'/'
+        57411            => return c'*'
+        57412            => return c'-'
+        57413            => return c'+'
+        57414            => return KEY_ENTER
+        57415            => return c'='
+        57416            => return c','
+        57417            => return KEY_LEFT
+        57418            => return KEY_RIGHT
+        57419            => return KEY_UP
+        57420            => return KEY_DOWN
+        57421            => return KEY_PGUP
+        57422            => return KEY_PGDOWN
+        57423            => return KEY_HOME
+        57424            => return KEY_END
+        57425            => return KEY_INSERT
+        57426            => return KEY_DELETE
+        57344..=63743    => return 0
+        else             => return u32(max(number, 0))
+    }
+}
+
+// xterm's modifier parameter: 1 + shift 1, alt 2, ctrl 4, meta 8 (taken as alt)
+fn mods_of(modifier_param: int) -> collections::BitSet[Mod] {
+    let bits = modifier_param - 1
+    let mods = collections::BitSet[Mod].from_bits(u64(bits & 7))
+    return if (bits & 8) != 0 then mods.with(Mod.Alt) else mods
+}
+
+fn final_key(fin: u8) -> u32 {
+    if fin == {
+        c'A' => return KEY_UP
+        c'B' => return KEY_DOWN
+        c'C' => return KEY_RIGHT
+        c'D' => return KEY_LEFT
+        c'H' => return KEY_HOME
+        c'F' => return KEY_END
+        else => {}
+    }
+    if (fin >= c'P') and (fin <= c'S') then return KEY_F1 + u32(fin - c'P')
+    return 0
+}
+
+fn tilde_key(number: int) -> u32 {
+    if number == {
+        2    => return KEY_INSERT
+        3    => return KEY_DELETE
+        4, 8 => return KEY_END
+        5    => return KEY_PGUP
+        6    => return KEY_PGDOWN
+        else => {}
+    }
+    if (number >= 11) and (number <= 15) then return KEY_F1 + u32(number - 11)
+    if (number >= 17) and (number <= 21) then return KEY_F1 + 5 + u32(number - 17)
+    if (number >= 23) and (number <= 24) then return KEY_F1 + 10 + u32(number - 23)
+    return 0
+}
+
+// esc [ < button ; x ; y M (press) or m (release)
+fn mouse(b: []u8, from: int, fin: int, released: bool) -> Parsed {
+    let numbers = {
+        let mut numbers = [3]int(fill = 0)
+        let mut field   = 0
+        for j in from..fin {
+            let byte = b[j]
+            if (byte >= c'0') and (byte <= c'9') {
+                if field < 3 {
+                    set numbers[field] = (numbers[field] * 10) + int(byte - c'0')
+                }
+            } else if byte == c';' {
+                set field += 1
+            }
+        }
+        numbers
+    }
+    let code = numbers[0]
+    // shift 4, alt 8, ctrl 16: Mod's order, two bits up
+    let mods   = collections::BitSet[Mod].from_bits(u64((code >> 2) & 7))
+    let button = code & 3
+    let mut kind = MouseKind.Down
+    if (code & 64) != 0 {
+        set kind = if (button & 1) == 0 then MouseKind.WheelUp else MouseKind.WheelDown
+    } else if (code & 32) != 0 {
+        set kind = if button == 3 then MouseKind.Move else MouseKind.Drag
+    } else if released {
+        set kind = MouseKind.Up
+    }
+    let event = Event.Mouse(
+        kind   = kind,
+        button = if button == 3 then 0 else button,
+        x      = max(numbers[1] - 1, 0),
+        y      = max(numbers[2] - 1, 0),
+        mods   = mods,
+    )
+    return Parsed(byte_count = fin + 1, event = some(event))
+}
+
+let PASTE_END = "\x1b[201~"
+
+// esc [ 200 ~ text esc [ 201 ~: the pasted text from b[from..] up to the paste's end, or with last as much of it as is there: whole code points,
+// and not the start of what may be the end marker, unless that is all there is
+fn paste_text(b: Slice[u8], from: int, last: bool) -> Parsed {
+    let text = Str.from_bytes(b.slice(from, len(b)))
+    if let end = text.index_of(PASTE_END) {
+        let event = if end == 0 then none else some(Event.Paste(text.slice(0, end)))
+        return Parsed(byte_count = from + end + PASTE_END.len(), event = event)
+    }
+    if not last then return Parsed(byte_count = 0, event = none)
+    let whole = {
+        let mut cut = text.len()
+        for k in 1..PASTE_END.len() {
+            if text.ends_with(PASTE_END.slice(0, k)) {
+                set cut = text.len() - k
+            }
+        }
+        set cut = whole_code_points(text, cut)
+        if cut == 0 then text.len() else cut
+    }
+    return Parsed(byte_count = from + whole, event = some(Event.Paste(text.slice(0, whole))))
+}
+
+// the end of the last whole code point in text[..end]
+fn whole_code_points(text: Str, end: int) -> int {
+    let bytes = text.as_bytes()
+    let mut start = end
+    while (start > 0) and ((end - start) < 4) {
+        set start -= 1
+        if utf8::is_start(bytes[start]) {
+            let lead = bytes[start]
+            let need = if lead < 0x80 then 1 else if lead < 0xE0 then 2 else if lead < 0xF0 then 3 else 4
+            return if (start + need) <= end then end else start
+        }
+    }
+    return end
+}
+
+// ---- held keys ----
+
+// how long a key counts as held after its press, and after a repeat, on a terminal that sends no releases: the
+// first repeat comes after the keyboard's delay (often half a second), the next ones a few hundredths apart
+let FIRST_HOLD  = 0.6
+let REPEAT_HOLD = 0.15
+
+// A key event of parsed noted in the terminal's keys down: a press or a repeat holds its key, a release lets it go.
+fn note_key(terminal: *mut Terminal, parsed: Parsed) {
+    if parsed.base == 0 then return
+    let code = if (parsed.base >= c'A') and (parsed.base <= c'Z') then parsed.base + 32 else parsed.base
+    let now  = terminal.now()
+    if parsed.phase != KeyPhase.Press {
+        set terminal.kitty_events = true
+    }
+    let found = terminal.keys_down.index_of_where({ down => down.code == code })
+    if parsed.phase == KeyPhase.Release {
+        if let at = found {
+            mut terminal.keys_down.swap_remove(at)
+        }
+        return
+    }
+    if let at = found {
+        // a terminal that does not tell repeats apart sends them as presses: one while the key still holds is one
+        let again = holding(terminal, terminal.keys_down[at], now)
+        set terminal.keys_down[at] = KeyDown(
+            code     = code,
+            at       = now,
+            repeated = (parsed.phase == KeyPhase.Repeat) or again,
+        )
+        return
+    }
+    let note = KeyDown(code = code, at = now, repeated = parsed.phase == KeyPhase.Repeat)
+    // keys whose hold ran out make room; with every slot held, the oldest goes
+    if not terminal.kitty_events {
+        let mut index = terminal.keys_down.len()
+        while index > 0 {
+            set index -= 1
+            if not holding(terminal, terminal.keys_down[index], now) {
+                mut terminal.keys_down.swap_remove(index)
+            }
+        }
+    }
+    if terminal.keys_down.len() == KEYS_DOWN_MAX {
+        mut terminal.keys_down.remove_at(0)
+    }
+    mut terminal.keys_down.try_push(note)
+}
+
+// whether a key noted down is still held at time now: until its release where the terminal sends them, else for a
+// while after its press or last repeat
+fn holding(terminal: *Terminal, down: KeyDown, now: f64) -> bool {
+    if terminal.kitty_events then return true
+    return (now - down.at) < (if down.repeated then REPEAT_HOLD else FIRST_HOLD)
+}

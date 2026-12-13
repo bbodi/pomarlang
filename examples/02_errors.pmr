@@ -1,0 +1,38 @@
+// 02_errors: error sets, T | E, Nothing | E, orelse return, and exhaustive enum matching.
+//
+// Run: pomar run examples/02_errors.pmr
+
+error EmptyInput
+error BadPort    { text: Str }
+error OutOfRange { port: int }
+error ConfigError = EmptyInput | BadPort | OutOfRange
+
+fn main() {
+    let cases = [4]Str["8080", "", "abc", "70000"]
+    for raw in cases {
+        let port = parse_port(raw) orelse err {
+            if err as ConfigError.{
+                EmptyInput => println("\"${raw}\" -> error: empty input")
+                BadPort    => println("\"${raw}\" -> error: not a number (${err.text})")
+                OutOfRange => println("\"${raw}\" -> error: port ${err.port} out of 1..65535")
+            }
+            continue
+        }
+        println("\"${raw}\" -> ok: port ${port}")
+    }
+
+    check_reserved(80) orelse err {
+        println("port 80 check: ${err}")
+    }
+}
+
+fn parse_port(text: Str) -> int | ConfigError {
+    if text.len() == 0 { return EmptyInput }
+    let value = text.parse_int() orelse return BadPort(text = text)
+    if (value < 1) or (value > 65535) { return OutOfRange(port = value) }
+    return value
+}
+
+fn check_reserved(port: int) -> Nothing | OutOfRange {
+    if port < 1024 { return OutOfRange(port = port) }
+}

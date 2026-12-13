@@ -1,0 +1,164 @@
+// ---- slider and stepper ----
+
+// A slider for *value between low and high, drawn as a track on r's middle row with a knob at the value.
+// Returns true when *value changed.
+// While it has the focus, left and right (h, l) move by step, shift+left and shift+right, pgup and pgdown by big,
+// and home and end go to low and high. A click on the track puts the value there, and a drag that starts on it
+// follows the pointer. A value it sets is low plus a whole number of steps, kept between low and high.
+// step 0 or less moves by a hundredth of the range and sets values without rounding; big 0 or less is ten steps.
+// style is the part of the track up to the knob and the knob, and track the rest: by default the theme's text and
+// muted.
+pub fn slider(
+    frame: *mut Frame,
+    r:     Rect,
+    value: *mut f64,
+    low:   f64,
+    high:  f64,
+    step:  f64,
+    big:   f64    = 0.0,
+    style: ?Style = none,
+    track: ?Style = none,
+) -> bool {
+    let style   = style orelse frame.theme.text
+    let track   = track orelse frame.theme.muted
+    let id      = frame.ids
+    let focused = focusable(mut frame, r)
+    let was     = *value
+    let span    = high - low
+    let unit    = if step > 0.0 then step else span / 100.0
+    let jump    = if big  > 0.0 then big  else unit * 10.0
+    let row     = Rect(x = r.x, y = r.y + (r.h / 2), w = r.w, h = 1)
+    let moved   = {
+        let mut moved: ?f64 = none
+        if focused {
+            if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+                set moved = some(*value - unit)
+            } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+                set moved = some(*value + unit)
+            } else if pressed(mut frame, Key.Left, shift = true) or pressed(mut frame, Key.PageDown) {
+                set moved = some(*value - jump)
+            } else if pressed(mut frame, Key.Right, shift = true) or pressed(mut frame, Key.PageUp) {
+                set moved = some(*value + jump)
+            } else if pressed(mut frame, Key.Home) {
+                set moved = some(low)
+            } else if pressed(mut frame, Key.End) {
+                set moved = some(high)
+            }
+        }
+        if (moved == none) and (not frame.used) and (r.w > 0) {
+            if let event = frame.event {
+                if event as Event.Mouse {
+                    let down = (event.kind == MouseKind.Down) and (event.button == 0) and contains(r, event.x, event.y)
+                    if down {
+                        set frame.terminal.slider_drag = some(id)
+                    }
+                    let drag = (event.kind == MouseKind.Drag) and
+                        (event.button == 0) and
+                        focused and
+                        (frame.terminal.slider_drag == some(id))
+                    if down or drag {
+                        let along      = if r.w > 1 then f64(clamp(event.x - r.x, 0, r.w - 1)) / f64(r.w - 1) else 0.0
+                        set moved      = some(low + (along * span))
+                        set frame.used = true
+                    }
+                }
+            }
+        }
+        moved
+    }
+    if let target = moved {
+        set *value = snapped(target, low, high, step)
+    }
+    if row.w > 0 {
+        let along = if span > 0.0 then clamp((*value - low) / span, 0.0, 1.0) else 0.0
+        let knob  = int(round(along * f64(row.w - 1)))
+        for i in 0..row.w {
+            if i < knob {
+                set_cell_in(mut frame, row.x + i, row.y, 0x2501, style, row)
+            } else if i > knob {
+                set_cell_in(mut frame, row.x + i, row.y, 0x2500, track, row)
+            }
+        }
+        set_cell_in(
+            mut frame,
+            row.x + knob,
+            row.y,
+            0x25CF,
+            if focused then style.bold().reverse() else style.bold(),
+            row,
+        )
+    }
+    return *value != was
+}
+
+// target as low plus a whole number of steps (none when step is 0 or less), kept between low and high
+fn snapped(target: f64, low: f64, high: f64, step: f64) -> f64 {
+    let stepped = if step > 0.0 then low + (round((target - low) / step) * step) else target
+    return clamp(stepped, min(low, high), max(low, high))
+}
+
+// A number with a button on each side, [-] 12 [+], for *value between low and high. Returns true when *value
+// changed.
+// A click on [-] or [+] takes step off or adds it, and so does the wheel over r. While it has the focus, left and
+// down (h, j, -) take step off and right and up (l, k, +) add it, ten steps with shift, and home and end go to low
+// and high. The number is drawn in the middle in style (the theme's text by default), reversed while the stepper has
+// the focus.
+// cost: the number's text in allocator; scratch remains until the allocator is reset or freed
+pub fn stepper(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    value:     *mut int,
+    low:       int,
+    high:      int,
+    step:  int    = 1,
+    style: ?Style = none,
+) -> bool {
+    let style   = style orelse frame.theme.text
+    let focused = focusable(mut frame, r)
+    let was     = *value
+    let minus   = Rect(x = r.x, y = r.y, w = min(3, r.w), h = 1)
+    let plus    = Rect(x = max((r.x + r.w) - 3, r.x), y = r.y, w = min(3, r.w), h = 1)
+    let change  = {
+        let mut change = 0
+        if clicked(mut frame, minus) {
+            set change = 0 - step
+        } else if clicked(mut frame, plus) {
+            set change = step
+        } else if focused {
+            if pressed(mut frame, Key.Left) or
+                pressed(mut frame, Key.Down) or
+                pressed(mut frame, Key.H) or
+                pressed(mut frame, Key.J) or
+                pressed(mut frame, Key.Minus) {
+                set change = 0 - step
+            } else if pressed(mut frame, Key.Right) or
+                pressed(mut frame, Key.Up) or
+                pressed(mut frame, Key.L) or
+                pressed(mut frame, Key.K) or
+                pressed(mut frame, Key.Plus) {
+                set change = step
+            } else if pressed(mut frame, Key.Left, shift = true) or pressed(mut frame, Key.Down, shift = true) {
+                set change = -10 * step
+            } else if pressed(mut frame, Key.Right, shift = true) or pressed(mut frame, Key.Up, shift = true) {
+                set change = 10 * step
+            } else if pressed(mut frame, Key.Home) {
+                set change = low - *value
+            } else if pressed(mut frame, Key.End) {
+                set change = high - *value
+            }
+        }
+        if change == 0 {
+            set change = (0 - wheel(mut frame, r)) * step
+        }
+        change
+    }
+    set *value = clamp(*value + change, min(low, high), max(low, high))
+    let number = fmt(mut allocator, "${*value}")
+    put_in(mut frame, minus.x, r.y, "[-]", style, minus)
+    put_in(mut frame, plus.x, r.y, "[+]", style, plus)
+    let middle = Rect(x = minus.x + minus.w, y = r.y, w = max(plus.x - (minus.x + minus.w), 0), h = 1)
+    let look   = if focused then style.reverse() else style
+    put_in(mut frame, middle.x + max((middle.w - str_width(number)) / 2, 0), r.y, number, look, middle)
+    return *value != was
+}

@@ -1,0 +1,166 @@
+import "std/os"
+import "std/path"
+
+// ---- file picker ----
+
+// A folder being browsed: where it is, the selection in it, and the extension that files must have.
+// Make one with FileState(...) where it lasts, in the program's state.
+// The folder and its listing are copied into buffers that the state owns, so it is fine to pass in strings
+// from a frame's arena. The listing is read again when the folder changes, and when file_refresh is called.
+pub struct FileState {
+    // the folder, the extension and the entries (one a line: "../", then folders with a trailing "/", then files),
+    // overwritten in place, in buffers of a fixed size that never grow
+    dir:        String,
+    ext:        String,
+    listing:    String,
+    pub list:   ListState,
+    pub hidden: bool,
+}
+
+// A picker in folder dir that shows the files whose names end in ext (for example ".pmr"). An ext of "" shows
+// every file. Folders are always shown.
+// Names that start with a dot are hidden unless hidden is set. dir and ext are copied, so strings from a frame's
+// arena are fine.
+// room is the size of the listing's buffer. A folder whose names do not fit in it shows the folders and files that
+// fit, folders first.
+// panics: the folder's path does not fit in its 4096 byte buffer
+// cost: three buffers in allocator that never grow: 4096 bytes for the path, room bytes for the listing, and at least 16 bytes for ext; scratch remains until the allocator is reset or freed
+pub fn FileState(
+    allocator: *mut mem::Allocator,
+    dir:       Str,
+    ext:    Str  = "",
+    hidden: bool = false,
+    room:   int  = 1024 * 1024,
+) -> FileState {
+    let mut state = FileState.with_fields(
+        dir     = String.with_cap(mut allocator, 4096),
+        ext     = String.with_cap(mut allocator, max(ext.len(), 16)),
+        listing = String.with_cap(mut allocator, max(room, 4)),
+        list    = ListState(),
+        hidden  = hidden,
+    )
+    mut state.ext.push_str(mut allocator, ext)
+    file_go(&mut state, mut allocator, dir)
+    return state
+}
+
+// The folder the picker is in. The Str is valid until the picker moves to another folder.
+pub fn file_dir(state: *FileState) -> Str { return state.dir.as_str() }
+
+// The extension that files must have to be shown, or "" for any file.
+pub fn file_ext(state: *FileState) -> Str { return state.ext.as_str() }
+
+// Moves the picker to folder dir, reads its listing and selects the first entry.
+// panics: the folder's path does not fit in its buffer
+pub fn file_go(state: *mut FileState, allocator: *mut mem::Allocator, dir: Str) {
+    // a copy first: dir may point into state.dir
+    let clean = clone(mut allocator, path::clean(mut allocator, dir))
+    set_text(mut allocator, &mut state.dir, clean, clean.len())
+    set state.list = ListState()
+    file_refresh(mut state, mut allocator)
+}
+
+// Reads the current folder again. Call it when the program knows that files came or went.
+// The selection stays where it is.
+// If the folder cannot be read, the listing holds only "../", so the picker can still go up.
+pub fn file_refresh(state: *mut FileState, allocator: *mut mem::Allocator) {
+    let dir        = state.dir.as_str()
+    let has_parent = file_above(mut allocator, dir) != path::clean(mut allocator, dir)   // not a root: "/", "C:\"
+    // a folder that cannot be read still lets the picker go up
+    let list = os::read_dir(mut allocator, dir) orelse {
+        set_text(mut allocator, &mut state.listing, "../\n", 4)
+        return
+    }
+    set_text(mut allocator, &mut state.listing, if has_parent then "../\n" else "", 0)
+    for pass in 0..2 {
+        for entry in list {
+            if (entry.is_dir != (pass == 0)) or (not shown_entry(state, entry)) then continue
+            // the buffer never grows: what does not fit is left out
+            if (state.listing.len() + entry.name.len() + 2) > state.listing.cap() then continue
+            mut state.listing.push_str(mut allocator, entry.name)
+            mut state.listing.push_str(mut allocator, if entry.is_dir then "/\n" else "\n")
+        }
+    }
+}
+
+fn shown_entry(state: *FileState, entry: os::DirEntry) -> bool {
+    if (not state.hidden) and entry.name.starts_with(".") then return false
+    if (not entry.is_dir) and (state.ext.len() > 0) and (state.ext != path::ext(entry.name)) then return false
+    // a name with a line break would split in two
+    return not has_newline(entry.name)
+}
+
+// target set to content, with room for room bytes: in place when they fit, else in a buffer twice as big where the old one is
+fn set_text(allocator: *mut mem::Allocator, target: *mut String, content: Str, room: int) {
+    assert(max(room, content.len()) <= target.cap(), "file picker storage is full")
+    mut target.clear()
+    mut target.push_str(mut allocator, content)
+}
+
+fn has_newline(text: Str) -> bool {
+    for byte in text.as_bytes() { if byte == c'\n' then return true }
+    return false
+}
+
+// the folder above dir: "a/b" is "a", a root ("/", "C:\") stays itself, "a" is "."
+fn file_above(allocator: *mut mem::Allocator, dir: Str) -> Str {
+    return path::clean(mut allocator, path::join(mut allocator, dir, ".."))
+}
+
+// Draws the folder's path on the first row of r, and the folder's entries in the rows under it.
+// Returns the path of a file once, in the frame where the file is picked, and none in every other frame.
+// When the picker has the focus, the keys of list move the selection. Enter or right (l) goes into the selected
+// folder, or picks the selected file. Left (h) and backspace go up to the parent folder. A click selects an entry.
+// panics: the path of the new folder does not fit in its buffer
+// cost: the entry names and the returned path in allocator; scratch remains until the allocator is reset or freed, so copy the path to keep it
+pub fn file_picker(frame: *mut Frame, allocator: *mut mem::Allocator, r: Rect, state: *mut FileState) -> ?Str {
+    if (r.h < 2) or (r.w <= 0) then return none
+    let parts = rows(mut allocator, r, [Size.Len(1), Size.Fill(1)])
+    text(mut frame, parts[0], state.dir.as_str(), style = frame.theme.strong)
+    let name_count = {
+        let mut name_count = 0
+        for part in split_byte(state.listing, c'\n') {
+            if part.len() > 0 {
+                set name_count += 1
+            }
+        }
+        name_count
+    }
+    let names = {
+        let mut names = Array[Str].with_cap(mut allocator, max(name_count, 1))
+        for part in split_byte(state.listing, c'\n') {
+            if part.len() > 0 {
+                mut names.push(mut allocator, part)
+            }
+        }
+        names
+    }
+    let focused = next_focused(frame, parts[1])
+    let entered = list(mut frame, mut allocator, parts[1], names, &mut state.list)
+    if name_count == 0 then return none
+    let mut open_it = entered
+    if focused {
+        if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) or pressed(mut frame, Key.Backspace) {
+            file_go(mut state, mut allocator, file_above(mut allocator, state.dir))
+            again(mut frame)
+            return none
+        }
+        if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+            set open_it = true
+        }
+    }
+    if not open_it then return none
+    let name = names[clamp(state.list.sel, 0, name_count - 1)]
+    if name == "../" {
+        file_go(mut state, mut allocator, file_above(mut allocator, state.dir))
+        again(mut frame)
+        return none
+    }
+    // folders end in "/"
+    if name.ends_with("/") {
+        file_go(mut state, mut allocator, path::join(mut allocator, state.dir, name.slice(0, name.len() - 1)))
+        again(mut frame)
+        return none
+    }
+    return some(path::join(mut allocator, state.dir, name))
+}

@@ -1,0 +1,31 @@
+// A web program with JS of its own: page/page.pmr names page/page.mjs with #js_source.
+//   pomar build . --target web -o site    then serve site/ and open index.html
+import "std/web"
+import "./page"
+
+struct Clicks { shown: int }
+
+#alloc fn main() {
+    let mut setup_arena = #alloc mem::Arena.create(64 * mem::KB, name = "setup")
+    let mut setup       = mut setup_arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame")
+    let greeting = "Hello from pomar"
+    println(greeting)
+    page::say(greeting)
+    let language = page::language(&mut setup)
+    page::say(fmt(&mut setup, "Your browser's language is ${language}."))
+    let mut clicks = Clicks(shown = 0)
+    #alloc web::run(&mut clicks, &mut frame_arena, frame)
+}
+
+// JS cannot call into the program (pomar has no exports yet), so a click reaches it as a count the
+// library keeps, which the program reads each frame.
+fn frame(clicks: *mut Clicks, allocator: *mut mem::Allocator, elapsed: f64) -> bool {
+    let count = page::clicks()
+    if count != clicks.shown {
+        set clicks.shown = count
+        page::set_label(fmt(mut allocator, "Clicked ${count} times"))
+    }
+    // under node there is no canvas and nothing to click: one frame, then main returns
+    return web::Size.canvas().w > 0
+}

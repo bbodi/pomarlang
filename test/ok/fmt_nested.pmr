@@ -1,0 +1,109 @@
+// fmt/print arguments that are themselves fmt calls or calls returning a String: they are
+// evaluated before the output sink is chosen, so none of them can steal or end it.
+struct P { x: int, y: f64, name: Str }
+
+fn angled(allocator: *mut mem::Allocator, x: int)    -> String { return fmt(mut allocator, "<", x, ">") }
+fn wrap  (allocator: *mut mem::Allocator, text: Str) -> String { return fmt(mut allocator, "[", text, "]") }
+fn twice(allocator: *mut mem::Allocator, x: int) -> String {
+    return fmt(mut allocator, angled(mut allocator, x), angled(mut allocator, x + 1))
+}
+fn shout(allocator: *mut mem::Allocator, text: Str) -> String {
+    return fmt(mut allocator, wrap(mut allocator, fmt(mut allocator, text)), "!")
+}
+fn noisy(allocator: *mut mem::Allocator, x: int) -> String {
+    println("noisy ", x)
+    return fmt(mut allocator, "n", x)
+}
+fn desc(allocator: *mut mem::Allocator, point: *P) -> String {
+    return fmt(mut allocator, point.x, ":", Fixed.from(point.y, 2), ":", point.name)
+}
+
+#alloc fn main() {
+    let mut memory_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory        = mut memory_arena.allocator()
+    let mut scratch_arena = #alloc mem::Arena.create(1 * mem::MB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+
+    // one level
+    println(fmt(&mut memory, 5))
+    println("a ", fmt(&mut memory, 1), " b")
+    println("c ", angled(&mut memory, 3))
+    let nested_one = fmt(&mut memory, "c ", fmt(&mut memory, 1))
+    println(nested_one, "|", len(nested_one))
+    let nested_call = fmt(&mut memory, "c ", angled(&mut memory, 8))
+    println(nested_call, "|", len(nested_call))
+    // two and three deep
+    println(fmt(&mut memory, "x", fmt(&mut memory, "y", 9)))
+    println(fmt(&mut memory, "x", fmt(&mut memory, "y", fmt(&mut memory, "z", 9))))
+    let deep = fmt(
+        &mut memory,
+        "1",
+        fmt(&mut memory, "2", fmt(&mut memory, "3", fmt(&mut memory, "4", fmt(&mut memory, "5", 6)))),
+    )
+    println(deep, " ", len(deep))
+    // a call that returns a String, next to other arguments
+    println(5, " ", angled(&mut memory, 7))
+    println(angled(&mut memory, 1), " ", angled(&mut memory, 2), " ", angled(&mut memory, 3))
+    let mixed_one = fmt(&mut memory, 5, " ", angled(&mut memory, 7))
+    println(mixed_one, "|", len(mixed_one))
+    let mixed_many = fmt(&mut memory, 1, " ", 2.5, " ", "str", " ", angled(&mut memory, 4), " ", true)
+    println(mixed_many, "|", len(mixed_many))
+    println(twice(&mut memory, 10), " ", shout(&mut memory, "hey"), " ", wrap(&mut memory, shout(&mut memory, "a")))
+    // mixed: ints, floats, Str, bool, hex, precision, nested fmt, calls
+    let point = P(x = 3, y = 1.5, name = "pp")
+    println(
+        255,
+        " ",
+        Fixed.from(2.26, 1),
+        " ",
+        "s",
+        " ",
+        Hex.from(255),
+        " ",
+        fmt(&mut memory, "(", point.y, ")"),
+        " ",
+        desc(&mut memory, point),
+    )
+    println(Fixed.from(3.14159, 3), " ", fmt(&mut memory, Fixed.from(2.56, 1)), " ", true)
+    // a nested fmt as the only argument, as the format, braces escaped
+    println("{", fmt(&mut memory, "{", 4, "}"), "} ", fmt(&mut memory, "}{"))
+    println(fmt(&mut memory, "lit ", 1))
+    // an argument that prints: its line comes first, then the line it belongs to
+    println("got ", noisy(&mut memory, 1), " ", noisy(&mut memory, 2))
+    // inside loops
+    let mut acc = 0
+    for i in 0..5 {
+        let text = fmt(&mut memory, i, "-", fmt(&mut memory, fmt(&mut memory, i * i)))
+        set acc += len(text)
+        println(i, " ", angled(&mut memory, i), " ", fmt(&mut memory, text, angled(&mut memory, acc)))
+    }
+    let mut count = 0
+    while count < 3 {
+        println(fmt(&mut memory, "w", count, twice(&mut memory, count)))
+        set count += 1
+    }
+    // made in an arena that dies, and kept past it through clone
+    let mut kept: Str = ""
+    let a = fmt(&mut scratch, fmt(&mut scratch, "a", fmt(&mut scratch, "b", 1)))
+    println(a, " ", angled(&mut scratch, len(a)))
+    set kept = clone(&mut memory, fmt(&mut scratch, a, " ", angled(&mut scratch, 9)))
+    let b    = fmt(&mut scratch, "in", fmt(&mut scratch, "ner", angled(&mut scratch, 2)))
+    println(b)
+    mut scratch_arena.free_all()
+    println("kept ", kept)
+    for i in 0..3 {
+        let text = fmt(&mut scratch, i, angled(&mut scratch, i))
+        println("arena ", text, " ", fmt(&mut scratch, len(text)))
+        mut scratch_arena.free_all()
+    }
+    // the string many calls long: crosses the String's growth
+    let big = fmt(
+        &mut memory,
+        twice(&mut memory, 1000),
+        twice(&mut memory, 2000),
+        twice(&mut memory, 3000),
+        fmt(&mut memory, twice(&mut memory, 4000), twice(&mut memory, 5000)),
+    )
+    println(len(big), " ", big)
+    println("end")
+}

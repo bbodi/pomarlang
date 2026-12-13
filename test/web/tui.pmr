@@ -1,0 +1,35 @@
+// Run by test/web.sh: std/tui on the page's terminal (tui.mjs gives it a stand-in for xterm.js), and under node,
+// where there is no terminal.
+import "std/tui"
+import "std/web"
+
+struct App {
+    terminal: *mut tui::Terminal,
+    typed:    int,
+}
+
+#alloc fn main() {
+    let mut setup_arena = #alloc mem::Arena.create(4 * mem::MB, name = "setup")
+    let mut setup       = mut setup_arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(mem::MB, name = "frame")
+    let own terminal    = tui::Terminal.open(&mut setup, max_width = 40, max_height = 8) orelse err {
+        println("no terminal: ", err.why)
+        return
+    }
+    println("colors ", tui::colors(&terminal) == tui::Colors.Rgb)
+    let mut app = App(terminal = &mut terminal, typed = 0)
+    #alloc web::run(&mut app, &mut frame_arena, frame)
+    tui::close(own terminal)
+}
+
+// one poll a frame: the page's input comes between frames
+fn frame(app: *mut App, allocator: *mut mem::Allocator, elapsed: f64) -> bool {
+    let mut frame = tui::Frame(mut allocator, mut app.terminal, wait = some(0.0))
+    if tui::pressed(&mut frame, tui::Key.Q) then return false
+    if tui::typed(&mut frame) != none {
+        set app.typed += 1
+    }
+    tui::text(&mut frame, frame.area, fmt(mut allocator, "typed ${app.typed}"))
+    tui::show(&mut frame)
+    return true
+}

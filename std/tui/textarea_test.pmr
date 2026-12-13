@@ -1,0 +1,349 @@
+// text areas on a headless terminal: selection, the clipboard, word moves, unwrapped lines, growth, styled lines
+
+let AREA = Rect(x = 0, y = 0, w = 20, h = 4)
+
+// one frame per key (the first one with no event, so the area takes the focus), each drawn by body, then shown
+fn press(allocator: *mut mem::Allocator, terminal: *mut Terminal, keys: []Str, body: #block(frame: *mut Frame)) {
+    let mut first = Frame(mut allocator, mut terminal)
+    body(&mut first)
+    show(&mut first)
+    for key in keys {
+        feed(mut terminal, key)
+        let mut frame = Frame(mut allocator, mut terminal)
+        body(&mut frame)
+        show(&mut frame)
+    }
+}
+
+// the shown cells of row y from x that are reversed, as text
+fn reversed(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str {
+    let mut out = String.with_cap(mut allocator, terminal.w * 4)
+    for x in 0..terminal.w {
+        let cell = terminal.front[(y * terminal.w) + x]
+        if cell.attrs.has(Attr.Reverse) {
+            utf8::encode(&mut out, mut allocator, cell.code_point)
+        }
+    }
+    return out.as_str()
+}
+
+fn text_of(allocator: *mut mem::Allocator, text: Str) -> String {
+    let mut out = String.with_cap(mut allocator, 64)
+    mut out.push_str(mut allocator, text)
+    return out
+}
+
+// a mouse event at the cell x, y: code 0 down, 32 a drag, and up with release
+fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release: bool = false) -> Str {
+    return fmt(mut allocator, "\x1b[<${code};${x + 1};${y + 1}${if release then "m" else "M"}").as_str()
+}
+
+#alloc fn test_shift_arrows_select_and_typing_replaces() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "select")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "hello world")
+    let mut state    = TextareaState(&mut memory)
+    let back = "\x1b[1;2D"
+    press(&mut memory, &mut terminal, [back, back, back, back, back], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(reversed(&mut memory, &terminal, 0) == "world")
+    press(&mut memory, &mut terminal, ["X"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "hello X")
+    assert(reversed(&mut memory, &terminal, 0) == "")
+    press(&mut memory, &mut terminal, ["\x1a"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "hello world")
+    press(&mut memory, &mut terminal, ["\x19"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "hello X")
+    // shift+home selects to the row's start, and backspace deletes it all
+    press(&mut memory, &mut terminal, ["\x1b[1;2H", "\x7f"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "")
+    close(own terminal)
+}
+
+#alloc fn test_copy_cut_and_paste_over_the_selection() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "clipboard")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "one two")
+    let mut state    = TextareaState(&mut memory)
+    let mut copies   = 0
+    // copy all, then paste it at the end
+    press(&mut memory, &mut terminal, ["\x1b[1;2H", "\x03"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        if let copy = state.copied() {
+            assert(copy == "one two")
+            set copies += 1
+        }
+    })
+    assert(copies == 1)
+    assert(text == "one two")
+    press(&mut memory, &mut terminal, ["\x1b[F", "\x16"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "one twoone two")
+    // select "two" back from the end and cut it; undo brings it back
+    press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x1b[1;2D", "\x1b[1;2D", "\x18"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "one twoone ")
+    assert(state.clip == "two")
+    press(&mut memory, &mut terminal, ["\x1a"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "one twoone two")
+    // a paste over a selection replaces it
+    press(&mut memory, &mut terminal, ["\x1b[F", "\x1b[1;2H", "\x16"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "two")
+    press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x1b[200~ab\ncd\x1b[201~"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "twab\ncd")
+    close(own terminal)
+}
+
+#alloc fn test_mouse_drag_selects() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "drag")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "abcdef\nghij")
+    let mut state    = TextareaState(&mut memory)
+    let down = sgr_mouse(&mut memory, 0, 1, 0)
+    let drag = sgr_mouse(&mut memory, 32, 2, 1)
+    let up   = sgr_mouse(&mut memory, 0, 2, 1, release = true)
+    press(&mut memory, &mut terminal, [down, drag, up], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    // the line break is selected too: one reversed cell after the first row's text
+    assert(reversed(&mut memory, &terminal, 0) == "bcdef ")
+    assert(reversed(&mut memory, &terminal, 1) == "gh")
+    press(&mut memory, &mut terminal, ["\x18"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "aij")
+    assert(state.clip == "bcdef\ngh")
+    close(own terminal)
+}
+
+#alloc fn test_without_state_nothing_is_selected_or_copied() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "no state")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "abc")
+    let mut left     = 0
+    // shift+left and ctrl+c are the program's to read
+    press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x03"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text)
+        if not taken(frame) and (frame.event != none) {
+            set left += 1
+        }
+    })
+    assert(left == 2)
+    assert(reversed(&mut memory, &terminal, 0) == "")
+    close(own terminal)
+}
+
+#alloc fn test_ctrl_arrows_move_and_delete_by_words() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "words")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "foo.bar baz_qux")
+    let mut state    = TextareaState(&mut memory)
+    // from the end: back to baz_qux, then to bar; type there
+    press(&mut memory, &mut terminal, ["\x1b[1;5D", "\x1b[1;5D", "!"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == "foo.!bar baz_qux")
+    // shift+ctrl+right selects to the end of the word
+    press(&mut memory, &mut terminal, ["\x1b[1;6C"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(reversed(&mut memory, &terminal, 0) == "bar")
+    // back to bar: ctrl+delete takes it, and ctrl+backspace what is before it up to a word's start
+    press(&mut memory, &mut terminal, ["\x1b[1;5D", "\x1b[3;5~", "\x1b[127;5u"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+    })
+    assert(text == " baz_qux")
+    close(own terminal)
+}
+
+// the shown text of row y
+fn row_text(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str {
+    let screen = dump(terminal, mut allocator)
+    for i, line in screen.lines_collect(mut allocator) {
+        if i == y then return line
+    }
+    return ""
+}
+
+#alloc fn test_unwrapped_lines_scroll_sideways() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "unwrapped")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "short\n0123456789abcdef")
+    let mut state    = TextareaState(&mut memory)
+    let narrow = Rect(x = 0, y = 0, w = 8, h = 3)
+    let mut cursor_x = 0
+    press(&mut memory, &mut terminal, [], { mut frame =>
+        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        set cursor_x = frame.cursor_x
+    })
+    // the cursor at the end of the long line: its last 7 characters show, then the cursor
+    assert(row_text(&mut memory, &terminal, 0) == "")
+    assert(row_text(&mut memory, &terminal, 1) == "9abcdef")
+    assert(cursor_x == 7)
+    // left keeps the scroll while the cursor is in view
+    press(&mut memory, &mut terminal, ["\x1b[D", "\x1b[D", "\x1b[D"], { mut frame =>
+        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        set cursor_x = frame.cursor_x
+    })
+    assert(row_text(&mut memory, &terminal, 1) == "9abcdef")
+    assert(cursor_x == 4)
+    // a click in the scrolled row lands on the character shown there
+    press(&mut memory, &mut terminal, [sgr_mouse(&mut memory, 0, 2, 1), "X"], { mut frame =>
+        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+    })
+    assert(text == "short\n0123456789aXbcdef")
+    // home scrolls back to the start
+    press(&mut memory, &mut terminal, ["\x1b[H"], { mut frame =>
+        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        set cursor_x = frame.cursor_x
+    })
+    assert(row_text(&mut memory, &terminal, 0) == "short")
+    assert(row_text(&mut memory, &terminal, 1) == "01234567")
+    assert(cursor_x == 0)
+    close(own terminal)
+}
+
+#alloc fn test_unwrapped_without_state_keeps_the_cursor_at_the_edge() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "unwrapped, no state")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "0123456789abcdef")
+    let narrow = Rect(x = 0, y = 0, w = 8, h = 3)
+    press(&mut memory, &mut terminal, ["\x1b[D", "\x1b[D", "\x1b[D"], { mut frame =>
+        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false)
+    })
+    assert(row_text(&mut memory, &terminal, 0) == "6789abcd")
+    close(own terminal)
+}
+
+#alloc fn test_growth_past_the_capacity_only_with_grow() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "growth")
+    let mut memory   = mut arena.allocator()
+    let mut lasting  = #alloc mem::Arena.create(65536, name = "growth text")
+    let mut keep     = mut lasting.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut capped   = String.with_cap(&mut keep, 4)
+    let mut growing  = String.with_cap(&mut keep, 4)
+    let paste = "\x1b[200~abcdefgh\x1b[201~"
+    // without grow, the paste stops at the capacity
+    press(&mut memory, &mut terminal, ["a", "b", paste], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut capped)
+    })
+    assert(capped == "abab")
+    assert(capped.cap() == 4)
+    close(own terminal)
+    let own other = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    press(&mut memory, &mut other, ["a", "b", paste, "!"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
+    })
+    assert(growing == "ababcdefgh!")
+    assert(growing.cap() >= growing.len())
+    // undo and redo work on the grown text
+    press(&mut memory, &mut other, ["\x1a", "\x1a", "\x19"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
+    })
+    assert(growing == "ababcdefgh")
+    close(own other)
+}
+
+// the first three bytes of text red, the rest plain
+fn red_start(allocator: *mut mem::Allocator, text: Str) -> Array[Span] {
+    let cut = min(3, text.len())
+    let mut spans = Array[Span].with_cap(mut allocator, 2)
+    mut spans.push(mut allocator, span(text.slice(0, cut), style = Style().fg(RED)))
+    mut spans.push(mut allocator, span(text.slice(cut, text.len())))
+    return spans
+}
+
+fn is_red(terminal: *Terminal, x: int, y: int) -> bool { return terminal.front[(y * terminal.w) + x].fg == RED }
+
+#alloc fn test_styled_lines_with_the_selection_over_them() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "styled")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "abcdef\nxyz12")
+    let mut state    = TextareaState(&mut memory)
+    let back = "\x1b[1;2D"
+    press(&mut memory, &mut terminal, [back, back, back], { mut frame =>
+        textarea_styled(mut frame, &mut memory, AREA, &mut text, state = &mut state, { _, line_text =>
+            red_start(&mut memory, line_text)
+        })
+    })
+    assert(is_red(&terminal, 0, 0) and is_red(&terminal, 2, 0) and not is_red(&terminal, 3, 0))
+    assert(is_red(&terminal, 2, 1) and not is_red(&terminal, 3, 1))
+    // z12 selected: reversed, z still red
+    assert(reversed(&mut memory, &terminal, 1) == "z12")
+    assert(row_text(&mut memory, &terminal, 1) == "xyz12")
+    close(own terminal)
+}
+
+#alloc fn test_styled_lines_get_the_lines_on_screen() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "styled lines")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
+    let mut text     = text_of(&mut memory, "first\naaaaaaaaaa\nbb")
+    let mut seen     = Array[Str].with_cap(&mut memory, 8)
+    // 4 cells wide, 2 rows high: the cursor at the end shows the wrapped line's last row and bb
+    press(&mut memory, &mut terminal, [], { mut frame =>
+        mut seen.clear()
+        textarea_styled(mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &mut text, { line, line_text =>
+            mut seen.push(&mut memory, fmt(&mut memory, "${line}:${line_text}").as_str())
+            red_start(&mut memory, line_text)
+        })
+    })
+    assert(seen.len() == 2)
+    assert(seen[0] == "1:aaaaaaaaaa")
+    assert(seen[1] == "2:bb")
+    // the line's runs start at its first byte, not at the row's
+    assert(row_text(&mut memory, &terminal, 0) == "aa")
+    assert(not is_red(&terminal, 0, 0))
+    assert(is_red(&terminal, 0, 1))
+    close(own terminal)
+}
+
+#alloc fn test_numbered_textarea_caret_excludes_the_gutter() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "caret box")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 20, max_height = 4)
+    let mut text     = text_of(&mut memory, "hello")
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    textarea(&mut frame, &mut memory, AREA, &mut text, numbers = true)
+    let spot = caret(&frame) orelse panic("missing caret")
+    assert((spot.box.x == 2) and (spot.box.w == AREA.w - 2))
+    close(own terminal)
+}
+
+#alloc fn test_paste_keeps_leading_and_trailing_blank_lines() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "blank paste")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 20, max_height = 4)
+    let mut text     = text_of(&mut memory, "before")
+    press(&mut memory, &mut terminal, ["\x1b[200~\r\n\nfoo\n\x1b[201~", "\x1b[200~\n\n\x1b[201~"], { mut frame =>
+        textarea(mut frame, &mut memory, AREA, &mut text)
+    })
+    assert(text == "before\n\nfoo\n\n\n")
+    close(own terminal)
+}

@@ -1,0 +1,71 @@
+// std/build: constants of the build, and an if on them keeps one arm
+import "std/build"
+
+let BUF               = if build::WASM then 16 else 64
+#unsafe let mut table = [BUF]u8(fill = 0)
+let CHATTY            = build::DEBUG and build::flag("chatty")
+let NOT_RELEASE       = not build::RELEASE
+
+fn debug_only  () -> int { return 7 }
+fn release_only() -> int { return 9 }
+
+// a log line that costs nothing in --release
+fn log(body: #block()) {
+    if build::DEBUG {
+        body()
+    }
+}
+
+// an arm that returns: the checker sees both arms in every build
+fn pick() -> int {
+    if build::DEBUG { return 1 }
+    return 2
+}
+
+fn main() {
+    println("debug ", build::DEBUG, " release ", build::RELEASE, " test ", build::TEST)
+    if build::DEBUG {
+        println("debug arm ", debug_only())
+    } else {
+        println("release arm ", release_only())
+    }
+    let mut oses = 0
+    if build::LINUX {
+        set oses += 1
+    }
+    if build::MACOS {
+        set oses += 1
+    }
+    if build::WINDOWS {
+        set oses += 1
+    }
+    if build::WASM {
+        set oses += 1
+    }
+    println("one os ", oses == 1)
+    let named = ((build::OS == "linux") and build::LINUX) or
+        ((build::OS == "android") and build::ANDROID and build::LINUX) or
+        ((build::OS == "macos") and build::MACOS) or
+        ((build::OS == "windows") and build::WINDOWS) or
+        ((build::OS == "wasm") and build::WASM)
+    println("os named ", named)
+    println("unix ", build::UNIX == (build::LINUX or build::MACOS))
+    let arch = if build::WASM {
+        (build::ARCH == "wasm32") and not build::CPU_X64 and not build::CPU_ARM64
+    } else {
+        ((build::ARCH == "x64") and build::CPU_X64) or ((build::ARCH == "arm64") and build::CPU_ARM64)
+    }
+    println("arch ", arch)
+    println("buf sized ", len(&table) == (if build::WASM then 16 else 64))
+    println("flags ", build::flag("chatty"), " ", CHATTY)
+    if NOT_RELEASE and not build::flag("chatty") {
+        println("own constants fold")
+    }
+    let limit = if build::RELEASE then 10 else 20
+    println("if value ", limit)
+    println("pick ", pick())
+    log({ println("logged ", debug_only()) })
+    if false {
+        println("never")
+    }
+}

@@ -1,0 +1,154 @@
+fn test_find_match_is_smart_case() {
+    assert(find_match("Error: disk FULL", "full") == some(12))
+    assert(find_match("Error: disk FULL", "Full") == none)
+    assert(find_match("Error: disk FULL", "FULL") == some(12))
+    assert(find_match("error ERROR error", "error", from = 1) == some(6))
+    assert(find_match("abc", "") == some(0))
+    assert(find_match("abc", "", from = 2) == some(2))
+    assert(find_match("abc", "abcd") == none)
+    assert(find_match("abc", "c", from = 9) == none)
+    // only ASCII letters fold: other bytes match as they are
+    assert(find_match("café", "É") == none)
+    assert(find_match("café", "é") == some(3))
+}
+
+// the matched indexes, in order, as text: "0 2 4"
+fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
+    let mut out = String.with_cap(mut allocator, 64)
+    for i in 0..filter.count {
+        if i > 0 {
+            mut out.push(mut allocator, c' ')
+        }
+        mut out.push_str(mut allocator, fmt(mut allocator, "${filter.at(i)}"))
+    }
+    return out.as_str()
+}
+
+#alloc fn test_filter_narrows_as_the_query_grows() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "filter narrow")
+    let mut memory = mut arena.allocator()
+    let lines = ["GET /api/users", "POST /api/orders", "get /health", "DELETE /api/users/7", "GET /static"]
+    let mut filter = Filter(&mut memory, cap = 2)
+    assert(mut filter.update(&mut memory, lines, "get"))
+    assert(filter.done and (matched(&mut memory, &filter) == "0 2 4"))
+    // nothing new: no change
+    assert(not mut filter.update(&mut memory, lines, "get"))
+    // a capital makes it exact, and it narrows what matched
+    mut filter.update(&mut memory, lines, "GET")
+    assert(matched(&mut memory, &filter) == "0 4")
+    mut filter.update(&mut memory, lines, "GET /api")
+    assert(matched(&mut memory, &filter) == "0")
+    // a shorter query starts over, and finds the lines narrowing dropped
+    mut filter.update(&mut memory, lines, "/api")
+    assert(matched(&mut memory, &filter) == "0 1 3")
+    // an edit that does not hold the old query starts over too
+    mut filter.update(&mut memory, lines, "users")
+    assert(matched(&mut memory, &filter) == "0 3")
+    // the empty query matches everything
+    mut filter.update(&mut memory, lines, "")
+    assert(filter.done and (filter.count == 5) and (filter.at(4) == 4))
+    mut filter.update(&mut memory, lines, "zzz")
+    assert(filter.done and (filter.count == 0))
+}
+
+#alloc fn test_filter_works_a_batch_at_a_time() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "filter batches")
+    let mut memory = mut arena.allocator()
+    let lines = {
+        let mut lines = Array[Str].with_cap(&mut memory, 5000)
+        for i in 0..5000 { mut lines.push(&mut memory, if (i % 10) == 3 then "warn: slow" else "info: ok") }
+        lines
+    }
+    let mut filter = Filter(&mut memory)
+    // no time to spare: one batch each call
+    assert(mut filter.update(&mut memory, lines, "WARN".to_lower_ascii(&mut memory), budget_ms = 0.0))
+    assert((filter.scanned == 1024) and (filter.count == 103) and not filter.done)
+    let mut calls = 1
+    while not filter.done {
+        mut filter.update(&mut memory, lines, "warn", budget_ms = 0.0)
+        set calls += 1
+    }
+    assert((calls == 5) and (filter.count == 500) and (filter.at(0) == 3) and (filter.at(499) == 4993))
+    // narrowing is sliced the same way: 500 matches fit one batch
+    mut filter.update(&mut memory, lines, "warn: s", budget_ms = 0.0)
+    assert(filter.done and (filter.count == 500))
+    // a time budget does it all at once
+    let mut other = Filter(&mut memory)
+    mut other.update(&mut memory, lines, "ok", budget_ms = 1000.0)
+    assert(other.done and (other.count == 4500))
+}
+
+#alloc fn test_filter_narrows_before_the_scan_is_done() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "filter part")
+    let mut memory = mut arena.allocator()
+    let lines = {
+        let mut lines = Array[Str].with_cap(&mut memory, 3000)
+        for i in 0..3000 { mut lines.push(&mut memory, if (i % 2) == 0 then "ab" else "a") }
+        lines
+    }
+    let mut filter = Filter(&mut memory)
+    mut filter.update(&mut memory, lines, "a", budget_ms = 0.0)
+    assert((filter.scanned == 1024) and (filter.count == 1024))
+    // typing on: the 1024 found are narrowed first, then the rest is scanned for the new query
+    mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0)
+    assert((filter.count == 512) and (filter.scanned == 1024) and not filter.done)
+    while not filter.done { mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0) }
+    assert((filter.count == 1500) and (filter.at(1) == 2) and (filter.at(1499) == 2998))
+}
+
+#alloc fn test_filter_scans_only_lines_added() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "filter append")
+    let mut memory = mut arena.allocator()
+    let mut lines  = Array[Str].with_cap(&mut memory, 8)
+    mut lines.push(&mut memory, "boot ok")
+    mut lines.push(&mut memory, "disk error")
+    let mut filter = Filter(&mut memory)
+    mut filter.update(&mut memory, lines, "error")
+    assert(filter.done and (filter.count == 1) and (filter.scanned == 2))
+    mut lines.push(&mut memory, "net ok")
+    mut lines.push(&mut memory, "net error")
+    assert(mut filter.update(&mut memory, lines, "error"))
+    assert(matched(&mut memory, &filter) == "1 3")
+    // fewer lines than were scanned: other lines, so it starts over
+    mut lines.resize(&mut memory, 1)
+    mut filter.update(&mut memory, lines, "error")
+    assert(filter.done and (filter.count == 0))
+    // reset after lines changed in place
+    set lines[0] = "error at boot"
+    mut filter.reset()
+    mut filter.update(&mut memory, lines, "error")
+    assert(filter.count == 1)
+}
+
+#alloc fn test_draw_matches_highlights_each_match() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "draw matches")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 12, 1, max_width = 16, max_height = 2)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let x = draw_matches(&mut frame, Rect(x = 1, y = 0, w = 9, h = 1), "aXa xa xa", "xa", hit = some(Style().fg(RED)))
+    show(&mut frame)
+    assert((x == 10) and (dump(&terminal, &mut memory) == " aXa xa xa"))
+    let fg = [0, 0, RED, RED, 0, RED, RED, 0, RED, RED]
+    for i, color in fg { assert(terminal.front[i].fg == color) }
+    close(own terminal)
+}
+
+#alloc fn test_filter_empty_query_needs_no_scan() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "filter empty")
+    let mut memory = mut arena.allocator()
+    let lines: Array[Str] = {
+        let mut made = Array[Str].with_cap(&mut memory, 5000)
+        for _ in 0..5000 { mut made.push(&mut memory, "line") }
+        made
+    }
+    let mut filter = Filter(&mut memory, cap = 1)
+    // done at once, with no match stored: a scan would have pushed 5000
+    assert(mut filter.update(&mut memory, lines, "", budget_ms = 0.0))
+    assert(filter.done and (filter.count == 5000) and (filter.at(4999) == 4999))
+    assert(filter.matches.len() == 0)
+    mut filter.update(&mut memory, lines, "line", budget_ms = 0.0)
+    // after a reset too: one call with no time to spare could scan only one batch of 1024
+    mut filter.reset()
+    assert(mut filter.update(&mut memory, lines, "", budget_ms = 0.0))
+    assert(filter.done and (filter.count == 5000))
+}

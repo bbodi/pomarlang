@@ -1,0 +1,37 @@
+// Detached threads give their slot back when they end: far more than 63 run, none joined.
+// Half are detached while they wait (the worker cleans up), half after they have reported (detach does).
+import "std/thread"
+import "std/os"
+
+struct Job { start: thread::Channel[int], done: thread::Channel[int] }
+
+fn wait_then_report(job: Job) -> int {
+    let n = job.start.recv() orelse return 0
+    job.done.send(n)
+    return n
+}
+fn report(job: Job) -> int {
+    job.done.send(1)
+    return 1
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "channels")
+    let mut memory       = mut memory_arena.allocator()
+    let job = Job(start = thread::Channel[int].make(&mut memory, 40), done = thread::Channel[int].make(&mut memory, 40))
+    let mut total = 0
+    for round in 0..10 {
+        for _ in 0..40 { thread::detach(own #alloc thread::spawn(wait_then_report, job)) }
+        for _ in 0..40 { job.start.send(1) }
+        for _ in 0..40 { set total += job.done.recv() orelse 0 }
+        os::sleep(0.05)   // let them end, so the next round finds their slots free
+
+        let own reporters = Array[own thread::Thread[int]].with_cap(&mut memory, 40)
+        for _ in 0..40 { mut reporters.push(&mut memory, #alloc thread::spawn(report, job)) }
+        for _ in 0..40 { set total += job.done.recv() orelse 0 }
+        os::sleep(0.05)
+        for worker in consume(own reporters) { thread::detach(own worker) }
+        os::sleep(0.05)
+    }
+    println(total)
+}

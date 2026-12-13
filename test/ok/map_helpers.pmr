@@ -1,0 +1,61 @@
+// the map iterators collected: keys and values, with ints, Str and a struct as the value.
+
+struct P { x: int }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    // empty
+    let empty_map = Map[Str, int].with_cap(&mut memory, 4)
+    println(
+        "empty ",
+        empty_map.keys().into_array(&mut memory).len(),
+        " ",
+        empty_map.values().into_array(&mut memory).len(),
+    )
+
+    // one entry
+    let mut one = Map[int, Str].with_cap(&mut memory, 4)
+    put(&mut one, &mut memory, 5, "five")
+    let one_keys   = one.keys().into_array(&mut memory)
+    let one_values = one.values().into_array(&mut memory)
+    println("one ", one_keys.len(), " ", one_keys[0], " ", one_values[0])
+
+    // int keys: iteration order is not promised, so sort before looking
+    let mut squares = Map[int, int].with_cap(&mut memory, 16)
+    for i in 0..10 { put(&mut squares, &mut memory, i, i * i) }
+    put(&mut squares, &mut memory, 3, 100)   // an overwrite is still one key
+    remove(&mut squares, 4)
+    let mut sorted_keys   = squares.keys().into_array(&mut memory)
+    let mut sorted_values = squares.values().into_array(&mut memory)
+    println("len ", squares.len(), " ", sorted_keys.len(), " ", sorted_values.len())
+    sort(&mut sorted_keys)
+    sort(&mut sorted_values)
+    println("keys ", sorted_keys[0], " ", sorted_keys[3], " ", sorted_keys[8], " ", contains(sorted_keys, 4))
+    println("sum of values ", sum(sorted_values), " max ", max_of(sorted_values) orelse -1)
+
+    // keys and values come out in the same order: pairing them rebuilds the map
+    let ks2 = squares.keys().into_array(&mut memory)
+    let vs2 = squares.values().into_array(&mut memory)
+    let mut paired = true
+    for i in 0..ks2.len() {
+        if (get(&squares, ks2[i]) orelse -1) != vs2[i] {
+            set paired = false
+        }
+    }
+    println("paired ", paired)
+
+    // Str keys, struct values
+    let mut point_map = Map[Str, P].with_cap(&mut memory, 8)
+    put(&mut point_map, &mut memory, "a", P(x = 1))
+    put(&mut point_map, &mut memory, "b", P(x = 2))
+    put(&mut point_map, &mut memory, "c", P(x = 3))
+    let point_keys   = point_map.keys().into_array(&mut memory)
+    let point_values = point_map.values().into_array(&mut memory)
+    println(point_keys.len(), " ", count_where(point_keys, { key => key == "b" }))
+    println("x sum ", count_where(point_values, { point => point.x > 1 }))
+
+    // the arrays are copies: changing the map after does not change them
+    put(&mut squares, &mut memory, 77, 1)
+    println("snapshot ", ks2.len(), " map ", squares.len())
+}

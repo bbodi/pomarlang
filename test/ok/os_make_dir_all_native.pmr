@@ -1,0 +1,24 @@
+// std/os: make_dir_all makes the missing folders of a path as std/path writes it, '\' on Windows
+import "std/os"
+import "std/path"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let top = path::join(&mut memory, os::temp_dir(&mut memory), "pomar_test_make_dir_all")
+    os::remove_all(&mut memory, top) orelse panic("cleanup failed")
+    let deep = path::join(&mut memory, top, "a/b/c")
+    let made = if let _ = os::make_dir_all(deep) {
+        true
+    } else {
+        false
+    }
+    println("made ", made, " ", os::is_dir(deep))
+    let again = if let _ = os::make_dir_all(deep) {
+        true
+    } else {
+        false
+    }
+    println("again ", again)
+    os::remove_all(&mut memory, top) orelse panic("cleanup failed")
+}

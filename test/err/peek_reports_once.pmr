@@ -1,0 +1,26 @@
+// A generic call checks its arguments and receiver to infer the types, then again for the call: each error prints once.
+struct P { n: int }
+struct Box[T] { v: T }
+fn id[T](x: T) -> T { return x }
+fn two[T, U](a: T, b: U) {}
+fn get[T](p: *P, x: T) -> int { return p.n }
+fn gen[T](x: T) { let y = id(gone_in_gen) }
+fn main() {
+    let a = id(lost_arg)          // error once: unknown name lost_arg
+    two(gone_a, gone_b)           // error once: unknown name gone_a
+    // error once: unknown name gone_b
+    let b = id(id(gone_deep))     // error once: unknown name gone_deep
+    let c = gone_recv.get(1)      // error once: unknown name gone_recv
+    let p = P(n = 1)
+    let d = p.get(gone_dot_arg)   // error once: unknown name gone_dot_arg
+    let e = id(&lost_addr)        // error once: unknown name lost_addr
+    let f = Box(v = gone_field)   // error once: unknown name gone_field
+    let g = id(1.5 + true)        // error once: mixed types f64 and bool
+    gen(1)
+    gen(1.5)
+}
+// Every instance still reports its own error, with its note.
+// error: in gen[int], instantiated here
+// error: in gen[f64], instantiated here
+// A bad argument is the whole story: nothing more about what could not be inferred.
+// no error: cannot infer

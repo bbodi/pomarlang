@@ -1,0 +1,28 @@
+// mem::move_out: needs the mark, a *mut T, and the mem:: spelling.
+own struct Conn { id: int }
+
+fn no_mark(p: *mut Conn) -> own Conn {
+    return mem::move_out(p)   // error: mem::move_out moves a value out without checks, write #unsafe mem::move_out(p)
+}
+fn read_only(p: *Conn) -> own Conn {
+    return #unsafe mem::move_out(p)   // error: mem::move_out takes a *mut T, not *Conn
+}
+fn not_a_pointer(c: int) -> int {
+    return #unsafe mem::move_out(c)   // error: mem::move_out takes a *mut T, not int
+}
+fn bare(p: *mut int) -> int {
+    return #unsafe move_out(p)   // error: unknown function move_out
+}
+fn other(p: *mut int) -> int {
+    return #unsafe mem::peek(p)   // error: mem has no function peek
+}
+fn dotted(p: *mut int) -> int {
+    return #unsafe p.move_out()   // error: no move_out for
+}
+fn two(p: *mut int) -> int {
+    return #unsafe mem::move_out(p, p)   // error: mem::move_out takes 1 argument
+}
+fn unused(p: *mut Conn) {
+    let own c = #unsafe mem::move_out(p)   // error: c not consumed at end of scope
+}
+fn main() {}

@@ -1,0 +1,87 @@
+#alloc fn test_bad_font_bytes() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "truetype")
+    let mut memory = mut arena.allocator()
+    let empty              = Array[u8].with_len(&mut memory, 0)
+    let garbage: Array[u8] = [0, 1, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]
+    if let _ = Font.parse(empty) then panic("parsed no bytes")
+    if let _ = Font.parse(garbage) then panic("parsed garbage")
+    if let _ = Font.load(&mut memory, "no-such-folder/x.ttf") then panic("loaded a missing file")
+}
+
+// The rest needs a font of the system's; without one they pass and say so.
+#alloc fn test_blank_and_missing_glyphs() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "truetype")
+    let mut memory = mut arena.allocator()
+    let font = Font.load_system(&mut memory, "") orelse {
+        println("no system font: skipped")
+        return
+    }
+    let pixel_scale = scale(&font, 24.0)
+    let space       = #alloc Glyph(&mut memory, &font, c' ', pixel_scale)
+    assert((space.w == 0) and (space.h == 0) and (space.pixels.len() == 0))
+    assert(advance(&font, c' ') > 0)
+    // a space has no outline, so there is no SDF to free
+    let mut w: i32 = 0
+    let mut h: i32 = 0
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    let sdf = #alloc #unsafe get_codepoint_sdf(
+        &font.info,
+        pixel_scale,
+        c' ',
+        4,
+        128,
+        32.0,
+        &mut w,
+        &mut h,
+        &mut x,
+        &mut y,
+    )
+    assert(sdf == none)
+    let letter = #alloc #unsafe get_codepoint_sdf(
+        &font.info,
+        pixel_scale,
+        c'A',
+        4,
+        128,
+        32.0,
+        &mut w,
+        &mut h,
+        &mut x,
+        &mut y,
+    )
+    let bitmap = letter orelse panic("no SDF for A")
+    assert((w > 0) and (h > 0))
+    #unsafe free_sdf(bitmap, none)
+    // a codepoint the font lacks draws its missing glyph, it does not fail
+    let private_use = #alloc Glyph(&mut memory, &font, 0xF8FF0, pixel_scale)
+    assert(private_use.pixels.len() == (private_use.w * private_use.h))
+}
+
+#alloc fn test_atlas_sizes() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "truetype")
+    let mut memory = mut arena.allocator()
+    let font = Font.load_system(&mut memory, "") orelse {
+        println("no system font: skipped")
+        return
+    }
+    for size in [[2]int[0, 64], [2]int[64, -1]] {
+        if let _ = #alloc Atlas.bake(&mut memory, &font, 16.0, size[0], size[1], 32, 95) {
+            panic("baked into ${size[0]} x ${size[1]}")
+        } else failure {
+            assert(failure.fitted == 0)
+        }
+    }
+    if let _ = #alloc Atlas.bake(&mut memory, &font, 32.0, 32, 32, 32, 95) {
+        panic("95 characters at 32 px fit in 32 x 32")
+    } else failure {
+        assert((failure.fitted >= 0) and (failure.fitted < 95))
+    }
+    let atlas = #alloc Atlas.bake(&mut memory, &font, 16.0, 256, 256, 32, 95) orelse panic(
+        "ASCII at 16 px did not fit 256 x 256",
+    )
+    let mut pen_x: f32 = 0.0
+    let mut pen_y: f32 = 0.0
+    let quad = baked_quad(&atlas, c'A', &mut pen_x, &mut pen_y)
+    assert((quad.x1 > quad.x0) and (pen_x > 0.0))
+}

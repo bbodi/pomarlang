@@ -1,0 +1,67 @@
+// An error converts to a T | E as the error, a value of T as the value, with nothing written: errors are
+// their own kind of type, so the two never meet. A function that only fails returns Nothing | E: its end is the success.
+error NotFound { path: Str }
+error Denied
+error IoError = NotFound | Denied
+own struct File { fd: int }
+fn close(file: own File) { #unsafe forget(own file) }
+
+fn open(path: Str, fail: int) -> own File | IoError {
+    if fail == 1 then return NotFound(path = path)   // an error widens into the set
+    if fail == 2 then return Denied
+    return File(fd = 3)                              // the value
+}
+
+fn size(x: int) -> ?int | IoError {
+    if x < 0 then return Denied
+    if x == 0 then return none   // none lifts into the ?int, the value side
+    return x
+}
+
+fn check(x: int) -> Nothing | Denied {
+    if x < 0 then return Denied
+}
+
+fn pass(fail: int) -> int | IoError {
+    let own file = open("a", fail) orelse err { return err }   // hand the error up as it is
+    let fd = file.fd
+    close(own file)
+    return fd
+}
+
+fn main() {
+    for i in 0..3 {
+        if let fd = pass(i) {
+            println("ok ", fd)
+        } else failure {
+            if failure as IoError.{
+                NotFound => println("not found ", failure.path)
+                Denied   => println("denied")
+            }
+        }
+    }
+    let maybe_size: ?int | IoError = 5
+    if let value = maybe_size {
+        println(value orelse -1)
+    } else failure {
+        println("err")
+    }
+    if let zero_size = size(0) {
+        println(zero_size orelse -1)
+    } else failure {
+        println("err")
+    }
+    if let negative_size = size(-1) {
+        println(negative_size orelse -1)
+    } else failure {
+        println("size err")
+    }
+    check(1)  orelse println("bad")
+    check(-1) orelse println("checked")
+    let r: ?Denied = Denied
+    if let failure = r {
+        println("denied value")
+    } else {
+        println("ok")
+    }
+}

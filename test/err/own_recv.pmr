@@ -1,0 +1,14 @@
+struct Pt { x: int }
+fn show (p: Pt)  -> int { return p.x }
+fn twice(n: int) -> int { return n * 2 }
+own struct File { fd: int }
+fn close(f: own File) { #unsafe forget(own f) }
+fn read(f: *File) -> int { return f.fd }
+fn main() {
+    let p = Pt(x = 1)
+    let n = twice(own p.show())   // error: int is plain, nothing changes hands: write twice(...)
+    let own f = File(fd = 2)
+    let m = twice(own f.read())   // error: int is plain, nothing changes hands: write twice(...)
+    f.close()                     // error: File is own, write own f
+    println(n + m)
+}

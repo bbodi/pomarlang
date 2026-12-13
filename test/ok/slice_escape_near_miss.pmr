@@ -1,0 +1,38 @@
+// views that do leave a function: of a parameter, through a pointer, of an Array's arena buffer; and a view of
+// a local [N]T used inside its function
+struct Holder { view: []int }
+
+fn of_param(numbers: []int) -> []int {
+    return numbers.slice(0, 2)
+}
+
+fn of_pointer(numbers: *[4]int) -> []int {
+    return numbers.slice(1, 3)
+}
+
+fn of_array(numbers: *Array[int]) -> []int {
+    return numbers.slice(0, 2)
+}
+
+fn of_local_array(allocator: *mut mem::Allocator) -> []int {
+    let mut numbers = Array[int].with_cap(mut allocator, 4)
+    mut numbers.push(mut allocator, 7)
+    let header = &numbers
+    return header.slice(0, 1)
+}
+
+fn used_here() -> int {
+    let numbers: [4]int = [1, 2, 3, 4]
+    let view            = numbers.slice(1, 3)
+    let holder          = Holder(view = numbers.slice(2, 4))
+    return view[0] + holder.view[1] + of_param(numbers.slice(0, 3))[1] + of_pointer(&numbers)[0]
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(mem::KB, name = "views")
+    let mut allocator = mut arena.allocator()
+    let mut numbers   = Array[int].with_cap(&mut allocator, 4)
+    mut numbers.push(&mut allocator, 5)
+    mut numbers.push(&mut allocator, 6)
+    println(used_here(), " ", of_array(&numbers)[1], " ", of_local_array(&mut allocator)[0])
+}

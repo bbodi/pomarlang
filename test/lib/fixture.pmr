@@ -1,0 +1,28 @@
+import "std/path"
+// The program test/ok/compiler_lib.pmr asks the compiler library about.
+
+// A point on the plane.
+// Two lines of doc.
+pub struct Point { x: int, y: int }
+
+// The distance squared.
+fn dist2(point: *Point) -> int {
+    return (point.x * point.x) + (point.y * point.y)
+}
+
+fn first[T](items: *Array[T]) -> T { return items[0] }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4096, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let point    = Point(x = 3, y = 4)
+    let distance = point.dist2()
+    let mut numbers = clone(&mut memory, [1, 2, 3])
+    mut numbers.grow(&mut memory, 4)
+    push(&mut numbers, &mut memory, distance)
+    for i, x in numbers {
+        println(i, " ", x)
+    }
+    let first_item = first(&numbers)
+    let joined     = path::join(&mut memory, "ab", "cd")
+    println(first_item, " ", joined)
+}

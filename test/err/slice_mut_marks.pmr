@@ -1,0 +1,32 @@
+// []mut T needs the same marks as *mut Array[T], and a writable source
+fn zero(mut xs: []mut int) {
+    for mut p in mut xs { set *p = 0 }
+}
+
+fn read_only(xs: []int) {
+    zero(mut xs)   // error: zero takes []mut int, and xs is a Slice[int]: its elements are read-only
+    zero(xs)       // error once: 8:10: error: zero takes []mut int, and xs is a Slice[int]
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    zero(&mut a)   // error: cannot take &mut of a: it is not let mut
+    let mut b = [1, 2, 3]
+    zero(b)        // error: zero takes []mut int, write zero(&mut b)
+    let pb = &b
+    zero(mut pb)   // error: *Array[int] is read-only
+    zero([1, 2])   // error: bind the temporary as let mut items: [2]int
+}
+
+fn change(value: *mut int) { set *value = 1 }
+fn temporary(number: int) {
+    change(number + 1)      // error: bind the temporary with let mut
+    zero(mut missing_mut)   // error once: unknown name missing_mut
+    zero(&missing_addr)     // error once: unknown name missing_addr
+    zero(mut [])            // error once: drop the mut and pass [] directly
+    zero(&[])               // error once: drop the & and pass [] directly
+    zero(&mut [])           // error once: drop the &mut and pass [] directly
+}
+// no error: found <error>
+// no error: cannot infer the element type of []
+// no error: cannot take &mut of a temporary

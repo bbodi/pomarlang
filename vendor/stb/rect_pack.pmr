@@ -1,0 +1,58 @@
+// Bindings to stb_rect_pack, which packs small rectangles into one bigger one, for texture and glyph atlases.
+// pack does the whole job. The raw stbrp functions are exported for finer control.
+#c_source("c/impl_rect_pack.c", include = "c")
+
+// The packing heuristics that setup_heuristic accepts. Both sort the rects by height first.
+// The skyline bottom-left heuristic is the default. The skyline best-fit heuristic is the other.
+pub let HEURISTIC_SKYLINE_BL_SORT_HEIGHT: i32 = 0
+pub let HEURISTIC_SKYLINE_BF_SORT_HEIGHT: i32 = 1
+
+// A rectangle to pack. It has the same layout as C's stbrp_rect, so pack_rects takes it directly.
+// Set id, w and h. The packer fills in x, y and was_packed.
+pub struct Rect {
+    pub id:         i32,   // a number of your own, to tell the rects apart after packing
+    pub w:          i32,   // the width to pack (input)
+    pub h:          i32,   // the height to pack (input)
+    pub x:          i32,   // where the rect went (output); valid only when was_packed is not 0
+    pub y:          i32,   // where the rect went (output); valid only when was_packed is not 0
+    pub was_packed: i32,   // not 0 if the rect was placed (output)
+}
+
+// The packer's working state. It is a block of 128 bytes, large enough for C's stbrp_context
+// (72 bytes on 64-bit), so the C struct can be filled in place.
+pub struct Context { raw: [16]u64 }
+
+// A zeroed Context. Pass it to init_target to set it up.
+pub fn Context() -> Context { return Context.with_fields(raw = [16]u64(fill = 0)) }
+
+#link("stbrp_init_target") pub extern fn init_target(
+    ctx:       *mut Context,
+    width:     i32,
+    height:    i32,
+    nodes:     *mut u64,
+    num_nodes: i32,
+)
+#link("stbrp_pack_rects") pub extern fn pack_rects(ctx: *mut Context, rects: *mut Rect, num_rects: i32) -> i32
+#link("stbrp_setup_allow_out_of_mem") pub extern fn setup_allow_out_of_mem(ctx: *mut Context, allow: i32)
+#link("stbrp_setup_heuristic")        pub extern fn setup_heuristic(ctx: *mut Context, heuristic: i32)
+
+// A Rect of w x h to pack, with the id you give it. It is not placed yet.
+pub fn Rect(id: int, w: int, h: int) -> Rect {
+    return Rect.with_fields(id = #cast(i32, id), w = #cast(i32, w), h = #cast(i32, h), x = 0, y = 0, was_packed = 0)
+}
+
+// Packs every rect into an area of w x h and sets each rect's x, y and was_packed.
+// Returns false if some rects did not fit; those keep was_packed at 0. An area with no width or height fits none.
+// The packer's scratch nodes (one per column) are allocated in allocator.
+pub fn pack(allocator: *mut mem::Allocator, w: int, h: int, mut rects: []mut Rect) -> bool {
+    if rects.len() == 0 then return true
+    if (w <= 0) or (h <= 0) {
+        for mut rect in &mut rects { set rect.was_packed = 0 }
+        return false
+    }
+    let mut ctx = Context()
+    // a node is 16 bytes on 64-bit; one per column is enough
+    let mut nodes = Array[u64].with_len(mut allocator, (w + 1) * 2)
+    #unsafe init_target(&mut ctx, #cast(i32, w), #cast(i32, h), &mut nodes[0], #cast(i32, w + 1))
+    return (#unsafe pack_rects(&mut ctx, &mut rects[0], #cast(i32, rects.len()))) != 0
+}

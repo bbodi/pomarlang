@@ -1,0 +1,564 @@
+// std/tui forms on a headless terminal: dialog and confirm, input (mask, suggestions, invalid), radio, lists with
+// a fuzzy filter, check boxes and two-line items, the sortable table
+import "std/tui"
+import "std/utf8"
+
+fn screen(allocator: *mut mem::Allocator, terminal: *tui::Terminal) {
+    println("+------------------------------+")
+    println(tui::dump(terminal, mut allocator))
+    println("+------------------------------+")
+}
+
+fn has(event: ?tui::Event) -> bool {
+    let x = event orelse return false
+    return true
+}
+
+fn shown(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, text.len() * 6)
+    for byte in text.as_bytes() {
+        if (byte < 32) or (byte == 127) {
+            mut out.push_str(mut allocator, fmt(mut allocator, "<", byte, ">"))
+        } else {
+            mut out.push(mut allocator, byte)
+        }
+    }
+    return out.as_str()
+}
+
+let FRUIT: Array[Str] = ["apple", "apricot", "avocado", "banana"]
+let FILES: Array[Str] = ["src/main.pmr", "src/tui.pmr", "test/tui.sh", "README.md", "std/tui/tree.pmr", "docs/guide.md"]
+let DOCS: Array[Str]  = ["First", "Second", "Third"]
+let NOTES: Array[Str] = ["the one that begins", "the middle child", "the last word\nand one more line"]
+
+struct App {
+    open:     bool,
+    ask:      bool,
+    said:     Str,
+    name:     String,
+    password: String,
+    plan:     int,
+    filter:   String,
+    sel:      tui::ListState,
+    checked:  Array[bool],
+    table:    tui::TableState,
+    rows:     Array[Array[Str]],
+    entered:  int,
+}
+
+fn App(allocator: *mut mem::Allocator) -> App {
+    return App.with_fields(
+        open     = false,
+        ask      = false,
+        said     = "",
+        name     = String.with_cap(mut allocator, 16),
+        password = String.with_cap(mut allocator, 16),
+        plan     = 0,
+        filter   = String.with_cap(mut allocator, 16),
+        sel      = tui::ListState.with_fields(sel = 0, top = 0),
+        checked  = Array[bool].with_len(mut allocator, 6),
+        table    = tui::TableState(),
+        rows     = [["pears", "10", "1.5"], ["figs", "9", "12.25"], ["plums", "100", "0.5"], ["dates", "9", "3"]],
+        entered  = -1,
+    )
+}
+
+// the events in keys: an escape sequence, a character or a byte of its own
+fn events(allocator: *mut mem::Allocator, keys: Str) -> Array[Str] {
+    let mut out    = Array[Str].with_cap(mut allocator, keys.len() + 1)
+    let mut offset = 0
+    while offset < keys.len() {
+        let mut end = offset + 1
+        if keys.as_bytes()[offset] == 27 {
+            if (end < keys.len()) and (keys.as_bytes()[end] == c'[') {
+                set end += 1
+                while (end < keys.len()) and ((keys.as_bytes()[end] < 0x40) or (keys.as_bytes()[end] > 0x7E)) {
+                    set end += 1
+                }
+                set end += 1
+                // a paste is one event, up to its end
+                if keys.slice(offset, end) == "\x1b[200~" {
+                    set end = (offset +
+                        ((keys.slice(offset, keys.len())).index_of("\x1b[201~") orelse (keys.len() - offset))) +
+                        6
+                }
+            }
+        } else if keys.as_bytes()[offset] >= 0xC0 {
+            set end = offset + utf8::decode(keys, offset).size
+        }
+        push(&mut out, mut allocator, keys.slice(offset, min(end, keys.len())))
+        set offset = end
+    }
+    return out
+}
+
+// one frame per event, then one more: what again() asked for, or an idle one; no keys is one idle frame
+fn run(
+    allocator: *mut mem::Allocator,
+    terminal:  *mut tui::Terminal,
+    a:         *mut App,
+    draw:      *fn(allocator: *mut mem::Allocator, f: *mut tui::Frame, a: *mut App),
+    keys:      Str,
+) {
+    if keys.len() == 0 {
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        draw(mut allocator, &mut frame, mut a)
+        tui::show(&mut frame)
+    }
+    for k in events(mut allocator, keys) {
+        tui::feed(mut terminal, k)
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        draw(mut allocator, &mut frame, mut a)
+        tui::show(&mut frame)
+        set frame = tui::Frame(mut allocator, mut terminal, wait = some(0.0))
+        draw(mut allocator, &mut frame, mut a)
+        tui::show(&mut frame)
+    }
+}
+
+// ---- dialog ----
+
+fn dialog_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.name, hint = "name")
+    tui::put(mut frame, 0, 2, "text behind the dialog, it is long")
+    tui::put(mut frame, 0, 8, "bottom text")
+    let body = [
+        tui::span("Delete "),
+        tui::span("everything", style = tui::Style().bold()),
+        tui::span("? It cannot be undone, really."),
+    ]
+    let r = tui::Reply.dialog(
+        mut frame,
+        mut allocator,
+        "Careful",
+        body,
+        ["Delete", "Keep", "Later"],
+        &mut a.open,
+        width = 24,
+    )
+    if r as tui::Reply.{
+        Pending   => {}
+        Picked    => set a.said = fmt(mut allocator, "picked ", r.value)
+        Cancelled => set a.said = "cancelled"
+    }
+    if let answer = tui::confirm(mut frame, mut allocator, "Quit?", "Leave without saving?", &mut a.ask) {
+        set a.said = fmt(mut allocator, "quit ", answer)
+    }
+}
+
+fn dialogs(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 36, 10, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "")
+    set a.open = true
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "")
+    screen(mut allocator, &terminal)
+    // while it is up the keys are its own: the name stays empty
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "xy")
+    println("typed: name [", a.name.as_str(), "] open ", a.open)
+    for keys in ["\x1b[C\r", "\t\t\r", "\x1b[D\r", "\x1b[Z\r", "\x1b", " "] {
+        set a.open = true
+        set a.said = ""
+        run(mut allocator, &mut terminal, &mut a, dialog_draw, "")
+        run(mut allocator, &mut terminal, &mut a, dialog_draw, keys)
+        println(shown(mut allocator, keys), " -> ", a.said, " open ", a.open)
+    }
+    // the closed dialog gives the keys back
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "ab")
+    println("typed: name [", a.name.as_str(), "]")
+    // a click on a button picks it, one outside the buttons does nothing
+    set a.open = true
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "")
+    set a.said = ""
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "\x1b[<0;2;2M")
+    println("click outside -> [", a.said, "] open ", a.open)
+    run(mut allocator, &mut terminal, &mut a, dialog_draw, "\x1b[<0;17;7M")
+    println("click on a button -> ", a.said, " open ", a.open)
+    // confirm: Yes lit to start, No with right, esc is No
+    for keys in ["\r", "\x1b[C\r", "\x1b", "n"] {
+        set a.ask  = true
+        set a.said = ""
+        run(mut allocator, &mut terminal, &mut a, dialog_draw, "")
+        if keys == "\r" {
+            screen(mut allocator, &terminal)
+        }
+        run(mut allocator, &mut terminal, &mut a, dialog_draw, keys)
+        println(shown(mut allocator, keys), " -> ", a.said, " ask ", a.ask)
+    }
+    tui::close(own terminal)
+}
+
+// ---- input and radio ----
+
+fn form_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    let name_bad = if (a.name.len() > 0) and (a.name.len() < 3) then "at least 3 letters" else ""
+    tui::input(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 16, h = 1),
+        &mut a.name,
+        hint    = "name",
+        suggest = FRUIT,
+        invalid = name_bad,
+    )
+    let pw_bad = if (a.password.len() > 0) and (a.password.len() < 8) then "8 characters or more" else ""
+    tui::input(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 2, w = 16, h = 1),
+        &mut a.password,
+        hint    = "password",
+        mask    = 0x2022,
+        invalid = pw_bad,
+    )
+    tui::put(mut frame, 0, 4, "plan")
+    tui::radio(mut frame, tui::Rect(x = 0, y = 5, w = 16, h = 3), ["free", "pro", "team"], &mut a.plan)
+}
+
+fn forms(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 24, 9, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, form_draw, "")
+    println(">>> an invalid short name, the suggestion after it")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "ap")
+    screen(mut allocator, &terminal)
+    println("name [", a.name.as_str(), "]")
+    println(">>> down cycles the offers; tab takes the one shown")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\x1b[B")
+    println("name [", a.name.as_str(), "]")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\t")
+    println("tab: name [", a.name.as_str(), "]")
+    println(">>> nothing offered any more: tab moves on to the password")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\t")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "secret")
+    screen(mut allocator, &terminal)
+    println("pw [", a.password.as_str(), "] cursor ", tui::output(&terminal).len() > 0)
+    run(mut allocator, &mut terminal, &mut a, form_draw, "12")
+    screen(mut allocator, &terminal)
+    println(">>> radio: down, j, past the end, k, a click on the first option")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\t")
+    for keys in ["\x1b[B", "j", "\x1b[B", "k", "\x1b[<0;3;6M"] {
+        run(mut allocator, &mut terminal, &mut a, form_draw, keys)
+        println(shown(mut allocator, keys), " -> plan ", a.plan)
+    }
+    screen(mut allocator, &terminal)
+    println(">>> right at the end of the name takes an offer, a masked field offers none")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\x1b[<0;2;1M")
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\x15ba")
+    println("ba: ", tui::dump(&terminal, mut allocator).slice(0, 12))
+    run(mut allocator, &mut terminal, &mut a, form_draw, "\x1b[C")
+    println("right: name [", a.name.as_str(), "]")
+    tui::close(own terminal)
+}
+
+// the masked field in the colors it is drawn in
+fn mask_look(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 3, max_width = 80, max_height = 32)
+    let mut masked   = String.with_cap(mut allocator, 8)
+    mut masked.push_str(mut allocator, "héllo")
+    let mut frame = tui::Frame(mut allocator, &mut terminal)
+    tui::input(
+        &mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 10, h = 1),
+        &mut masked,
+        mask    = 0x2A,
+        invalid = "no good",
+    )
+    tui::show(&mut frame)
+    println(shown(mut allocator, tui::output(&terminal)))
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+// ---- lists ----
+
+fn list_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let r    = tui::Rect(x = 0, y = 1, w = 20, h = 5)
+    let hit  = tui::list(mut frame, mut allocator, r, FILES, &mut a.sel, filter = a.filter.as_str(), rank = true)
+    let view = tui::filtered(mut allocator, FILES, a.filter.as_str(), rank = true)
+    if hit and (len(view) > 0) {
+        set a.said = fmt(mut allocator, "enter ", FILES[view[a.sel.sel]])
+    }
+}
+
+fn fuzzy_list(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 22, 7, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, list_draw, "")
+    screen(mut allocator, &terminal)
+    println(">>> t u: the files that hold a t, later a u, the best match first")
+    run(mut allocator, &mut terminal, &mut a, list_draw, "tu")
+    screen(mut allocator, &terminal)
+    println(">>> enter on the second one")
+    run(mut allocator, &mut terminal, &mut a, list_draw, "\t\x1b[B\r")
+    println(a.said, " sel ", a.sel.sel)
+    println(">>> a filter that matches nothing, then one letter in the name's case")
+    run(mut allocator, &mut terminal, &mut a, list_draw, "\t\x01\x0bzz")
+    screen(mut allocator, &terminal)
+    run(mut allocator, &mut terminal, &mut a, list_draw, "\x01\x0bMD")
+    screen(mut allocator, &terminal)
+    println(
+        "scores: ",
+        tui::fuzzy("tu", "src/tui.pmr") orelse -1,
+        " ",
+        tui::fuzzy("tu", "test/tui.sh") orelse -1,
+        " ",
+        tui::fuzzy("tu", "std/tui/tree.pmr") orelse -1,
+        " ",
+        tui::fuzzy("tu", "README.md") orelse -1,
+        " ",
+        tui::fuzzy("", "x") orelse -1,
+    )
+    tui::close(own terminal)
+}
+
+// the matched letters are the ones in bold and underlined
+fn match_look(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 10, 2, max_width = 80, max_height = 32)
+    let mut state    = tui::ListState.with_fields(sel = 1, top = 0)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    tui::list(
+        &mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 10, h = 2),
+        ["a-b-c", "xaxbx"],
+        &mut state,
+        filter = "ab",
+    )
+    tui::show(&mut frame)
+    println(shown(mut allocator, tui::output(&terminal)))
+    tui::close(own terminal)
+}
+
+fn check_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let r = tui::Rect(x = 0, y = 1, w = 20, h = 5)
+    tui::checklist(mut frame, mut allocator, r, FILES, &mut a.checked, &mut a.sel, filter = a.filter.as_str())
+}
+
+fn flags(allocator: *mut mem::Allocator, a: *App) -> Str {
+    let mut out = String.with_cap(mut allocator, 16)
+    for flag in a.checked { mut out.push_str(mut allocator, if flag then "x" else ".") }
+    return out.as_str()
+}
+
+fn checks(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 22, 7, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, check_draw, "\t \x1b[B  \x1b[B ")
+    println("flags ", flags(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    println(">>> filtered: the box belongs to its item, not its row")
+    run(mut allocator, &mut terminal, &mut a, check_draw, "\x1b[<0;5;1M")
+    run(mut allocator, &mut terminal, &mut a, check_draw, "tui")
+    screen(mut allocator, &terminal)
+    run(mut allocator, &mut terminal, &mut a, check_draw, "\t")
+    run(mut allocator, &mut terminal, &mut a, check_draw, " ")
+    println("flags ", flags(mut allocator, &a))
+    run(mut allocator, &mut terminal, &mut a, check_draw, "\x1b[<0;2;4M")
+    println("flags ", flags(mut allocator, &a), " (a click on the box of the 3rd shown)")
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+fn notes_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::list(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 24, h = 5), DOCS, &mut a.sel, desc = NOTES)
+}
+
+fn two_lines(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 26, 7, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, notes_draw, "")
+    screen(mut allocator, &terminal)
+    run(mut allocator, &mut terminal, &mut a, notes_draw, "\x1b[B\x1b[B")
+    println("sel ", a.sel.sel, " top ", a.sel.top)
+    screen(mut allocator, &terminal)
+    run(mut allocator, &mut terminal, &mut a, notes_draw, "\x1b[<0;3;1M")
+    println("click row 0 sel ", a.sel.sel, " top ", a.sel.top)
+    tui::close(own terminal)
+}
+
+// ---- table ----
+
+fn table_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    let hit = tui::table(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 26, h = 6),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(8), tui::Size.Len(5), tui::Size.Len(8)],
+        &mut a.table,
+        cells    = true,
+        sortable = true,
+    )
+    if hit {
+        set a.entered = tui::selected_row(mut allocator, a.rows, &a.table) orelse -1
+    }
+    tui::put(
+        mut frame,
+        0,
+        7,
+        fmt(
+            mut allocator,
+            "row ",
+            tui::selected_row(mut allocator, a.rows, &a.table) orelse -1,
+            " col ",
+            a.table.col,
+            " sort ",
+            a.table.sort,
+            if a.table.desc then " desc" else " asc",
+        ),
+    )
+}
+
+fn tables(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 26, 8, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, table_draw, "")
+    screen(mut allocator, &terminal)
+    println(">>> s sorts the first column: up, down, off; the selected row stays the same row")
+    for keys in ["j", "s", "s", "s", "s"] {
+        run(mut allocator, &mut terminal, &mut a, table_draw, keys)
+        println(
+            shown(mut allocator, keys),
+            " -> row ",
+            tui::selected_row(mut allocator, a.rows, &a.table) orelse -1,
+            " sel ",
+            a.table.sel,
+            " sort ",
+            a.table.sort,
+            " desc ",
+            a.table.desc,
+        )
+        screen(mut allocator, &terminal)
+    }
+    println(">>> the next column sorts as numbers (9, 9, 10, 100), the equal ones in their own order")
+    run(mut allocator, &mut terminal, &mut a, table_draw, "ls")
+    screen(mut allocator, &terminal)
+    println(
+        "order ",
+        tui::sorted_rows(mut allocator, a.rows, &a.table)[0],
+        tui::sorted_rows(mut allocator, a.rows, &a.table)[1],
+        tui::sorted_rows(mut allocator, a.rows, &a.table)[2],
+        tui::sorted_rows(mut allocator, a.rows, &a.table)[3],
+    )
+    println(">>> enter says which of the program's rows")
+    run(mut allocator, &mut terminal, &mut a, table_draw, "\x1b[F\r")
+    println("entered ", a.entered)
+    println(">>> a click on the price header sorts by it, a click on a cell selects it")
+    run(mut allocator, &mut terminal, &mut a, table_draw, "\x1b[<0;16;1M")
+    println("sort ", a.table.sort, " desc ", a.table.desc)
+    run(mut allocator, &mut terminal, &mut a, table_draw, "\x1b[<0;3;3M")
+    println("sel ", a.table.sel, " col ", a.table.col)
+    tui::close(own terminal)
+}
+
+// columns wider than the table scroll to keep the selected one in view
+fn wide_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::table(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 20, h = 4),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
+        &mut a.table,
+        cells    = true,
+        sortable = true,
+    )
+}
+
+// a table with no options: rows move, left and right scroll nothing here, s sorts nothing
+fn plain_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::table(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 26, h = 4),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(8), tui::Size.Len(5), tui::Size.Len(8)],
+        &mut a.table,
+    )
+}
+
+fn plain_table(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 26, 4, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, plain_draw, "")
+    for keys in ["j", "s", "l", "\x1b[<0;3;1M"] {
+        run(mut allocator, &mut terminal, &mut a, plain_draw, keys)
+        println(shown(mut allocator, keys), " -> sel ", a.table.sel, " col ", a.table.col, " sort ", a.table.sort)
+    }
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+fn scrolling(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 4, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, wide_draw, "")
+    screen(mut allocator, &terminal)
+    for keys in ["l", "l", "l", "h", "h"] {
+        run(mut allocator, &mut terminal, &mut a, wide_draw, keys)
+        println(shown(mut allocator, keys), " -> col ", a.table.col, " left ", a.table.left)
+        screen(mut allocator, &terminal)
+    }
+    tui::close(own terminal)
+}
+
+// radio buttons side by side move with left and right; a table of rows only scrolls its columns sideways
+fn side_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    tui::radio(
+        mut frame,
+        tui::Rect(x = 0, y = 0, w = 30, h = 1),
+        ["free", "pro", "team"],
+        &mut a.plan,
+        horizontal = true,
+    )
+    tui::table(
+        mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 2, w = 20, h = 3),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
+        &mut a.table,
+        sortable = true,
+    )
+}
+
+fn sideways(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 30, 5, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator)
+    run(mut allocator, &mut terminal, &mut a, side_draw, "")
+    for keys in ["\x1b[C", "\x1b[C\x1b[C", "\x1b[D", "\x1b[<0;3;1M", "\x1b[<0;20;1M"] {
+        run(mut allocator, &mut terminal, &mut a, side_draw, keys)
+        println(shown(mut allocator, keys), " -> plan ", a.plan)
+    }
+    screen(mut allocator, &terminal)
+    println(">>> a table in rows mode: left and right scroll the columns, the whole row is lit")
+    run(mut allocator, &mut terminal, &mut a, side_draw, "\t\x1b[C\x1b[C")
+    println("left ", a.table.left, " col ", a.table.col)
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    dialogs(&mut memory)
+    forms(&mut memory)
+    mask_look(&mut memory)
+    fuzzy_list(&mut memory)
+    match_look(&mut memory)
+    checks(&mut memory)
+    two_lines(&mut memory)
+    tables(&mut memory)
+    plain_table(&mut memory)
+    scrolling(&mut memory)
+    sideways(&mut memory)
+}

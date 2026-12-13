@@ -1,0 +1,15 @@
+enum Shape { Dot, Circle: f64 }
+enum Kind { Mesh: int }
+own struct Tok { id: int }
+own enum Res { Held: own Tok, Gone }
+fn make_res() -> own Res { return own Res.Gone }
+fn main() {
+    let s = Shape.Circle(1.0)
+    let d = s as Kind.Mesh           // error: Kind.Mesh is not a variant of Shape
+    let f = 5 as Shape.Dot           // error: int is not an enum or an error set
+    let g = make_res() as Res.Held   // error: result not consumed: match it with if own ... as
+    // only the leftmost test of an if narrows
+    if d and (s as Shape.Circle) {
+        println(s.value)
+    }   // error: Shape is an enum; match it with if x as Shape.{ ... } first
+}

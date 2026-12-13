@@ -1,0 +1,1154 @@
+// A small first-person shooter in a torchlit sandstone vault, ray cast a column at a time into RGB pixels, two to a
+// cell down, and drawn with tui::draw_shader. Teal sentinels swoop in from the far side, stop short to charge,
+// then lunge; a bolt that finds one near the crosshair shatters it. Each one that gets through costs a heart.
+// Movement reads held keys (Terminal.open(held_keys = true)): in a terminal with the kitty keyboard protocol
+// several keys work at once and stop the moment they are let go; elsewhere a key counts as held while it repeats.
+//
+//     build/pomar run examples/tui/shooter.pmr --release
+//
+// w s or up down walk, a d strafe, left right turn, space or f fire (hold for more), r starts again,
+// q, esc or ctrl+c quit.
+import "std/math"
+import "std/tui"
+
+use tui
+
+let FOG: u32        = tui::hex_rgb(0x0B0604)
+let STONE: u32      = tui::hex_rgb(0xD2A86E)
+let STONE_DARK: u32 = tui::hex_rgb(0x6F5030)
+let FLOOR: u32      = tui::hex_rgb(0x8A6A46)
+let CEILING: u32    = tui::hex_rgb(0x4A3524)
+let RAFTER: u32     = tui::hex_rgb(0x1C130C)
+let TEAL: u32       = tui::hex_rgb(0x19C3B3)
+let TEAL_DARK: u32  = tui::hex_rgb(0x0A5F66)
+let SEAM: u32       = tui::hex_rgb(0x063238)
+let PUPIL: u32      = tui::hex_rgb(0x04181C)
+let ICE: u32        = tui::hex_rgb(0xD8FFFA)
+let FLAME: u32      = tui::hex_rgb(0xFFB23E)
+let CORE: u32       = tui::hex_rgb(0xFFF3C4)
+let IRON: u32       = tui::hex_rgb(0x33373D)
+let IRON_DARK: u32  = tui::hex_rgb(0x0F1114)
+let BRASS: u32      = tui::hex_rgb(0xD6A23C)
+let BRASS_DARK: u32 = tui::hex_rgb(0x5A3F12)
+let BRACKET: u32    = tui::hex_rgb(0x24160C)
+let CHALK: u32      = tui::hex_rgb(0xFFF6E6)
+let SAND: u32       = tui::hex_rgb(0x9A8062)
+
+// The vault from above: # is stone. A long hall with two rows of pillars; the sentinels come in at its far end,
+// and the player starts at the near end, facing them.
+let MAP: Array[Str] = [
+    "################",
+    "#..............#",
+    "#..............#",
+    "#...##....##...#",
+    "#...##....##...#",
+    "#..............#",
+    "#..............#",
+    "#...##....##...#",
+    "#...##....##...#",
+    "#..............#",
+    "#..............#",
+    "################",
+]
+let MAP_W = 16
+let MAP_H = 12
+
+// where the torches hang, just off their walls
+struct Spot2 { x: f64, y: f64 }
+
+let TORCHES: Array[Spot2] = [
+    Spot2(x = 3.5,   y = 1.12),
+    Spot2(x = 8.0,   y = 1.12),
+    Spot2(x = 12.5,  y = 1.12),
+    Spot2(x = 1.12,  y = 6.0),
+    Spot2(x = 14.88, y = 6.0),
+    Spot2(x = 5.0,   y = 5.12),
+    Spot2(x = 11.0,  y = 5.12),
+    Spot2(x = 3.5,   y = 10.88),
+    Spot2(x = 12.5,  y = 10.88),
+]
+
+// where sentinels come in: each in turn, unless the player is too close to it
+let GATES: Array[Spot2] = [
+    Spot2(x = 8.0,  y = 1.5),
+    Spot2(x = 2.5,  y = 1.5),
+    Spot2(x = 13.5, y = 1.5),
+    Spot2(x = 6.5,  y = 1.5),
+    Spot2(x = 1.5,  y = 5.5),
+    Spot2(x = 9.5,  y = 1.5),
+    Spot2(x = 14.5, y = 5.5),
+]
+
+// torchlight is worked out once for FINE spots a unit each way
+let FINE = 4
+// how long a bolt takes to reach what it was aimed at, how near a sentinel comes before it charges, how long the
+// charge takes, and the least time between two shots, in seconds and units
+let TRAVEL: f64   = 0.09
+let STANDOFF: f64 = 2.4
+let CHARGE: f64   = 1.7
+let RELOAD: f64   = 0.22
+let HEARTS        = 5
+let DRONES_MAX    = 24
+
+// A sentinel is flying in, charging since a time, shattered by a bolt that lands at a time, or gone after
+// stinging.
+enum Phase { Flying, Charging: f64, Shot: f64, Stung }
+
+struct Drone {
+    x: f64,
+    y: f64,
+    // how high it flies, 0 the floor and 1 the ceiling
+    z:     f64,
+    born:  f64,
+    phase: Phase,
+    // its number, which gives it its own sway and look
+    seed: int,
+}
+
+struct Player {
+    x:     f64,
+    y:     f64,
+    angle: f64,
+    // the last shot, the last hit landing and the last sting, in game seconds
+    fired:  ?f64,
+    landed: ?f64,
+    hurt:   ?f64,
+    // the walk's sway, in radians
+    bob:    f64,
+    score:  int,
+    downed: int,
+    hearts: int,
+}
+
+struct Game {
+    player: Player,
+    drones: Array[Drone],
+    // game seconds; they stop when the game is over
+    time:    f64,
+    next_at: f64,
+    spawned: int,
+    // the sentinel the last bolt flies to, by seed
+    target: ?int,
+    // torchlight on the floor, FINE spots a unit each way
+    light: Array[f64],
+}
+
+// What a frame sees: the picture's size in pixels, the eyes' level, the eyes' direction and the screen's across,
+// the torches' flicker, and how far the wall is in each column.
+struct Camera {
+    w:       int,
+    h:       int,
+    horizon: f64,
+    dir_x:   f64,
+    dir_y:   f64,
+    plane_x: f64,
+    plane_y: f64,
+    flicker: f64,
+    depth:   Array[f64],
+}
+
+// A point of the vault on the screen, and how far in front of the eyes it is.
+struct Seen { x: f64, y: f64, ahead: f64 }
+
+struct Pixels { w: int, h: int, colors: Array[u32] }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(8 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, mouse = false, held_keys = true) orelse err {
+        eprintln("shooter: ", err.why)
+        return
+    }
+    let mut game = Game(
+        player  = Player.fresh(),
+        drones  = Array[Drone].with_cap(&mut session_memory, DRONES_MAX),
+        time    = 0.0,
+        next_at = 1.3,
+        spawned = 0,
+        target  = none,
+        light   = torchlight(&mut session_memory),
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut frame_memory, &mut frame, &mut game)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn Player.fresh() -> Player {
+    return Player(
+        x      = 8.0,
+        y      = 10.0,
+        angle  = 0.0 - (math::PI / 2.0),
+        fired  = none,
+        landed = none,
+        hurt   = none,
+        bob    = 0.0,
+        score  = 0,
+        downed = 0,
+        hearts = HEARTS,
+    )
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, game: *mut Game) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    if pressed(mut frame, Key.R) {
+        set game.player = Player.fresh()
+        mut game.drones.clear()
+        set game.time    = 0.0
+        set game.next_at = 1.3
+        set game.spawned = 0
+        set game.target  = none
+    }
+    animate(mut frame, fps = 60)
+    let over = game.player.hearts <= 0
+    if not over {
+        // in steps of a sixtieth, however long the frame took
+        let wants = held(frame, Key.Space) or
+            held(frame, Key.F) or
+            pressed(mut frame, Key.Space) or
+            pressed(mut frame, Key.F)
+        let mut left = min(frame.dt, 0.1)
+        while left > 0.0001 {
+            let part = min(1.0 / 60.0, left)
+            tick(frame, mut game, part, wants)
+            set left -= part
+        }
+    }
+    let area  = frame.area
+    let stage = Rect(x = 0, y = 1, w = area.w, h = max(area.h - 2, 1))
+    let mut pixels = Pixels(
+        w      = stage.w,
+        h      = stage.h * 2,
+        colors = Array[u32].with_len(mut allocator, stage.w * stage.h * 2),
+    )
+    let mut camera = Camera.look(mut allocator, game, pixels.w, pixels.h)
+    paint(mut allocator, &mut pixels, &mut camera, game)
+    draw_shader(mut frame, stage, { x, y, _ => pixels.colors[x + (y * pixels.w)] })
+    hud(mut allocator, mut frame, game, stage)
+    return false
+}
+
+// ---- the vault ----
+
+fn solid(x: f64, y: f64) -> bool {
+    let column = int(floor(x))
+    let row    = int(floor(y))
+    if (column < 0) or (row < 0) or (column >= MAP_W) or (row >= MAP_H) then return true
+    return MAP[row].as_bytes()[column] == c'#'
+}
+
+// How much torchlight reaches each spot of the floor: each torch that no stone hides from it, less with distance.
+fn torchlight(allocator: *mut mem::Allocator) -> Array[f64] {
+    let mut light = Array[f64].with_len(mut allocator, MAP_W * FINE * MAP_H * FINE)
+    for row in 0..(MAP_H * FINE) {
+        for column in 0..(MAP_W * FINE) {
+            let x     = (f64(column) + 0.5) / f64(FINE)
+            let y     = (f64(row) + 0.5) / f64(FINE)
+            let total = {
+                let mut total = 0.0
+                for torch in TORCHES {
+                    let far = hypot(torch.x - x, torch.y - y)
+                    if (far <= 6.0) and clear_between(x, y, torch.x, torch.y, 5.0) {
+                        set total += 1.25 / (0.5 + (far * far))
+                    }
+                }
+                total
+            }
+            set light[(row * MAP_W * FINE) + column] = total
+        }
+    }
+    return light
+}
+
+// whether no stone stands between two points, looked at per_unit times a unit along the way
+fn clear_between(from_x: f64, from_y: f64, to_x: f64, to_y: f64, per_unit: f64) -> bool {
+    let steps = int(ceil(hypot(to_x - from_x, to_y - from_y) * per_unit))
+    for part in 1..steps {
+        let share = f64(part) / f64(steps)
+        if solid(from_x + ((to_x - from_x) * share), from_y + ((to_y - from_y) * share)) then return false
+    }
+    return true
+}
+
+fn lit(game: *Game, x: f64, y: f64) -> f64 {
+    let column = clamp(int(floor(x * f64(FINE))), 0, (MAP_W * FINE) - 1)
+    let row    = clamp(int(floor(y * f64(FINE))), 0, (MAP_H * FINE) - 1)
+    return game.light[(row * MAP_W * FINE) + column]
+}
+
+// a number from 0 to 1 that looks random but is always the same for a, b
+fn hash(a: int, b: int) -> f64 {
+    let mixed = wrapping_add(wrapping_mul(u32(a & 0xFFFFFFFF), 374761393), wrapping_mul(u32(b & 0xFFFFFFFF), 668265263))
+    let value = wrapping_mul(mixed ^ (mixed >> 13), 1274126177)
+    return f64(value ^ (value >> 16)) / 4294967296.0
+}
+
+// ---- a step of the game ----
+
+fn tick(frame: *Frame, game: *mut Game, dt: f64, wants: bool) {
+    set game.time += dt
+    walk(frame, &mut game.player, dt)
+    spawn(mut game)
+    for i in 0..game.drones.len() {
+        fly(mut game, i, dt)
+    }
+    // a sentinel that stung, or has finished shattering, is forgotten
+    let mut i = game.drones.len()
+    while i > 0 {
+        set i -= 1
+        let phase = game.drones[i].phase
+        let gone  = if phase as Phase.{
+            Stung    => true
+            Shot     => game.time > (phase.value + 1.0)
+            Flying   => false
+            Charging => false
+        }
+        if gone {
+            mut game.drones.swap_remove(i)
+        }
+    }
+    let ready = if let fired = game.player.fired then (game.time - fired) > RELOAD else true
+    if wants and ready {
+        fire(mut game)
+    }
+}
+
+// The arrows and w a s d: turn, walk and strafe, sliding along walls. With no turn held the eyes settle square to
+// the walls, so a turn round a corner has to go only half way.
+fn walk(frame: *Frame, player: *mut Player, dt: f64) {
+    let turn = axis(held(frame, Key.Right), held(frame, Key.Left))
+    if turn != 0.0 {
+        set player.angle += turn * 2.7 * dt
+    } else {
+        let square = round(player.angle / (math::PI / 2.0)) * (math::PI / 2.0)
+        set player.angle += (square - player.angle) * min(1.0, dt * 7.0)
+    }
+    let forward = axis(held(frame, Key.W) or held(frame, Key.Up), held(frame, Key.S) or held(frame, Key.Down))
+    let side    = axis(held(frame, Key.D), held(frame, Key.A))
+    if (forward == 0.0) and (side == 0.0) then return
+    let speed  = 3.4 * dt * (if forward < 0.0 then 0.6 else 1.0)
+    let move_x = ((cos(player.angle) * forward) - (sin(player.angle) * side)) * speed
+    let move_y = ((sin(player.angle) * forward) + (cos(player.angle) * side)) * speed
+    let pad    = 0.28
+    let next_x = player.x + move_x
+    let edge_x = next_x + (if move_x > 0.0 then pad else 0.0 - pad)
+    if not solid(edge_x, player.y - pad) and not solid(edge_x, player.y + pad) {
+        set player.x = next_x
+    }
+    let next_y = player.y + move_y
+    let edge_y = next_y + (if move_y > 0.0 then pad else 0.0 - pad)
+    if not solid(player.x - pad, edge_y) and not solid(player.x + pad, edge_y) {
+        set player.y = next_y
+    }
+    set player.bob += hypot(move_x, move_y) * 2.4
+}
+
+// 1 when only the first is held, -1 when only the second is, 0 for both or neither
+fn axis(positive: bool, negative: bool) -> f64 {
+    return (if positive then 1.0 else 0.0) - (if negative then 1.0 else 0.0)
+}
+
+// Sentinels come one after another, a little faster each time, from the gates in turn, skipping one the player is
+// near.
+fn spawn(game: *mut Game) {
+    if (game.time < game.next_at) or (game.drones.len() >= DRONES_MAX) then return
+    let player = game.player
+    let gate   = {
+        let mut chosen = GATES[game.spawned % GATES.len()]
+        for i in 0..GATES.len() {
+            let candidate = GATES[(game.spawned + i) % GATES.len()]
+            if hypot(candidate.x - player.x, candidate.y - player.y) > 5.0 {
+                set chosen = candidate
+                break
+            }
+        }
+        chosen
+    }
+    let drone = Drone(x = gate.x, y = gate.y, z = 0.9, born = game.time, phase = Phase.Flying, seed = game.spawned)
+    let _ = mut game.drones.try_push(drone)
+    set game.spawned += 1
+    set game.next_at += max(0.7, 1.9 - (f64(game.spawned) * 0.04))
+}
+
+// A sentinel flies at the player until STANDOFF away, sways there while it charges, then lunges; one that reaches
+// the eyes stings and is gone. It swoops in high and comes down to the eyes' level, bobbing.
+fn fly(game: *mut Game, index: int, dt: f64) {
+    let mut drone  = &mut game.drones[index]
+    let mut player = &mut game.player
+    let age   = game.time - drone.born
+    let dx    = player.x - drone.x
+    let dy    = player.y - drone.y
+    let far   = hypot(dx, dy) + 0.0001
+    let seed  = f64(drone.seed)
+    let phase = drone.phase
+    if phase as Phase.{
+        Flying => {
+            if far > STANDOFF {
+                let pace = 3.0 + (min(seed, 20.0) * 0.08)
+                let sway = cos((age * 5.0) + (seed * 2.0)) * 0.9
+                slide(
+                    mut drone,
+                    ((dx / far) * pace) - ((dy / far) * sway),
+                    ((dy / far) * pace) + ((dx / far) * sway),
+                    dt,
+                )
+            } else {
+                set drone.phase = Phase.Charging(game.time)
+            }
+        }
+        Charging => {
+            let held_for = game.time - phase.value
+            if held_for < CHARGE {
+                let drift = cos((age * 3.0) + seed) * 0.7
+                slide(mut drone, (0.0 - (dy / far)) * drift, (dx / far) * drift, dt)
+            } else if far > 0.6 {
+                slide(mut drone, (dx / far) * 9.0, (dy / far) * 9.0, dt)
+            } else {
+                set drone.phase   = Phase.Stung
+                set player.hurt   = some(game.time)
+                set player.hearts = max(0, player.hearts - 1)
+                set player.score  = max(0, player.score - 50)
+            }
+        }
+        Shot, Stung => {}
+    }
+    set drone.z = 0.5 + (0.4 * exp(0.0 - (age * 2.2))) + (sin((age * 6.0) + seed) * 0.05)
+}
+
+// moves a sentinel by a velocity for dt, sliding along walls; one blocked both ways slips sideways
+fn slide(drone: *mut Drone, velocity_x: f64, velocity_y: f64, dt: f64) {
+    let next_x  = drone.x + (velocity_x * dt)
+    let next_y  = drone.y + (velocity_y * dt)
+    let moved_x = not solid(next_x, drone.y)
+    if moved_x {
+        set drone.x = next_x
+    }
+    let moved_y = not solid(drone.x, next_y)
+    if moved_y {
+        set drone.y = next_y
+    }
+    if not moved_x and not moved_y {
+        let sideways = if (drone.seed % 2) == 0 then 1.0 else -1.0
+        let around_x = drone.x - (velocity_y * dt * sideways)
+        let around_y = drone.y + (velocity_x * dt * sideways)
+        if not solid(around_x, around_y) {
+            set drone.x = around_x
+            set drone.y = around_y
+        }
+    }
+}
+
+// The shot takes the nearest sentinel close to the crosshair that no wall hides; the bolt takes a moment to get
+// there, and the sentinel hangs where it is until it does.
+fn fire(game: *mut Game) {
+    let mut player = &mut game.player
+    set player.fired = some(game.time)
+    set game.target  = none
+    let best         = {
+        let mut best: ?int = none
+        let mut nearest    = 1.0e9
+        for i, drone in game.drones {
+            if (drone.phase as Phase.Shot) or (drone.phase as Phase.Stung) then continue
+            let dx      = drone.x - player.x
+            let dy      = drone.y - player.y
+            let far     = hypot(dx, dy)
+            let off     = atan2(dy, dx) - player.angle
+            let wrapped = atan2(sin(off), cos(off))
+            if (abs(wrapped) > (0.2 + (0.25 / max(1.0, far)))) or (far > nearest) then continue
+            if clear_between(player.x, player.y, drone.x, drone.y, 6.0) {
+                set best    = some(i)
+                set nearest = far
+            }
+        }
+        best
+    }
+    let hit                    = best orelse return
+    set game.drones[hit].phase = Phase.Shot(game.time + TRAVEL)
+    set game.target            = some(game.drones[hit].seed)
+    set player.score  += 100
+    set player.downed += 1
+    set player.landed = some(game.time + TRAVEL)
+}
+
+// ---- the picture ----
+
+fn Camera.look(allocator: *mut mem::Allocator, game: *Game, w: int, h: int) -> Camera {
+    let player = game.player
+    let dir_x  = cos(player.angle)
+    let dir_y  = sin(player.angle)
+    return Camera(
+        w       = w,
+        h       = h,
+        horizon = (f64(h) / 2.0) + (sin(player.bob) * f64(h) * 0.009),
+        dir_x   = dir_x,
+        dir_y   = dir_y,
+        plane_x = (0.0 - dir_y) * 0.75,
+        plane_y = dir_x * 0.75,
+        flicker = 0.88 + (0.07 * sin(game.time * 13.0)) + (0.05 * sin((game.time * 31.0) + 1.0)),
+        depth   = Array[f64].with_len(mut allocator, w),
+    )
+}
+
+// The floor and the ceiling, the walls, the torches, the sentinels from the farthest in, the blaster, the
+// crosshair, and a teal flash after a sting.
+fn paint(allocator: *mut mem::Allocator, pixels: *mut Pixels, camera: *mut Camera, game: *Game) {
+    for i in 0..(pixels.w * pixels.h) {
+        set pixels.colors[i] = FOG
+    }
+    floors(mut pixels, camera, game)
+    walls(mut pixels, mut camera, game)
+    for i, torch in TORCHES {
+        draw_torch(mut pixels, camera, game, torch, i)
+    }
+    let player = game.player
+    // from the farthest to the nearest, so the near ones cover the far
+    let mut order: Array[int] = game.drones.iter().map_indexed_into_array(mut allocator, { i, _ => i })
+    mut order.sort_by({ a, b => distance(game, a) > distance(game, b) })
+    for i in order {
+        draw_drone(mut pixels, camera, game, game.drones[i])
+    }
+    weapon(mut pixels, camera, game)
+    crosshair(mut pixels, camera, game)
+    if let hurt = player.hurt {
+        let sting = max(0.0, 1.0 - ((game.time - hurt) / 0.35))
+        if sting > 0.0 {
+            for i in 0..(pixels.w * pixels.h) {
+                set pixels.colors[i] = tui::blend(pixels.colors[i], TEAL, 0.3 * sting)
+            }
+        }
+    }
+}
+
+fn distance(game: *Game, index: int) -> f64 {
+    let drone = game.drones[index]
+    return hypot(drone.x - game.player.x, drone.y - game.player.y)
+}
+
+// where a point of the vault is on the screen, and how far in front of the eyes
+fn project(camera: *Camera, player: Player, x: f64, y: f64, z: f64) -> Seen {
+    let rel_x   = x - player.x
+    let rel_y   = y - player.y
+    let inverse = 1.0 / ((camera.plane_x * camera.dir_y) - (camera.dir_x * camera.plane_y))
+    let across  = inverse * ((camera.dir_y * rel_x) - (camera.dir_x * rel_y))
+    let ahead   = inverse * ((camera.plane_x * rel_y) - (camera.plane_y * rel_x))
+    return Seen(
+        x     = (f64(camera.w) / 2.0) * (1.0 + (across / ahead)),
+        y     = camera.horizon + (((0.5 - z) * f64(camera.h)) / ahead),
+        ahead = ahead,
+    )
+}
+
+// Each row of the floor and the ceiling is a line across the vault at one distance: flagstones below, each its own
+// shade, and rafters above, both in the torchlight and fading into the dark.
+fn floors(pixels: *mut Pixels, camera: *Camera, game: *Game) {
+    let player  = game.player
+    let left_x  = camera.dir_x - camera.plane_x
+    let left_y  = camera.dir_y - camera.plane_y
+    let right_x = camera.dir_x + camera.plane_x
+    let right_y = camera.dir_y + camera.plane_y
+    for y in 0..pixels.h {
+        let off = (f64(y) + 0.5) - camera.horizon
+        if abs(off) < 1.0 then continue
+        let below   = off > 0.0
+        let far     = (0.5 * f64(pixels.h)) / abs(off)
+        let start_x = player.x + (far * left_x)
+        let start_y = player.y + (far * left_y)
+        let step_x  = (far * (right_x - left_x)) / f64(pixels.w)
+        let step_y  = (far * (right_y - left_y)) / f64(pixels.w)
+        let fade    = 1.0 / (1.0 + (far * 0.07))
+        for x in 0..pixels.w {
+            let spot_x = start_x + (step_x * (f64(x) + 0.5))
+            let spot_y = start_y + (step_y * (f64(x) + 0.5))
+            let color  = if below {
+                let tile_x = int(floor(spot_x * 2.0))
+                let tile_y = int(floor(spot_y * 2.0))
+                let edge   = if min((spot_x * 2.0) - f64(tile_x), (spot_y * 2.0) - f64(tile_y)) < 0.07 then 0.5 else 1.0
+                tui::blend(STONE_DARK, FLOOR, (0.7 + (0.3 * hash(tile_x, tile_y))) * edge)
+            } else {
+                let cell_x = floor(spot_x)
+                let cell_y = floor(spot_y)
+                let beam   = if ((spot_x - cell_x) < 0.12) or ((spot_y - cell_y) < 0.12) then 0.55 else 1.0
+                tui::blend(RAFTER, CEILING, (0.8 + (0.2 * hash(int(cell_x) * 3, int(cell_y) * 3))) * beam)
+            }
+            let bright = min(
+                1.0,
+                (0.14 + (lit(game, spot_x, spot_y) * camera.flicker * (if below then 1.0 else 0.7))) * fade,
+            )
+            set pixels.colors[x + (y * pixels.w)] = tui::blend(FOG, color, bright)
+        }
+    }
+}
+
+// A ray for each column, stepped from square to square of the map until it meets stone; the wall is as tall as it
+// is near, in courses of sandstone blocks, lit by the light on the floor just in front of it.
+fn walls(pixels: *mut Pixels, camera: *mut Camera, game: *Game) {
+    let player = game.player
+    for column in 0..pixels.w {
+        let lens                 = ((2.0 * (f64(column) + 0.5)) / f64(pixels.w)) - 1.0
+        let ray_x                = camera.dir_x + (camera.plane_x * lens)
+        let ray_y                = camera.dir_y + (camera.plane_y * lens)
+        let hit                  = cast(player, ray_x, ray_y)
+        let map_x                = hit.map_x
+        let map_y                = hit.map_y
+        let across               = hit.across
+        let far                  = hit.far
+        set camera.depth[column] = far
+        let hit_x                = player.x + (ray_x * far)
+        let hit_y                = player.y + (ray_y * far)
+        let along                = if across then hit_y - floor(hit_y) else hit_x - floor(hit_x)
+        let tall                 = f64(pixels.h) / far
+        let top                  = camera.horizon - (tall / 2.0)
+        let glow                 = lit(game, hit_x - (ray_x * 0.12), hit_y - (ray_y * 0.12)) * camera.flicker
+        let light                = min(1.25, (0.16 + glow) * (if across then 1.0 else 0.8)) / (1.0 + (far * 0.07))
+        for y in max(0, int(floor(top)))..min(pixels.h, int(ceil(top + tall))) {
+            let height = clamp(((f64(y) + 0.5) - top) / tall, 0.0, 0.999)
+            let color  = stone(along, 1.0 - height, map_x, map_y)
+            set pixels.colors[column + (y * pixels.w)] = if light >= 1.0 {
+                tui::blend(color, CORE, (light - 1.0) * 0.8)
+            } else {
+                tui::blend(FOG, color, light)
+            }
+        }
+    }
+}
+
+// Where a ray from the eyes meets stone: the square it hits, how far along the ray, and whether it crossed a
+// line of the map across (x) or down (y) to get there. It steps from square to square (a DDA).
+struct Hit { map_x: int, map_y: int, far: f64, across: bool }
+
+fn cast(player: Player, ray_x: f64, ray_y: f64) -> Hit {
+    // a ray along an axis would make 0 * inf = NaN below when the player stands on a whole number: far is enough
+    let delta_x = if abs(ray_x) < 1.0e-9 then 1.0e30 else abs(1.0 / ray_x)
+    let delta_y = if abs(ray_y) < 1.0e-9 then 1.0e30 else abs(1.0 / ray_y)
+    let step_x  = if ray_x      < 0.0    then -1     else 1
+    let step_y  = if ray_y      < 0.0    then -1     else 1
+    let mut map_x  = int(floor(player.x))
+    let mut map_y  = int(floor(player.y))
+    let mut side_x = if ray_x < 0.0 then (player.x - f64(map_x)) * delta_x else (f64(map_x + 1) - player.x) * delta_x
+    let mut side_y = if ray_y < 0.0 then (player.y - f64(map_y)) * delta_y else (f64(map_y + 1) - player.y) * delta_y
+    let mut across = true
+    for _ in 0..64 {
+        if side_x < side_y {
+            set side_x += delta_x
+            set map_x  += step_x
+            set across = true
+        } else {
+            set side_y += delta_y
+            set map_y  += step_y
+            set across = false
+        }
+        if solid(f64(map_x), f64(map_y)) then break
+    }
+    return Hit(
+        map_x  = map_x,
+        map_y  = map_y,
+        far    = max(0.05, if across then side_x - delta_x else side_y - delta_y),
+        across = across,
+    )
+}
+
+// A wall's color at a spot of its face, across and up from 0 to 1: courses of blocks, each its own shade, with
+// dark joints, and a carved band along the top course.
+fn stone(across: f64, up: f64, cell_x: int, cell_y: int) -> u32 {
+    let course  = int(floor(up * 4.0))
+    let along   = (across * 2.0) + (f64(course % 2) * 0.5)
+    let block   = int(floor(along))
+    let in_x    = along - f64(block)
+    let in_y    = (up * 4.0) - f64(course)
+    let shade   = 0.72 + (0.28 * hash(block + (cell_x * 7) + (course * 13), (cell_y * 5) + course))
+    let grain   = 0.9 + (0.1 * hash(int(floor(across * 24.0)) + (cell_x * 31), int(floor(up * 24.0)) + (cell_y * 17)))
+    let joint   = if (in_x < 0.06) or (in_y < 0.1) then 0.42 else if (in_x > 0.94) or (in_y > 0.9) then 0.8 else 1.0
+    let carving = (course == 3) and (abs(in_y - 0.5) < 0.16) and (((int(floor(across * 8.0)) + cell_x) % 2) == 0)
+    return tui::blend(STONE_DARK, STONE, shade * grain * joint * (if carving then 0.7 else 1.0))
+}
+
+// a torch on its wall, unless a nearer wall hides it: a bracket and a flame that licks
+fn draw_torch(pixels: *mut Pixels, camera: *Camera, game: *Game, torch: Spot2, index: int) {
+    let seen = project(camera, game.player, torch.x, torch.y, 0.62)
+    if seen.ahead < 0.2 then return
+    let column = int(round(seen.x))
+    if (column < 0) or (column >= camera.w) or (seen.ahead > (camera.depth[column] + 0.3)) then return
+    let scale = f64(camera.h) / seen.ahead
+    let lick  = (sin((game.time * 17.0) + (f64(index) * 2.1)) * 0.5) + (sin((game.time * 29.0) + f64(index)) * 0.5)
+    slab(mut pixels, seen.x - (scale * 0.02), seen.y, max(1.0, scale * 0.04), scale * 0.12, BRACKET, 1.0)
+    disc(mut pixels, seen.x, seen.y - (scale * 0.03), scale * 0.16, FLAME, 0.14)
+    disc(mut pixels, seen.x, seen.y - (scale * 0.03), scale * 0.09, FLAME, 0.3)
+    disc(
+        mut pixels,
+        seen.x + (lick * scale * 0.008),
+        seen.y - (scale * (0.035 + (0.01 * lick))),
+        max(0.8, scale * 0.045),
+        FLAME,
+        1.0,
+    )
+    disc(mut pixels, seen.x, seen.y - (scale * 0.02), max(0.5, scale * 0.022), CORE, 1.0)
+}
+
+// A sentinel: a plated teal shell that turns, a slit eye, two claws, three pods round it and a glow about it.
+// Charging, the eye goes to ember, the claws open, the pods race and rings close on it. Shot, it shatters.
+fn draw_drone(pixels: *mut Pixels, camera: *Camera, game: *Game, drone: Drone) {
+    let seen = project(camera, game.player, drone.x, drone.y, drone.z)
+    if seen.ahead < 0.15 then return
+    let radius = (f64(camera.h) / seen.ahead) * 0.23
+    let phase  = drone.phase
+    if phase as Phase.Shot {
+        if game.time >= phase.value {
+            burst(mut pixels, drone, seen, radius, game.time - phase.value)
+            return
+        }
+    }
+    let fade = 1.0 / (1.0 + (seen.ahead * 0.05))
+    let age  = game.time - drone.born
+    let seed = f64(drone.seed)
+    let held = if phase as Phase.Charging then min(1.0, (game.time - phase.value) / CHARGE) else 0.0
+    let spin = (age * 4.0) + (held * held * 14.0) + seed
+    let tilt = cos((age * 5.0) + (seed * 2.0)) * 0.3
+    let hot  = tui::blend(TEAL, FLAME, held)
+    spot(mut pixels, camera, seen, seen.x, seen.y, radius * (1.9 + (held * 0.6)), hot, (0.1 + (0.08 * held)) * fade)
+    pods(mut pixels, camera, seen, radius, spin, tilt, held, fade, front = false)
+    let open  = 0.15 + (0.85 * held) + (0.08 * sin(age * 7.0))
+    let gaze  = clamp(((f64(camera.w) / 2.0) - seen.x) / (radius * 3.0), -1.0, 1.0) * 0.16
+    let blink = (held == 0.0) and (fmod((age * 0.9) + (seed * 0.37), 2.1) < 0.07)
+    for column in max(0, int(floor(seen.x - (radius * 1.2))))..min(camera.w, int(ceil(seen.x + (radius * 1.2))) + 1) {
+        if seen.ahead > camera.depth[column] then continue
+        for row in int(floor(seen.y - (radius * 1.75)))..(int(ceil(seen.y + (radius * 1.7))) + 1) {
+            let across = ((f64(column) + 0.5) - seen.x) / radius
+            let down   = ((f64(row) + 0.5) - seen.y) / radius
+            let round  = hypot(across, down)
+            if round > 1.0 {
+                // the two claws below, which open as it charges
+                if (down > 0.75) and (down < 1.6) {
+                    let claw = abs((abs(across) - (0.3 + (open * 0.45))) + ((down - 0.75) * (0.25 + (open * 0.2))))
+                    if claw < 0.13 {
+                        let tip = if down > 1.35 then tui::blend(ICE, FLAME, held) else TEAL_DARK
+                        dot(mut pixels, f64(column), f64(row), tui::blend(FOG, tip, fade), 1.0)
+                    }
+                }
+                continue
+            }
+            let color = shell(across, down, spin, held, gaze, blink, age)
+            dot(
+                mut pixels,
+                f64(column),
+                f64(row),
+                tui::blend(FOG, color, fade),
+                min(1.0, ((1.0 - round) * radius * 1.2) + 0.35),
+            )
+        }
+    }
+    pods(mut pixels, camera, seen, radius, spin, tilt, held, fade, front = true)
+    if held > 0.0 {
+        for ring in 0..2 {
+            let closing = fmod((held * 3.0) + (f64(ring) / 2.0), 1.0)
+            let reach   = radius * (2.8 - (1.7 * closing))
+            for turn in 0..28 {
+                let angle = ((f64(turn) / 28.0) * math::PI * 2.0) + (age * 2.0)
+                spot(
+                    mut pixels,
+                    camera,
+                    seen,
+                    seen.x + (cos(angle) * reach),
+                    seen.y + (sin(angle) * reach),
+                    0.5,
+                    FLAME,
+                    closing * (0.4 + (0.6 * held)) * fade,
+                )
+            }
+        }
+        spot(
+            mut pixels,
+            camera,
+            seen,
+            seen.x,
+            seen.y + (radius * 1.35),
+            max(0.7, radius * 0.3 * held),
+            FLAME,
+            0.5 * fade,
+        )
+        spot(mut pixels, camera, seen, seen.x, seen.y + (radius * 1.35), max(0.5, radius * 0.16 * held), CORE, fade)
+    }
+}
+
+// The shell at a point of its disc: lit from the upper left, with seams between its plates that turn with it,
+// and the eye in the middle, which follows the player and blinks, or burns while charging.
+fn shell(across: f64, down: f64, spin: f64, held: f64, gaze: f64, blink: bool, age: f64) -> u32 {
+    let lighting = max(0.0, 1.0 - (hypot(across + 0.35, down + 0.4) * 0.75))
+    let plate    = tui::blend(TEAL_DARK, TEAL, lighting)
+    let width    = across / sqrt(max(0.04, 1.0 - (down * down)))
+    let turned   = asin(clamp(width, -1.0, 1.0)) + (spin * 0.35)
+    let seam     = fmod(fmod(turned, 0.7854) + 0.7854, 0.7854)
+    let body     = if (seam < 0.1) or (abs(abs(down) - 0.62) < 0.05) then tui::blend(plate, SEAM, 0.75) else plate
+    let eye      = hypot(across, down)
+    if eye >= 0.5 then return body
+    if eye > 0.4 then return SEAM
+    if blink then return if abs(down) < 0.05 then ICE else TEAL_DARK
+    if (abs(across - gaze) < (0.06 + (0.07 * (1.0 - held)))) and (abs(down) < 0.3) then return PUPIL
+    return tui::blend(tui::blend(ICE, FLAME, held), CORE, held * (0.5 + (0.5 * sin(age * 30.0))))
+}
+
+// the pods' orbit and the pods, on its near side or its far side
+fn pods(
+    pixels: *mut Pixels,
+    camera: *Camera,
+    seen:   Seen,
+    radius: f64,
+    spin:   f64,
+    tilt:   f64,
+    held:   f64,
+    fade:   f64,
+    front:  bool,
+) {
+    for i in 0..36 {
+        let angle = (f64(i) / 36.0) * math::PI * 2.0
+        if (sin(angle) > 0.0) != front then continue
+        let orbit_x = seen.x + (cos(angle) * radius * 1.75)
+        let orbit_y = seen.y + (((sin(angle) * 0.34) + (cos(angle) * tilt)) * radius)
+        spot(mut pixels, camera, seen, orbit_x, orbit_y, 0.5, tui::blend(FOG, TEAL_DARK, fade), 0.7)
+    }
+    for pod in 0..3 {
+        let angle = spin + ((f64(pod) / 3.0) * math::PI * 2.0)
+        if (sin(angle) > 0.0) != front then continue
+        let pod_x = seen.x + (cos(angle) * radius * 1.75)
+        let pod_y = seen.y + (((sin(angle) * 0.34) + (cos(angle) * tilt)) * radius)
+        let big   = max(0.9, radius * (0.24 + (0.07 * sin(angle))))
+        spot(mut pixels, camera, seen, pod_x, pod_y, big, tui::blend(FOG, if front then TEAL else TEAL_DARK, fade), 1.0)
+        spot(
+            mut pixels,
+            camera,
+            seen,
+            pod_x - (big * 0.3),
+            pod_y - (big * 0.3),
+            max(0.5, big * 0.4),
+            tui::blend(FOG, tui::blend(ICE, FLAME, held), fade),
+            1.0,
+        )
+    }
+}
+
+// A sentinel shattering, for 0.6 seconds: a flash, a ring that opens, plates and sparks flying out and falling.
+fn burst(pixels: *mut Pixels, drone: Drone, seen: Seen, radius: f64, since: f64) {
+    if since > 0.6 then return
+    let gone = since / 0.6
+    let out  = 1.0 - pow(1.0 - gone, 2.2)
+    let seed = drone.seed
+    disc(mut pixels, seen.x, seen.y, radius * (1.1 + (gone * 1.5)), ICE, 0.95 * pow(max(0.0, 1.0 - (gone * 3.2)), 2.0))
+    disc(mut pixels, seen.x, seen.y, radius * (1.0 + (out * 1.4)), TEAL_DARK, 0.22 * (1.0 - gone))
+    for turn in 0..72 {
+        let angle = (f64(turn) / 72.0) * math::PI * 2.0
+        let reach = radius * (1.0 + (out * 3.0))
+        dot(mut pixels, seen.x + (cos(angle) * reach), seen.y + (sin(angle) * reach), ICE, pow(1.0 - gone, 1.5))
+        let wide = radius * (1.0 + (out * 5.0))
+        dot(
+            mut pixels,
+            seen.x + (cos(angle) * wide),
+            seen.y + (sin(angle) * wide * 0.22),
+            FLAME,
+            0.8 * pow(1.0 - gone, 2.0),
+        )
+    }
+    for plate in 0..12 {
+        let angle  = (f64(plate) * 2.399) + (f64(seed) * 1.7)
+        let reach  = radius * (0.4 + (out * (2.4 + (2.2 * hash(plate, seed)))))
+        let mid_x  = seen.x + (cos(angle) * reach)
+        let mid_y  = seen.y + (sin(angle) * reach * 0.85) + (gone * gone * radius * 2.4)
+        let tumble = (angle * 3.0) + (since * (14.0 + (9.0 * hash(plate + 7, seed))))
+        let half   = max(1.0, radius * 0.3 * (1.0 - (gone * 0.6)))
+        let kind   = plate % 3
+        let color  = if kind == {
+            0    => ICE
+            1    => TEAL
+            else => TEAL_DARK
+        }
+        streak(
+            mut pixels,
+            mid_x - (cos(tumble) * half),
+            mid_y - (sin(tumble) * half),
+            mid_x + (cos(tumble) * half),
+            mid_y + (sin(tumble) * half),
+            color,
+            1.0 - (gone * gone),
+        )
+    }
+    for spark in 0..16 {
+        let angle = (f64(spark) * 1.117) + f64(seed)
+        let reach = radius * out * (3.0 + (3.5 * hash(spark, seed + 5)))
+        dot(
+            mut pixels,
+            seen.x + (cos(angle) * reach),
+            seen.y + (sin(angle) * reach) + (gone * gone * radius),
+            if (spark % 2) == 0 then CORE else FLAME,
+            1.0 - gone,
+        )
+    }
+    disc(
+        mut pixels,
+        seen.x,
+        seen.y + (gone * gone * radius * 3.0),
+        max(0.8, radius * 0.22 * (1.0 - gone)),
+        tui::blend(CORE, FLAME, gone),
+        1.0 - gone,
+    )
+}
+
+// The blaster in the hands, sized to the picture: an iron body with a brass spine and three coils, and a fork at
+// its mouth holding an ember crystal. Firing kicks it back, runs a pulse up the coils and sends a bolt to what it
+// hit, or to the crosshair, where a miss strikes sparks.
+fn weapon(pixels: *mut Pixels, camera: *Camera, game: *Game) {
+    let player = game.player
+    let size   = f64(camera.h) / 180.0
+    let since  = if let fired = player.fired then game.time - fired else 9.0
+    let kick   = if since < 0.2              then pow(1.0 - (since / 0.2), 2.0) * 9.0 * size else 0.0
+    let heat   = max(0.0, 1.0 - (since / 0.8))
+    let middle = (f64(camera.w) / 2.0) + (18.0 * size) + (sin(player.bob) * 2.5 * size)
+    let tip    = f64(camera.h) - (50.0 * size) + kick + (abs(cos(player.bob)) * 2.0 * size)
+    let foot   = f64(camera.h)
+    let pulse  = since / 0.12
+    for y in int(floor(tip))..int(foot) {
+        let down = (f64(y) - tip) / (foot - tip)
+        let half = (5.0 + (down * 16.0)) * size
+        let lean = (1.0 - down) * -10.0 * size
+        for x in int(floor((middle + lean) - half))..(int(middle + lean + half) + 1) {
+            let across = (f64(x) - (middle + lean)) / half
+            let round  = 1.0 - (across * across)
+            let mut color = tui::blend(IRON_DARK, IRON, (0.25 + (round * 0.75)) - (if across > 0.0 then 0.15 else 0.0))
+            for coil in 0..3 {
+                if abs(down - (0.1 + (f64(coil) * 0.15))) < 0.032 {
+                    let lit_up = if since < 0.3 then max(0.0, 1.0 - (abs(pulse - (f64(2 - coil) * 0.6)) * 1.4)) else 0.0
+                    set color  = tui::blend(tui::blend(BRASS_DARK, BRASS, 0.35 + (round * 0.65)), CORE, lit_up)
+                }
+            }
+            if (abs(across + 0.1) < 0.09) and (down > 0.5) {
+                set color = tui::blend(BRASS_DARK, BRASS, 0.8)
+            } else if (down > 0.56) and
+                (down < 0.9) and
+                (abs(abs(across + 0.1) - 0.42) < 0.09) and
+                ((int(floor(down * 22.0)) % 2) == 0) {
+                set color = tui::blend(IRON_DARK, FLAME, heat * 0.9)
+            }
+            dot(mut pixels, f64(x), f64(y), color, 1.0)
+        }
+    }
+    let mouth  = middle - (10.0 * size)
+    let spread = (7.0 + (if since < 0.2 then (1.0 - (since / 0.2)) * 3.0 else 0.0)) * size
+    for reach in 0..int(22.0 * size) {
+        let along = f64(reach) / size
+        for side in [-1.0, 1.0] {
+            let prong_x = mouth +
+                (side * (spread - (if along > 14.0 then (along - 14.0) * 0.45 * size else 0.0))) -
+                (f64(reach) * 0.18)
+            let color = if along > 16.0 {
+                tui::blend(BRASS_DARK, BRASS, 0.9)
+            } else {
+                tui::blend(IRON_DARK, IRON, if side < 0.0 then 0.95 else 0.6)
+            }
+            dot(mut pixels, prong_x, tip - f64(reach), color, 1.0)
+            dot(mut pixels, prong_x + 1.0, tip - f64(reach), tui::blend(FOG, color, 0.7), 1.0)
+        }
+    }
+    let ready   = min(1.0, since / RELOAD)
+    let crystal = Spot2(x = mouth - (1.2 * size), y = tip - (11.0 * size) + (sin(game.time * 5.0) * 0.8 * size))
+    let turn    = abs(cos(game.time * 3.1))
+    disc(mut pixels, crystal.x, crystal.y, 8.0 * size, FLAME, 0.14 + (0.12 * ready))
+    let rows = int(7.0 * size)
+    for row in (0 - rows)..(rows + 1) {
+        let wide = (1.0 - (abs(f64(row)) / (f64(rows) + 0.5))) * (1.6 + (3.0 * turn)) * (0.45 + (0.55 * ready)) * size
+        for column in (0 - int(ceil(wide)))..(int(ceil(wide)) + 1) {
+            if abs(f64(column)) <= wide {
+                dot(
+                    mut pixels,
+                    crystal.x + f64(column),
+                    crystal.y + f64(row),
+                    tui::blend(FLAME, CORE, if (row < 0) and (column <= 0) then 0.9 else 0.25),
+                    1.0,
+                )
+            }
+        }
+    }
+    let aim = aim_point(camera, game)
+    if since < 0.11 {
+        let flash = 1.0 - (since / 0.11)
+        disc(mut pixels, crystal.x, crystal.y, ((11.0 * flash) + 3.0) * size, FLAME, 0.5 * flash)
+        disc(mut pixels, crystal.x, crystal.y, ((5.0 * flash) + 2.0) * size, CORE, 0.95 * flash)
+    }
+    if since < TRAVEL {
+        let gone = since / TRAVEL
+        for part in 0..14 {
+            let share = max(0.0, gone - (f64(part) * 0.045))
+            let bolt  = Spot2(
+                x = crystal.x + ((aim.x - crystal.x) * share),
+                y = crystal.y + ((aim.y - crystal.y) * share),
+            )
+            let big = ((3.4 * (1.0 - share)) + 1.2) * (1.0 - (f64(part) / 16.0)) * max(size, 0.4)
+            disc(mut pixels, bolt.x, bolt.y, big + 1.5, FLAME, 0.35 * (1.0 - (f64(part) / 14.0)))
+            disc(mut pixels, bolt.x, bolt.y, big, if part < 3 then CORE else FLAME, 1.0 - (f64(part) / 15.0))
+        }
+    } else if (game.target == none) and (since < (TRAVEL + 0.16)) {
+        let gone = (since - TRAVEL) / 0.16
+        disc(mut pixels, aim.x, aim.y, 1.5 + (gone * 2.0), CORE, 1.0 - gone)
+        for spark in 0..9 {
+            let angle = (f64(spark) * 0.698) + since
+            let reach = 2.0 + (gone * (5.0 + (3.0 * hash(spark, 3))))
+            dot(
+                mut pixels,
+                aim.x + (cos(angle) * reach),
+                aim.y + (sin(angle) * reach) + (gone * gone * 3.0),
+                if (spark % 2) == 0 then CORE else FLAME,
+                1.0 - gone,
+            )
+        }
+    }
+}
+
+// where the bolt goes: the sentinel it found, or the crosshair
+fn aim_point(camera: *Camera, game: *Game) -> Spot2 {
+    let middle = Spot2(x = f64(camera.w) / 2.0, y = camera.horizon)
+    let seed   = game.target orelse return middle
+    let index  = game.drones.index_of_where({ drone => drone.seed == seed }) orelse return middle
+    let drone  = game.drones[index]
+    let seen   = project(camera, game.player, drone.x, drone.y, drone.z)
+    return Spot2(x = seen.x, y = seen.y)
+}
+
+// four ticks round the middle, wider for a moment after a shot
+fn crosshair(pixels: *mut Pixels, camera: *Camera, game: *Game) {
+    let since  = if let fired = game.player.fired then game.time - fired else 1.0
+    let gap    = 3.0 + (if since < 0.15 then (1.0 - (since / 0.15)) * 3.0 else 0.0)
+    let middle = f64(camera.w) / 2.0
+    for tick in 0..3 {
+        let out = gap + f64(tick)
+        dot(mut pixels, middle - out, camera.horizon, CHALK, 0.9)
+        dot(mut pixels, middle + out, camera.horizon, CHALK, 0.9)
+        dot(mut pixels, middle, camera.horizon - out, CHALK, 0.9)
+        dot(mut pixels, middle, camera.horizon + out, CHALK, 0.9)
+    }
+}
+
+// The vault's name, the hearts, the sentinels down and the score, which jumps at each hit; the keys under the
+// picture, and a word across it when the game is over.
+fn hud(allocator: *mut mem::Allocator, frame: *mut Frame, game: *Game, stage: Rect) {
+    let area   = frame.area
+    let back   = Style().bg(FOG)
+    let player = game.player
+    fill(mut frame, Rect(x = 0, y = 0, w = area.w, h = 1), back)
+    let after = tui::put(mut frame, 1, 0, "vault 3", style = back.fg(CHALK).bold())
+    let mut hearts = String.with_cap(mut allocator, HEARTS * 3)
+    for i in 0..HEARTS {
+        mut hearts.push_str(mut allocator, if i < player.hearts then "♥" else "♡")
+    }
+    let next = tui::put(
+        mut frame,
+        after + 2,
+        0,
+        hearts.as_str(),
+        style = back.fg(if player.hearts <= 1 then FLAME else TEAL),
+    )
+    tui::put(mut frame, next + 2, 0, fmt(mut allocator, "${player.downed} down"), style = back.fg(SAND))
+    let pop = if let landed = player.landed and game.time >= landed {
+        max(0.0, 1.0 - ((game.time - landed) / 0.3))
+    } else {
+        0.0
+    }
+    let score = if pop > 0.0 then fmt(mut allocator, "+100  ${player.score}") else fmt(mut allocator, "${player.score}")
+    tui::put(mut frame, area.w - str_width(score) - 1, 0, score, style = back.fg(tui::blend(FLAME, CORE, pop)).bold())
+    if area.h >= 3 {
+        fill(mut frame, Rect(x = 0, y = area.h - 1, w = area.w, h = 1), back)
+        let keys = ["w a s d", "move", "← →", "turn", "space", "fire", "r", "again", "q", "quit"]
+        help(
+            mut frame,
+            Rect(x = 1, y = area.h - 1, w = area.w - 2, h = 1),
+            keys,
+            style = back.fg(SAND),
+            key   = back.fg(CHALK),
+        )
+    }
+    warn_sides(mut frame, game, stage)
+    if player.hearts <= 0 {
+        let word = fmt(mut allocator, "the vault is lost · ${player.score} · r to try again")
+        let x    = stage.x + ((stage.w - str_width(word)) / 2)
+        let y    = stage.y + (stage.h / 2)
+        tui::put(mut frame, max(x, 0), y, word, style = back.fg(CORE).bold())
+    }
+}
+
+// A marker at the edge of the picture for a sentinel close by that is out of sight to that side.
+fn warn_sides(frame: *mut Frame, game: *Game, stage: Rect) {
+    let player = game.player
+    let mut left  = false
+    let mut right = false
+    for drone in game.drones {
+        if (drone.phase as Phase.Shot) or (drone.phase as Phase.Stung) then continue
+        let dx = drone.x - player.x
+        let dy = drone.y - player.y
+        if hypot(dx, dy) > 5.0 then continue
+        let off     = atan2(dy, dx) - player.angle
+        let wrapped = atan2(sin(off), cos(off))
+        // the view is about 74 degrees wide: past 0.64 radians from the middle a sentinel is out of it
+        if wrapped > 0.64 {
+            set right = true
+        } else if wrapped < -0.64 {
+            set left = true
+        }
+    }
+    let row  = stage.y + (stage.h / 2)
+    let look = Style().fg(FLAME).bg(FOG).bold()
+    if left {
+        tui::put(mut frame, stage.x, row, "◀", style = look)
+    }
+    if right {
+        tui::put(mut frame, stage.x + stage.w - 1, row, "▶", style = look)
+    }
+}
+
+// ---- pixels ----
+
+// the pixel at x, y blended toward color by alpha; off the picture it does nothing
+fn dot(pixels: *mut Pixels, x: f64, y: f64, color: u32, alpha: f64) {
+    let column = int(floor(x))
+    let row    = int(floor(y))
+    if (column < 0) or (row < 0) or (column >= pixels.w) or (row >= pixels.h) then return
+    let at                = column + (row * pixels.w)
+    set pixels.colors[at] = tui::blend(pixels.colors[at], color, alpha)
+}
+
+fn disc(pixels: *mut Pixels, center_x: f64, center_y: f64, radius: f64, color: u32, alpha: f64) {
+    let reach = int(ceil(radius))
+    for dy in (0 - reach)..(reach + 1) {
+        for dx in (0 - reach)..(reach + 1) {
+            if f64((dx * dx) + (dy * dy)) <= (radius * radius) {
+                dot(mut pixels, center_x + f64(dx), center_y + f64(dy), color, alpha)
+            }
+        }
+    }
+}
+
+// a disc of something in the vault that seen stands at, cut where a nearer wall hides it
+fn spot(pixels: *mut Pixels, camera: *Camera, seen: Seen, x: f64, y: f64, radius: f64, color: u32, alpha: f64) {
+    let column = int(round(x))
+    if (column < 0) or (column >= camera.w) or (seen.ahead > camera.depth[column]) then return
+    disc(mut pixels, x, y, radius, color, alpha)
+}
+
+fn slab(pixels: *mut Pixels, x: f64, y: f64, w: f64, h: f64, color: u32, alpha: f64) {
+    for row in int(floor(y))..int(ceil(y + h)) {
+        for column in int(floor(x))..int(ceil(x + w)) {
+            dot(mut pixels, f64(column), f64(row), color, alpha)
+        }
+    }
+}
+
+fn streak(pixels: *mut Pixels, from_x: f64, from_y: f64, to_x: f64, to_y: f64, color: u32, alpha: f64) {
+    let steps = max(1, int(ceil(max(abs(to_x - from_x), abs(to_y - from_y)))))
+    for part in 0..(steps + 1) {
+        let share = f64(part) / f64(steps)
+        dot(mut pixels, from_x + ((to_x - from_x) * share), from_y + ((to_y - from_y) * share), color, alpha)
+    }
+}

@@ -1,0 +1,26 @@
+struct Cursor { pos: int }
+
+fn main() {
+    let mut cursor = Cursor(pos = 0)
+    let values = [2]int[3, 5]
+    println(mut cursor.next(&values))
+    println(through_slot(&cursor))
+    if let mut alias = forward(&mut cursor) {
+        mut alias.advance()
+    }
+    println(cursor.pos)
+    println(forward(none) == none)
+}
+
+fn next(cursor: *mut Cursor, values: *[2]int) -> int {
+    let alias = values
+    mut cursor.advance()
+    return values[0] + alias[cursor.pos]
+}
+
+fn advance(cursor: *mut Cursor) { set cursor.pos += 1 }
+
+fn through_slot(cursor: *Cursor) -> int { return position(&cursor) }
+fn position    (slot: **Cursor)  -> int { return (*slot).pos }
+
+fn forward(cursor: ?*mut Cursor) -> ?*mut Cursor { return cursor }

@@ -1,0 +1,98 @@
+// arms and cases: name => one statement, or name => { statements }
+enum Shape { Empty, Circle: f64, Rect { w: f64, h: f64 }, Square: f64 }
+own struct Token { id: int }
+own enum Slot { Full: own Token, Free }
+
+fn area(shape: Shape) -> ?f64 {
+    return if shape as Shape.{
+        Empty  => none
+        Circle => some(shape.value * shape.value * 3.0)
+        Rect   => {
+            let width = shape.w
+            some(width * shape.h)
+        }
+        else => some(-2.0)
+    }
+}
+
+// several arms on one line, parted by commas
+fn name(shape: Shape) -> Str {
+    return if shape as Shape.{ Empty => "empty", Circle, Square => "round or square", Rect => "rect" }
+}
+
+// an if with no else ends the arm: the else => after it is the match's
+fn depth(shape: Shape, deep: bool) -> int {
+    if shape as Shape.{
+        Empty => if deep { return 7 }
+        else  => return 2
+    }
+    return 3
+}
+
+fn guard(shape: Shape, deep: bool) -> int {
+    if shape as Shape.{
+        Empty  => if deep then return 7
+        Circle => return 5
+        else   => {}
+    }
+    return 3
+}
+
+fn kind(byte: u8) -> Str {
+    if byte == {
+        c'+', c'-'  => return "op"
+        c'0'..=c'9' => return "digit"
+        else        => return "other"
+    }
+}
+
+fn step(count: int) -> int {
+    return if count == {
+        1, 2 => 10
+        -1   => 20
+        else => {
+            let twice = count * 2
+            twice
+        }
+    }
+}
+
+fn nested(shape: Shape, count: int) -> int {
+    let mut total = count
+    if shape as Shape.{
+        Empty => if count == {
+            0    => return 100
+            else => return 101
+        }
+        Circle => for i in 0..count { if i == 2 then return 200 + i }
+        else   => set total += 1
+    }
+    return total
+}
+
+fn close(token: own Token) -> int {
+    let id = token.id
+    #unsafe forget(own token)
+    return id
+}
+
+fn take(slot: own Slot) -> int {
+    if own slot as Slot.{
+        Full => return close(own slot.value)
+        Free => return -1
+    }
+}
+
+fn main() {
+    println(area(Shape.Empty) orelse -1.0, " ", area(Shape.Circle(2.0)) orelse -1.0)
+    println(area(Shape.Rect(w = 2.0, h = 3.0)) orelse -1.0, " ", area(Shape.Square(3.0)) orelse -1.0)
+    println(name(Shape.Empty), ", ", name(Shape.Square(1.0)), ", ", name(Shape.Rect(w = 1.0, h = 1.0)))
+    println(depth(Shape.Empty, deep = true), depth(Shape.Empty, deep = false), depth(Shape.Circle(1.0), deep = true))
+    println(guard(Shape.Empty, deep = true), guard(Shape.Empty, deep = false))
+    println(guard(Shape.Circle(1.0), deep = true), guard(Shape.Square(1.0), deep = true))
+    println(kind(c'+'), " ", kind(c'7'), " ", kind(c'x'))
+    println(step(1), " ", step(-1), " ", step(4))
+    println(nested(Shape.Empty, 0), " ", nested(Shape.Empty, 5), " ", nested(Shape.Circle(1.0), 9))
+    println(nested(Shape.Circle(1.0), 1), " ", nested(Shape.Square(1.0), 1))
+    println(take(own Slot.Full(Token(id = 42))), " ", take(own Slot.Free))
+}

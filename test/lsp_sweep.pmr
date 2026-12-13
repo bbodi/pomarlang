@@ -1,0 +1,581 @@
+// The language server against every program the compiler's tests have: a new language feature with a
+// test in test/ok is checked here without anyone adding it. Messages go through lsp::handle, as an
+// editor's would. Files come as arguments; test/lsp.sh runs them in batches and reads the result.
+//
+// test/ok, std and the like must have no errors, and a hover and a definition on every name, but for the
+// words own_word lists, which nothing declares: those must hover as themselves and go nowhere.
+// test/err must have the errors its "// error:" lines list. Every file answers the whole-file requests.
+//
+// Prints one line per problem: "KIND CAUSE FILE:LINE NAME". The cause says why the gap is there, so
+// test/lsp_sweep.known can list causes rather than thousands of places; "unknown" when nothing explains it.
+import "std/json"
+import "std/os"
+import "std/heap"
+import "../tools/lsp"
+import "../tools/pomarc/pomarc"
+
+// A name's problem in the one format test/lsp.sh reads.
+fn problem(kind: Str, cause: Str, file: Str, line: int, name: Str) {
+    println(kind, " ", cause, " ", file, ":", line, " ", name)
+}
+
+fn request(allocator: *mut mem::Allocator, id: int, method: Str, uri: Str, more: Str) -> Str {
+    return fmt(
+        mut allocator,
+        "{\"jsonrpc\":\"2.0\",\"id\":",
+        id,
+        ",\"method\":\"",
+        method,
+        "\",\"params\":{\"textDocument\":{\"uri\":\"",
+        uri,
+        "\"}",
+        more,
+        "}}",
+    )
+}
+
+fn text_at(allocator: *mut mem::Allocator, line: int, col: int) -> Str {
+    return fmt(mut allocator, ",\"position\":{\"line\":", line, ",\"character\":", col, "}")
+}
+
+fn add(allocator: *mut mem::Allocator, list: *mut Array[Str], x: Str) {
+    if list.len() == list.cap() {
+        mut list.grow(mut allocator, max(8, list.cap() * 2))
+    }
+    mut list.push(mut allocator, x)
+}
+
+// What the server has said about the file so far: its last reply, and its errors.
+struct Heard { reply: Str, errors: Array[Str] }
+
+// The reply to a request is the one message with an id; the rest are notifications to read for errors.
+fn take(allocator: *mut mem::Allocator, msgs: []Str, uri: Str, h: *mut Heard) {
+    for raw in msgs {
+        let reply = json::Value.parse(mut allocator, raw) orelse { panic("the server sent bad JSON: ", raw) }
+        if let id = reply.get("id") {
+            set h.reply = raw
+            continue
+        }
+        let about = reply.pointer(mut allocator, "/params/uri") orelse continue
+        if (about.as_str() orelse "") != uri then continue
+        let diagnostics = reply.pointer(mut allocator, "/params/diagnostics") orelse continue
+        // each publish replaces the one before
+        mut h.errors.clear()
+        for diagnostic in json::items(&diagnostics) {
+            // warnings are not what this sweep looks for: errors, and the notes on them
+            let severity = diagnostic.pointer(mut allocator, "/severity") orelse continue
+            if (severity.as_int() orelse 0) != 1 then continue
+            let message = diagnostic.pointer(mut allocator, "/message") orelse continue
+            add(mut allocator, &mut h.errors, message.as_str() orelse "")
+            // the notes: the "instantiated here" of an error in a generic
+            let notes = diagnostic.pointer(mut allocator, "/relatedInformation") orelse continue
+            for entry in json::items(&notes) {
+                let note = entry.pointer(mut allocator, "/message") orelse continue
+                add(mut allocator, &mut h.errors, note.as_str() orelse "")
+            }
+        }
+    }
+}
+
+// A name a language keyword does not claim, the kind a hover has something to say about.
+fn is_named(token: pomarc::Token) -> bool {
+    let sem = token.sem orelse return false
+    return if sem as pomarc::Sem.{
+        Namespace, Type, Variant, Function, Method, Param, Var, Field, TypeParam => true
+        Keyword, String, Number, Comment, Operator, Directive => false
+    }
+}
+
+fn text_of(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> Str {
+    if (index < 0) or (index >= tokens.len()) then return ""
+    let token = tokens[index]
+    return file_id.text().slice(token.off, token.off + token.len)
+}
+
+// The text of the nth token from i in direction step, comments not counted.
+fn neighbour(file_id: pomarc::File, tokens: []pomarc::Token, index: int, step: int, count: int) -> Str {
+    let mut cursor = index
+    let mut left   = count
+    while left > 0 {
+        set cursor += step
+        if (cursor < 0) or (cursor >= tokens.len()) then return ""
+        if tokens[cursor].sem != some(pomarc::Sem.Comment) {
+            set left -= 1
+        }
+    }
+    return text_of(file_id, tokens, cursor)
+}
+
+// The declaration at the top of the file that the place is in, by where they start.
+fn decl_around(allocator: *mut mem::Allocator, file_id: pomarc::File, off: int) -> ?pomarc::Decl {
+    let mut last: ?pomarc::Decl = none
+    let mut last_off            = -1
+    for declaration in file_id.module().decls(mut allocator) {
+        let span = declaration.span() orelse continue
+        if (span.file == file_id) and (span.off <= off) and (span.off > last_off) {
+            set last     = some(declaration)
+            set last_off = span.off
+        }
+    }
+    return last
+}
+
+// Is the place inside a generic function or type, which checking reaches only through its instances?
+fn in_generic(allocator: *mut mem::Allocator, file_id: pomarc::File, off: int) -> bool {
+    let last = decl_around(mut allocator, file_id, off) orelse return false
+    return last.is_generic()
+}
+
+fn is_loop(word: Str) -> bool {
+    return if word == {
+        "for", "while", "loop" => true
+        else => false
+    }
+}
+
+// The directive whose brackets hold token i, as in #library("m", only = windows); "" if none.
+fn directive_around(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> Str {
+    let mut depth  = 0
+    let mut cursor = index - 1
+    while cursor >= 0 {
+        let word = text_of(file_id, tokens, cursor)
+        if word == ")" {
+            set depth += 1
+        }
+        if word == "(" {
+            if depth == 0 {
+                let name = neighbour(file_id, tokens, cursor, -1, 1)
+                return if name.starts_with("#") then name else ""
+            }
+            set depth -= 1
+        }
+        set cursor -= 1
+    }
+    return ""
+}
+
+fn in_directive(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> bool {
+    return directive_around(file_id, tokens, index).len() > 0
+}
+
+fn in_library_directive(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> bool {
+    let directive = directive_around(file_id, tokens, index)
+    return if directive == {
+        "#library", "#framework", "#c_source", "#js_source" => true
+        else => false
+    }
+}
+
+// Does the type ending before the ( at token i start with [N], as in [3]Pair[int, int](fill = x)?
+fn is_fixed_type_before(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> bool {
+    let mut depth  = 0
+    let mut cursor = index - 1
+    while cursor >= 0 {
+        let word = text_of(file_id, tokens, cursor)
+        if word == ")" {
+            set depth += 1
+        }
+        if word == "(" {
+            set depth -= 1
+        }
+        if depth < 0 then return false
+        if depth == 0 {
+            if word == {
+                "]"  => return true
+                "=", ",", "{", "return" => return false
+                else => {}
+            }
+        }
+        set cursor -= 1
+    }
+    return false
+}
+
+// Does the [ at token i index what stands before it, as in a[i], rather than start a type's [N]?
+fn is_index(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> bool {
+    let word = neighbour(file_id, tokens, index, -1, 1)
+    return (word == ")") or (word == "]") or ((index > 0) and is_named(tokens[index - 1]))
+}
+
+// The types the compiler knows by name, which no module declares.
+fn is_builtin_type(name: Str) -> bool {
+    return if name == {
+        "Nothing", "Never", "Maybe" => true
+        else => false
+    }
+}
+
+// Is the name at i the len or ptr of a slice? A check says so, or the server does where no check reached: a type written as a
+// Slice is all there is to go by there.
+fn is_slice_field(file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> bool {
+    let name = text_of(file_id, tokens, index)
+    if (neighbour(file_id, tokens, index, -1, 1) != ".") or ((name != "len") and (name != "ptr")) then return false
+    // s.len() is the function len, which std does declare
+    if neighbour(file_id, tokens, index, 1, 1) == "(" then return false
+    if let type = file_id.receiver_type(tokens[index].off) then return type.is_slice()
+    return file_id.own_word(tokens[index].off) != none
+}
+
+// Does the server call the name at i a member of a T that the generic around it does have in its [...]?
+fn is_tparam_member(
+    allocator: *mut mem::Allocator,
+    file_id:   pomarc::File,
+    tokens:    []pomarc::Token,
+    index:     int,
+) -> bool {
+    if neighbour(file_id, tokens, index, -1, 1) != "." then return false
+    let said = file_id.own_word(tokens[index].off) orelse return false
+    let from = said.index_of(": a member of ")     orelse { return false }
+    if not said.ends_with(", known per instance") then return false
+    let param       = said.slice(from + 14, said.len() - 20)
+    let declaration = decl_around(mut allocator, file_id, tokens[index].off) orelse return false
+    if not declaration.is_generic() then return false
+    let name_off = (declaration.span() orelse return false).off
+    for position, token in tokens {
+        if token.off != name_off then continue
+        let mut next_index = position + 2
+        while (next_index < tokens.len()) and (text_of(file_id, tokens, next_index) != "]") {
+            if text_of(file_id, tokens, next_index) == param then return true
+            set next_index += 1
+        }
+    }
+    return false
+}
+
+// The cause, if the name at i is a word the parser or the compiler keeps for itself, or a member of a type parameter:
+// a definition has nowhere to go, since no module declares it. "" for every other name, whose null definition stays a
+// gap. By name and place, so that a real name can't get in: only these words, only in these spots.
+fn own_word(allocator: *mut mem::Allocator, file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> Str {
+    let name   = text_of(file_id, tokens, index)
+    let before = neighbour(file_id, tokens, index, -1, 1)
+    let after  = neighbour(file_id, tokens, index, 1, 1)
+    if is_slice_field(file_id, tokens, index) then return "slice-field"
+    if is_tparam_member(mut allocator, file_id, tokens, index) then return "type-parameter-member"
+    if (before == "=") and
+        (neighbour(file_id, tokens, index, -1, 2) == "only") and
+        in_library_directive(file_id, tokens, index) {
+        return "only-os"
+    }
+    if (before == ",") and (after == "=") and in_library_directive(file_id, tokens, index) {
+        for word in ["only", "include", "define", "linux", "android", "macos", "windows"] {
+            if name == word then return "directive-option"
+        }
+    }
+    if (before == "(") and (after == "=") and (name == "fill") and is_fixed_type_before(file_id, tokens, index - 1) {
+        return "array-fill"
+    }
+    if (tokens[index].sem == some(pomarc::Sem.Type)) and
+        is_builtin_type(name) and
+        (before != ".") and
+        (before != "::") {
+        return "builtin-type"
+    }
+    if (name == "plain") and
+        ((before == "[") or (before == ",")) and
+        (after.len() > 0) and
+        is_upper(after.as_bytes()[0]) {
+        return "type-parameter-constraint"
+    }
+    // ro in a type list, Pair[T, ro]: a mutability argument, the read-only one next to mut
+    if name == "ro" {
+        let opens = if before == {
+            ",", "(", "[" => true
+            else          => false
+        }
+        let closes = if after == {
+            ",", ")", "]" => true
+            else          => false
+        }
+        if opens and closes then return "mutability-argument"
+    }
+    return ""
+}
+
+// Why a name has no answer, by its place in the code. test/lsp_sweep.known says what each one means.
+fn cause_of(allocator: *mut mem::Allocator, file_id: pomarc::File, tokens: []pomarc::Token, index: int) -> Str {
+    let token  = tokens[index]
+    let before = neighbour(file_id, tokens, index, -1, 1)
+    let after  = neighbour(file_id, tokens, index, 1, 1)
+    if (before == "break") or
+        (before == "continue") or
+        ((after == ":") and (token.sem == some(pomarc::Sem.Var)) and is_loop(neighbour(file_id, tokens, index, 1, 2))) {
+        return "loop-label"
+    }
+    if (before == "=") and (neighbour(file_id, tokens, index, -1, 2) == "only") then return "only-os"
+    if after == "::" then return "module-qualifier"
+    if (token.sem == some(pomarc::Sem.Variant)) and (after == "{") and (before != ".") then return "match-arm"
+    if token.sem == some(pomarc::Sem.Variant) then return "enum-variant"
+    if token.sem == some(pomarc::Sem.TypeParam) then return "type-parameter"
+    if (token.sem == some(pomarc::Sem.Type)) and is_builtin_type(text_of(file_id, tokens, index)) {
+        return "builtin-type"
+    }
+    if (before == "[") and (after == "]") and not is_index(file_id, tokens, index - 1) then return "array-size"
+    if (token.sem == some(pomarc::Sem.Field)) and token.is_declaration() then return "field-declaration"
+    if (after == "=") and ((before == "(") or (before == ",")) {
+        if in_directive(file_id, tokens, index) then return "directive-option"
+        if (before == "(") and
+            (text_of(file_id, tokens, index) == "fill") and
+            is_fixed_type_before(file_id, tokens, index - 1) {
+            return "array-fill"
+        }
+        // a.f(x = 1) where nothing gave a its type
+        if in_generic(mut allocator, file_id, token.off) then return "untyped-member"
+        return "named-argument"
+    }
+    if before == "::" then return "qualified-name"
+    // before the generic check: a parameter or a field has its own name to answer with, generic or not
+    if (after == ":") and ((before == "(") or (before == ",")) then return "bodyless-parameter"
+    if in_generic(mut allocator, file_id, token.off) {
+        if before == "." then return "untyped-member"
+        return "generic-body"
+    }
+    if is_slice_field(file_id, tokens, index) then return "slice-field"
+    return "unknown"
+}
+
+// Hover and definition on every name of file f. No allocation survives one name.
+fn sweep_names(
+    arena:     *mut mem::Arena,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    file:      Str,
+    uri:       Str,
+    file_id:   pomarc::File,
+    tokens:    []pomarc::Token,
+    words:     []Str,
+) {
+    let text = file_id.text().as_bytes()
+    let mut line       = 0
+    let mut line_start = 0
+    let mut scanned    = 0
+    let mut id         = 1000
+    for i, token in tokens {
+        while scanned < token.off {
+            if text[scanned] == c'\n' {
+                set line += 1
+                set line_start = scanned + 1
+            }
+            set scanned += 1
+        }
+        if not is_named(token) then continue
+        // a keyword used as a type is a Sem.Type too
+        let name = text_of(file_id, tokens, i)
+        let mut is_word = false
+        for w in words {
+            if w == name {
+                set is_word = true
+            }
+        }
+        if is_word then continue
+        let mut memory = mut arena.allocator()
+        let more = text_at(&mut memory, line, token.off - line_start)
+        let word = own_word(&mut memory, file_id, tokens, i)
+        for method in ["textDocument/hover", "textDocument/definition"] {
+            set id += 1
+            let replies = lsp::handle(
+                &mut memory,
+                mut documents,
+                mut server,
+                request(&mut memory, id, method, uri, more),
+            )
+            let answer = if replies.len() == 0 then "\"result\":null}" else replies[replies.len() - 1]
+            let silent = answer.ends_with("\"result\":null}")
+            if (word.len() > 0) and (method == "textDocument/definition") {
+                // reported, not skipped: test/lsp.sh tells this kind apart. An answer here is some same-named thing.
+                problem(if silent then "no-declaration" else "wrong-definition", word, file, line + 1, name)
+                continue
+            }
+            if (word.len() > 0) and not silent {
+                let want = if word == "builtin-type" {
+                    fmt(&mut memory, "builtin type ", name)
+                } else {
+                    fmt(&mut memory, name, ": ")
+                }
+                if not answer.contains(fmt(&mut memory, "pomar\\n", want)) {
+                    problem("wrong-hover", word, file, line + 1, name)
+                }
+            }
+            // the \n is JSON's: "name: " with no type after it says nothing
+            if silent or answer.contains(": \\n```") {
+                let kind = if method == "textDocument/hover" then "no-hover" else "no-definition"
+                problem(kind, cause_of(&mut memory, file_id, tokens, i), file, line + 1, name)
+            }
+        }
+        mut arena.free_all()
+    }
+}
+
+// A request about the file as a whole: any answer but an error will do.
+fn ask_whole(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut lsp::Server,
+    h:         *mut Heard,
+    file:      Str,
+    uri:       Str,
+    method:    Str,
+    more:      Str,
+) {
+    take(
+        mut allocator,
+        lsp::handle(mut allocator, mut documents, mut server, request(mut allocator, 1, method, uri, more)),
+        uri,
+        mut h,
+    )
+    let reply = json::Value.parse(mut allocator, h.reply) orelse { panic("the server sent bad JSON: ", h.reply) }
+    if let error_field = reply.get("error") {
+        problem("error-reply", method, file, 0, "-")
+    }
+}
+
+// Every "// error: text" of a test/err file, as test/one.sh reads them.
+fn wanted_errors(allocator: *mut mem::Allocator, text: Str) -> Array[Str] {
+    let mut out = Array[Str].with_cap(mut allocator, 64)
+    for line in text.split("\n") {
+        let marker = line.index_of("// error: ") orelse continue
+        // a want may name its place, x.pmr:3:1: error: text; the message is the part an editor gets
+        let want = line.slice(marker + 10, line.len())
+        if let parts = want.split_once(": error: ") {
+            add(mut allocator, &mut out, parts.after)
+        } else {
+            add(mut allocator, &mut out, want)
+        }
+    }
+    return out
+}
+
+#alloc fn check_file(
+    file_arena: *mut mem::Arena,
+    name_arena: *mut mem::Arena,
+    documents:  *mut mem::Allocator,
+    server:     *mut lsp::Server,
+    root:       Str,
+    file:       Str,
+    words:      []Str,
+) {
+    let mut memory = mut file_arena.allocator()
+    let is_err = file.starts_with("test/err/")
+    let path   = fmt(&mut memory, root, "/", file)
+    let uri    = fmt(&mut memory, "file://", path)
+    let text   = os::read_text(&mut memory, file) orelse { panic("cannot read ", file) }
+
+    let mut w = json::Writer(&mut memory, 0)
+    json::object(&mut w, {
+        json::field(&mut w, "jsonrpc", "2.0")
+        json::field(&mut w, "method", "textDocument/didOpen")
+        json::key(&mut w, "params")
+        json::object(&mut w, {
+            json::key(&mut w, "textDocument")
+            json::object(&mut w, {
+                json::field(&mut w, "uri",        uri)
+                json::field(&mut w, "languageId", "pomar")
+                json::field(&mut w, "version",    1)
+                json::field(&mut w, "text",       text)
+            })
+        })
+    })
+    let h = {
+        let mut h = Heard(reply = "", errors = Array[Str].with_cap(&mut memory, 16))
+        take(&mut memory, lsp::handle(&mut memory, mut documents, mut server, json::finish(&w)), uri, &mut h)
+        take(&mut memory, lsp::idle(&mut memory, mut server), uri, &mut h)
+
+        let range = ",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":100000,\"character\":0}}"
+        ask_whole(&mut memory, mut documents, mut server, &mut h, file, uri, "textDocument/documentSymbol",      "")
+        ask_whole(&mut memory, mut documents, mut server, &mut h, file, uri, "textDocument/foldingRange",        "")
+        ask_whole(&mut memory, mut documents, mut server, &mut h, file, uri, "textDocument/semanticTokens/full", "")
+        ask_whole(&mut memory, mut documents, mut server, &mut h, file, uri, "textDocument/codeLens",            "")
+        ask_whole(
+            &mut memory,
+            mut documents,
+            mut server,
+            &mut h,
+            file,
+            uri,
+            "textDocument/formatting",
+            ",\"options\":{}",
+        )
+        ask_whole(&mut memory, mut documents, mut server, &mut h, file, uri, "textDocument/inlayHint", range)
+        ask_whole(
+            &mut memory,
+            mut documents,
+            mut server,
+            &mut h,
+            file,
+            uri,
+            "textDocument/codeAction",
+            fmt(&mut memory, range, ",\"context\":{\"diagnostics\":[]}"),
+        )
+        h
+    }
+
+    if is_err {
+        for want in wanted_errors(&mut memory, text) {
+            let mut found = false
+            // the server's paths are absolute, a want's are from the repo's folder
+            let here = fmt(&mut memory, root, "/")
+            for message in h.errors {
+                if message.replace(&mut memory, here, "").contains(want) {
+                    set found = true
+                }
+            }
+            if not found {
+                problem("missing-error", file, file, 0, want.replace(&mut memory, " ", "_"))
+            }
+        }
+        if h.errors.len() == 0 {
+            problem("no-errors", file, file, 0, "-")
+        }
+    } else {
+        for message in h.errors { problem("error", file, file, 0, message.replace(&mut memory, " ", "_")) }
+        if let file_id = pomarc::File.find(path) {
+            sweep_names(
+                mut name_arena,
+                mut documents,
+                mut server,
+                file,
+                uri,
+                file_id,
+                file_id.tokens(&mut memory),
+                words,
+            )
+        } else {
+            problem("not-loaded", file, file, 0, "-")
+        }
+    }
+
+    let close = fmt(
+        &mut memory,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"",
+        uri,
+        "\"}}}",
+    )
+    lsp::handle(&mut memory, mut documents, mut server, close)
+    mut file_arena.free_all()
+}
+
+#alloc fn main() {
+    let mut session_arena  = #alloc mem::Arena.create(4 * mem::MB, name = "session")
+    let mut session        = mut session_arena.allocator()
+    let mut documents_heap = #alloc heap::Heap.create(16 * mem::MB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let mut file_arena     = #alloc mem::Arena.create(256 * mem::MB, name = "file")
+    let mut name_arena     = #alloc mem::Arena.create(64 * mem::MB, name = "name")
+    let mut compiler_arena = #alloc mem::Arena.create(256 * mem::MB, name = "compiler")
+    let mut compiler       = mut compiler_arena.allocator()
+    let mut compiler_bytes = Array[u8].with_len(&mut compiler, 256 * mem::MB)
+    pomarc::set_memory(&mut compiler_bytes) orelse err { panic("cannot set the compiler's memory: ", err) }
+
+    let root = os::cwd(&mut session) orelse { panic("no cwd") }
+    let mut server = lsp::Server(&mut session, fmt(&mut session, root, "/std"))
+    let hello = fmt(
+        &mut session,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}},\"rootUri\":\"file://",
+        root,
+        "\"}}",
+    )
+    lsp::handle(&mut session, &mut documents, &mut server, hello)
+    let words = pomarc::words(&mut session)
+    for file in os::args() {
+        #alloc check_file(&mut file_arena, &mut name_arena, &mut documents, &mut server, root, file, words)
+    }
+}

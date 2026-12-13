@@ -1,0 +1,65 @@
+// A pointer into a local variable cannot outlive the function.
+struct Ship { hp: int }
+struct Ref { ship: *Ship }
+enum Slot { Empty, Full: *Ship }
+
+fn id(p: *Ship) -> *Ship { return p }
+
+fn copy_binding(p: *mut Array[?Ship], i: int) -> *mut Ship {
+    if let mut s = p[i] { return &mut s }   // error: this points into a local variable, which ends with the function
+    panic("empty")
+}
+fn local() -> *mut Ship {
+    let mut s = Ship(hp = 1)
+    return &mut s   // error: this points into a local variable, which ends with the function
+}
+fn param(x: Ship) -> *Ship { return &x }   // error: this points into a local variable, which ends with the function
+fn field() -> *int {
+    let s = Ship(hp = 1)
+    return &s.hp   // error: this points into a local variable, which ends with the function
+}
+fn fixed_elem() -> *int {
+    let a = [3]int(fill = 0)
+    return &a[1]   // error: this points into a local variable, which ends with the function
+}
+fn through_let() -> *Ship {
+    let s = Ship(hp = 1)
+    let p = &s
+    return p   // error: this points into a local variable, which ends with the function
+}
+fn through_set() -> *Ship {
+    let s = Ship(hp = 1)
+    let t = Ship(hp = 2)
+    let mut p = &t
+    set p = &s
+    return p   // error: this points into a local variable, which ends with the function
+}
+fn through_call() -> *Ship {
+    let s = Ship(hp = 1)
+    return id(&s)   // error: this points into a local variable, which ends with the function
+}
+fn in_struct() -> Ref {
+    let s = Ship(hp = 1)
+    return Ref(ship = &s)   // error: this points into a local variable, which ends with the function
+}
+fn in_maybe() -> ?*Ship {
+    let s = Ship(hp = 1)
+    return some(&s)   // error: this points into a local variable, which ends with the function
+}
+fn in_variant() -> Slot {
+    let s = Ship(hp = 1)
+    return Slot.Full(&s)   // error: this points into a local variable, which ends with the function
+}
+fn in_if(c: bool, q: *Ship) -> *Ship {
+    let s = Ship(hp = 1)
+    return if c then &s else q   // error: this points into a local variable, which ends with the function
+}
+fn store_through(out: *mut Ref) {
+    let s        = Ship(hp = 1)
+    set out.ship = &s   // error: a pointer into a local variable cannot be stored here: it would outlive the function
+}
+fn store_in_array(out: *mut Array[*Ship]) {
+    let s = Ship(hp = 1)
+    push(mut out, &s)   // error: this points into a local variable, which ends with the function
+}
+fn main() {}

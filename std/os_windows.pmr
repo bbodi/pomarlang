@@ -1,0 +1,435 @@
+// The windows side of std/os. It calls the C library's stdio and kernel32.
+
+#link("rt_argc")             extern fn rt_argc             ()                                  -> int
+#link("rt_argv")             extern fn rt_argv             (i: int)                            -> *u8
+#link("rt_strlen")           extern fn rt_strlen           (p: *u8)                            -> int
+#link("_wremove")            extern fn c_wremove           (path: *u8)                         -> i32
+#link("MultiByteToWideChar") extern fn win_to_utf16        (cp: u32, flags: u32, s: *u8, n: i32, w: *mut u8, wn: i32) -> i32
+#link("GetStdHandle")        extern fn win_std_handle      (which: u32)                        -> *u8
+#link("GetConsoleMode")      extern fn win_get_console_mode(h: *u8, mode: *mut u32)            -> i32
+#link("SetConsoleMode")      extern fn win_set_console_mode(h: *u8, mode: u32)                 -> i32
+#link("_setmode")            extern fn c_setmode           (fd: i32, mode: i32)                -> i32
+#link("_wmkdir")             extern fn c_mkdir             (path: *u8)                         -> i32
+#link("rt_path_kind")        extern fn rt_path_kind        (path: *u8, follow: int)            -> int
+#link("rt_list_dir")         extern fn rt_list_dir         (path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_rename")           extern fn rt_rename           (from: *u8, to: *u8)                -> int
+#link("rt_remove_dir")       extern fn rt_remove_dir       (path: *u8)                         -> int
+#link("rt_chdir")            extern fn rt_chdir            (path: *u8)                         -> int
+#link("rt_getcwd")           extern fn rt_getcwd           (buf: *mut u8, cap: int)            -> int
+#link("rt_executable")       extern fn rt_executable       (buf: *mut u8, cap: int)            -> int
+#link("rt_getenv")           extern fn rt_getenv           (name: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_setenv")           #alloc extern fn rt_setenv(name: *u8, value: *u8) -> int
+#link("rt_temp_dir")         extern fn rt_temp_dir (buf: *mut u8, cap: int)            -> int
+#link("rt_file_mode")        extern fn rt_file_mode(path: *u8)                         -> int
+#link("rt_chmod")            extern fn rt_chmod    (path: *u8, mode: int)              -> int
+#link("rt_is_link")          extern fn rt_is_link  (path: *u8)                         -> int
+#link("rt_read_link")        extern fn rt_read_link(path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_symlink")          extern fn rt_symlink  (target: *u8, link: *u8)            -> int
+#link("rt_fsync")            extern fn rt_fsync    (fd: int)                           -> int
+#link("Sleep")               extern fn win_sleep(ms: u32)
+#link("_wsopen_s")           extern fn c_wsopen_s     (fd: *mut i32, path: *u8, flags: i32, share: i32, perm: i32) -> i32
+#link("_read")               extern fn c_read         (fd: i32, buf: *mut u8, n: u32)       -> i32
+#link("_write")              extern fn c_write        (fd: i32, buf: *u8, n: u32)           -> i32
+#link("_lseeki64")           extern fn c_lseeki64     (fd: i32, offset: int, whence: i32)   -> int
+#link("_close")              extern fn c_close        (fd: i32)                             -> i32
+#link("_pipe")               extern fn c_pipe         (fds: *mut i32, size: u32, mode: i32) -> i32
+#link("_get_osfhandle")      extern fn c_get_osfhandle(fd: i32)                             -> int
+#link("GetFileType")         extern fn win_file_type  (h: int)                              -> u32
+#link("PeekNamedPipe")       extern fn win_peek_pipe(
+    h:     int,
+    buf:   int,
+    size:  u32,
+    read:  int,
+    avail: *mut u32,
+    left:  int,
+) -> i32
+#link("_getpid")          extern fn c_getpid        () -> i32
+#link("rt_win_file_stat") extern fn rt_win_file_stat(path: *u8, size: *mut int, mtime: *mut f64, is_dir: *mut int) -> int
+
+// The name of the OS the program was built for: "linux", "macos", "windows" or "wasm".
+pub let NAME: Str = "windows"
+
+let SEEK_SET: i32    = 0
+let SEEK_END: i32    = 2
+let O_BINARY: i32    = 32768
+let O_RDONLY: i32    = 0
+let O_WRONLY: i32    = 1
+let O_APPEND: i32    = 8
+let O_NOINHERIT: i32 = 128
+let O_CREAT: i32     = 256
+let O_TRUNC: i32     = 512
+let SH_DENYNO: i32   = 64
+let S_IREAD: i32     = 256
+let S_IWRITE: i32    = 128
+
+fn arg_count() -> int { return #unsafe rt_argc() }
+
+fn arg(allocator: *mut mem::Allocator, index: int) -> Str {
+    let argument = #unsafe rt_argv(index)
+    return #unsafe Str.from_ptr(argument, #unsafe rt_strlen(argument))
+}
+
+let CP_UTF8: u32 = 65001
+
+// a UTF-16 string with a nul after it, for the wide C calls
+fn wide(text: Str) -> [65536]u8 {
+    assert(text.len() < 32767, "path too long")
+    let mut b = [65536]u8(fill = 0)
+    if text.len() > 0 {
+        #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
+    }
+    return b
+}
+
+fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let fd = fh_open(path, 0, 0)
+    if fd < 0 then return none
+    let size = fh_seek(fd, 0, 2)
+    if (size < 0) or (fh_seek(fd, 0, 0) < 0) {
+        fh_close(fd)
+        return none
+    }
+    let mut buf = Array[u8].try_with_len(mut allocator, size) orelse {
+        fh_close(fd)
+        return none
+    }
+    let mut got = 0
+    while got < size {
+        let r = fh_read(fd, &mut buf[got], size - got)
+        if r <= 0 {
+            fh_close(fd)
+            return none
+        }
+        set got += r
+    }
+    fh_close(fd)
+    return some(buf)
+}
+
+fn file_len(path: Str) -> int {
+    let info = file_info(path) orelse return -1
+    return info.size
+}
+
+fn file_time(path: Str) -> ?f64 {
+    let info = file_info(path) orelse return none
+    return some(info.mtime)
+}
+
+fn file_info(path: Str) -> ?FileInfo {
+    let wide_path = wide(path)
+    return FileInfo.from_wide_path(wide_path.ptr())
+}
+
+fn FileInfo.from_wide_path(path: *u8) -> ?FileInfo {
+    let mut size   = 0
+    let mut mtime  = 0.0
+    let mut folder = 0
+    if (#unsafe rt_win_file_stat(path, &mut size, &mut mtime, &mut folder)) == 0 then return none
+    return some(FileInfo(size = size, mtime = mtime, is_dir = folder != 0))
+}
+
+fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int) -> ?Array[u8] {
+    let fd = fh_open(path, 0, 0)
+    if fd < 0 then return none
+    if fh_seek(fd, offset, 0) < 0 {
+        fh_close(fd)
+        return none
+    }
+    let mut buf = Array[u8].try_with_len(mut allocator, length) orelse {
+        fh_close(fd)
+        return none
+    }
+    let mut got = 0
+    while got < length {
+        let r = fh_read(fd, &mut buf[got], length - got)
+        if r < 0 {
+            fh_close(fd)
+            return none
+        }
+        if r == 0 then break
+        set got += r
+    }
+    fh_close(fd)
+    mut buf.resize(mut allocator, got)
+    return some(buf)
+}
+
+// folders have no read-only bit there, so perm is not used
+fn new_dir(path: Str, perm: int) -> bool {
+    let wide_path = wide(path)
+    if (#unsafe c_mkdir(wide_path.ptr())) == 0 then return true
+    let info = FileInfo.from_wide_path(wide_path.ptr()) orelse return false
+    return info.is_dir
+}
+
+fn put_file(path: Str, data: []u8, perm: int) -> bool {
+    let fd = fh_open(path, 1, perm)
+    if fd < 0 then return false
+    let mut done = 0
+    while done < data.len() {
+        let written = fh_write(fd, #unsafe mem::at(data.ptr(), done), data.len() - done)
+        if written <= 0 then break
+        set done += written
+    }
+    return fh_close(fd) and (done == data.len())
+}
+
+// A read-only file is deleted too, as unlink does on Unix: git's object files are read-only.
+fn delete_file(path: Str) -> bool {
+    let wide_path = wide(path)
+    if (#unsafe c_wremove(wide_path.ptr())) == 0 then return true
+    let mode = fs_mode(path)
+    if (mode < 0) or ((mode & 0o200) != 0) then return false
+    if not fs_chmod(path, 0o666) then return false
+    if (#unsafe c_wremove(wide_path.ptr())) == 0 then return true
+    let _ = fs_chmod(path, mode)
+    return false
+}
+
+fn stdin_bytes(allocator: *mut mem::Allocator) -> Str {
+    #unsafe c_setmode(0, O_BINARY)
+    let mut buf    = Array[u8].with_len(mut allocator, 65536)
+    let mut filled = 0
+    loop {
+        if filled == buf.len() {
+            let mut bigger = Array[u8].with_len(mut allocator, 2 * filled)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], filled)
+            set buf = bigger
+        }
+        let r = fh_read(0, &mut buf[filled], buf.len() - filled)
+        if r <= 0 then break
+        set filled += r
+    }
+    return Str.from_bytes(buf.slice(0, filled))
+}
+
+fn pause(seconds: f64) {
+    if seconds > 0.0 {
+        #unsafe win_sleep(u32(seconds * 1000.0))
+    }
+}
+
+// the string with a nul after it, for the runtime's calls (they take UTF-8 and widen it themselves)
+fn c_path(path: Str) -> [4096]u8 {
+    assert(path.len() < 4096, "path too long")
+    let mut b = [4096]u8(fill = 0)
+    if path.len() > 0 {
+        #unsafe mem::copy(&mut b[0], path.ptr(), path.len())
+    }
+    return b
+}
+
+// 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
+fn path_kind(path: Str, follow: bool) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_path_kind(c_string.ptr(), if follow then 1 else 0)
+}
+
+// the entries as repeated 'd' or 'f', the name, a nul; none when path is no folder
+fn dir_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
+    let c_string = c_path(path)
+    let mut buf = Array[u8].try_with_len(mut allocator, 4096) orelse return
+    loop {
+        let length = #unsafe rt_list_dir(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 then return none
+        if length <= buf.len() {
+            mut buf.resize(mut allocator, length)
+            return some(buf)
+        }
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return   // it did not fit: ask again with room
+    }
+}
+
+fn move_path(from: Str, destination: Str) -> bool {
+    let a = c_path(from)
+    let b = c_path(destination)
+    return (#unsafe rt_rename(a.ptr(), b.ptr())) != 0
+}
+
+fn delete_dir(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_remove_dir(c_string.ptr())) != 0
+}
+
+fn set_cwd(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_chdir(c_string.ptr())) != 0
+}
+
+fn exe_path(allocator: *mut mem::Allocator) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 1024) orelse return
+    loop {
+        let length = #unsafe rt_executable(&mut buf[0], buf.len())
+        if length < 0 then return none
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+fn get_cwd(allocator: *mut mem::Allocator) -> ?Str {
+    let mut buf = Array[u8].try_with_len(mut allocator, 1024) orelse return
+    loop {
+        let length = #unsafe rt_getcwd(&mut buf[0], buf.len())
+        if length < 0 then return none
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+// GetStdHandle takes -10, -11, -12 for stdin, stdout, stderr; 4 is ENABLE_VIRTUAL_TERMINAL_PROCESSING
+fn fd_is_tty(fd: int) -> bool {
+    if (fd < 0) or (fd > 2) then return false
+    let h = #unsafe win_std_handle(u32(4294967286 - fd))
+    let mut mode: u32 = 0
+    if (#unsafe win_get_console_mode(h, &mut mode)) == 0 then return false
+    if fd > 0 {
+        #unsafe win_set_console_mode(h, mode | 4)
+    }
+    return true
+}
+
+fn env_get(allocator: *mut mem::Allocator, name: Str) -> ?Str {
+    let c_string = c_path(name)
+    let mut buf = Array[u8].try_with_len(mut allocator, 256) orelse return
+    loop {
+        let length = #unsafe rt_getenv(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 then return none
+        if length < buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length + 1) orelse return
+    }
+}
+
+#alloc fn env_set(name: Str, value: Str) -> bool {
+    let a = c_path(name)
+    let b = c_path(value)
+    return (#unsafe #alloc rt_setenv(a.ptr(), b.ptr())) != 0
+}
+
+fn tmp_dir(allocator: *mut mem::Allocator) -> Str {
+    let mut buf = Array[u8].with_len(mut allocator, 1024)
+    loop {
+        let length = #unsafe rt_temp_dir(&mut buf[0], buf.len())
+        if length < buf.len() then return Str.from_bytes(buf.slice(0, length))
+        set buf = Array[u8].with_len(mut allocator, length + 1)
+    }
+}
+
+// the file calls under File: a C runtime descriptor, unbuffered like unix's, so a pipe from std/process reads
+// what is there instead of waiting for a full buffer; mode 0 read, 1 create, 2 append; perm for a file it makes
+fn fh_open(path: Str, mode: int, perm: int) -> int {
+    let wide_path = wide(path)
+    let flags     = if mode == 0 {
+        O_RDONLY
+    } else if mode == 1 {
+        O_WRONLY | O_CREAT | O_TRUNC
+    } else {
+        O_WRONLY | O_CREAT | O_APPEND
+    }
+    let mut fd: i32 = -1
+    let status = #unsafe c_wsopen_s(
+        &mut fd,
+        wide_path.ptr(),
+        flags | O_BINARY | O_NOINHERIT,
+        SH_DENYNO,
+        open_perm(perm),
+    )
+    if status != 0 then return -1
+    return int(fd)
+}
+
+// _read and _write take an unsigned int count
+let IO_MAX = 1073741824
+
+fn fh_read(h: int, buf: *mut u8, count: int) -> int {
+    return int(#unsafe c_read(i32(h), mut buf, u32(min(count, IO_MAX))))
+}
+
+fn fh_write(h: int, data: *u8, count: int) -> int { return int(#unsafe c_write(i32(h), data, u32(min(count, IO_MAX)))) }
+
+// from: 0 start, 1 current, 2 end; the new position
+fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe c_lseeki64(i32(h), offset, i32(from)) }
+
+fn fh_close(h: int) -> bool { return (#unsafe c_close(i32(h))) == 0 }
+
+// permissions and links: the mode bits or -1; done or not; where a link points, none when it can't be read
+fn fs_mode(path: Str) -> int {
+    let c_string = c_path(path)
+    return #unsafe rt_file_mode(c_string.ptr())
+}
+
+fn fs_chmod(path: Str, mode: int) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_chmod(c_string.ptr(), mode)) != 0
+}
+
+fn fs_is_link(path: Str) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe rt_is_link(c_string.ptr())) != 0
+}
+
+fn fs_read_link(allocator: *mut mem::Allocator, path: Str) -> ?Str {
+    let c_string = c_path(path)
+    let mut buf = Array[u8].try_with_len(mut allocator, 256) orelse return
+    loop {
+        let length = #unsafe rt_read_link(c_string.ptr(), &mut buf[0], buf.len())
+        if length < 0 then return none
+        if length <= buf.len() then return some(Str.from_bytes(buf.slice(0, length)))
+        set buf = Array[u8].try_with_len(mut allocator, length) orelse return
+    }
+}
+
+fn fs_symlink(target: Str, link: Str) -> bool {
+    let c_target = c_path(target)
+    let c_link   = c_path(link)
+    return (#unsafe rt_symlink(c_target.ptr(), c_link.ptr())) != 0
+}
+
+fn fh_sync(h: int) -> bool { return (#unsafe rt_fsync(h)) != 0 }
+
+let O_EXCL: i32 = 1024
+let EEXIST: i32 = 17
+
+// a new file to write, only when nothing is at path: the descriptor, -2 when something is there, -1 on failure
+fn fh_create_new(path: Str, perm: int) -> int {
+    let wide_path = wide(path)
+    let mut fd: i32 = -1
+    let status = #unsafe c_wsopen_s(
+        &mut fd,
+        wide_path.ptr(),
+        O_WRONLY | O_CREAT | O_EXCL | O_BINARY | O_NOINHERIT,
+        SH_DENYNO,
+        open_perm(perm),
+    )
+    if status == EEXIST then return -2
+    if status != 0 then return -1
+    return int(fd)
+}
+
+// only the owner's write bit counts: without it the new file is read-only, as chmod does
+fn open_perm(perm: int) -> i32 { return if (perm & 0o200) != 0 then S_IREAD | S_IWRITE else S_IREAD }
+
+let FILE_TYPE_PIPE: u32 = 3
+
+// a pipe of C runtime descriptors a spawned program does not inherit, read then write
+fn fh_pipe() -> ?[2]int {
+    let mut raw = [2]i32(fill = -1)
+    if (#unsafe c_pipe(&mut raw[0], 65536, O_BINARY | O_NOINHERIT)) != 0 then return none
+    return some([2]int[int(raw[0]), int(raw[1])])
+}
+
+// whether read returns at once: a pipe is asked what it holds; anything else, and a broken pipe (read says
+// end), count as readable
+fn fh_readable(h: int) -> bool {
+    let w = #unsafe c_get_osfhandle(i32(h))
+    if w == -1 then return true
+    if (#unsafe win_file_type(w)) != FILE_TYPE_PIPE then return true
+    let mut avail: u32 = 0
+    if (#unsafe win_peek_pipe(w, 0, 0, 0, &mut avail, 0)) == 0 then return true
+    return avail > 0
+}
+
+// a pipe cannot tell how much room it has, so a write may wait as before
+fn fh_writable(h: int) -> bool { return true }
+
+fn process_id() -> int { return int(#unsafe c_getpid()) }

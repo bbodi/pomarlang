@@ -1,0 +1,26 @@
+// A String edited in place: splice, insert_str, remove_range, truncate, and the try_ forms when full.
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB)
+    let mut memory = mut arena.allocator()
+    let mut text   = String.with_cap(&mut memory, 16)
+    mut text.push_str(&mut memory, "héllo")
+    mut text.insert_str(&mut memory, 0, ">")
+    mut text.insert_str(&mut memory, text.len(), "!")
+    println(text)
+    mut text.splice(&mut memory, 1, 4, "a")
+    println(text)
+    mut text.splice(&mut memory, 2, 2, "ő")
+    println(text, " ", text.len())
+    mut text.remove_range(0, 1)
+    println(text)
+    mut text.truncate(3)
+    println(text, " ", text.len())
+    println(mut text.try_insert_str(1, "0123456789abcdef"), " ", text)
+    println(mut text.try_splice(0, 3, "0123456789abcdef"), " ", text, " ", text.len())
+    mut text.splice(&mut memory, 0, text.len(), "")
+    println("[", text, "] ", text.len())
+    let other = "😀x"
+    mut text.insert_str(&mut memory, 0, other)
+    mut text.insert_str(&mut memory, 4, "-")
+    println(text)
+}

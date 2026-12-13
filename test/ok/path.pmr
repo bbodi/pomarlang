@@ -1,0 +1,115 @@
+// std/path: paths on this OS's separators and volumes; path.windows.out is the windows arm
+import "std/os"
+import "std/path"
+
+fn quote(allocator: *mut mem::Allocator, text: Str) -> Str { return fmt(mut allocator, "\"", text, "\"") }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println("-- separator ", quote(&mut memory, path::SEPARATOR))
+    println("-- slash")
+    println(
+        quote(&mut memory, path::from_slash(&mut memory, "a/b/c")),
+        " ",
+        quote(&mut memory, path::to_slash(&mut memory, "a\\b/c")),
+    )
+
+    println("-- clean")
+    let cases = [
+        "",                  ".",               "..",                  "/",                           "//",                "/..",     "/../a",      "a",       "a/",      "a//b",  "a/./b",      "a/b/..", "a/b/../..", "a/b/../../..",
+        "a/../..",           "../a",            "../../a/b/../c",      "./a",                         "/a/b/./c/../d/",    "a/b//",   "...",        "a/.../b", "a/..b/c", "../..", "/a/../../b",
+        "C:",                "C:/",             "C:/a//b/../c",        "C:a/./b",                     "C:/..",             "c:..",    "C:/a/../..", "a/../c:", ".\\c:",
+        "\\\\server\\share", "//server/share/", "//server/share/x/..", "\\\\server\\share\\a\\..\\b", "\\\\server\\..\\x", "\\\\\\x", "\\\\server",
+        "a\\b\\..\\c",       "\\a\\b",          "//a",
+    ]
+    for case in cases {
+        println(quote(&mut memory, case), " -> ", quote(&mut memory, path::clean(&mut memory, case)))
+    }
+
+    println("-- join")
+    println(quote(&mut memory, path::join(&mut memory, "a", "b")))
+    println(quote(&mut memory, path::join(&mut memory, "a/", "/b")))
+    println(quote(&mut memory, path::join(&mut memory, "", "b")))
+    println(quote(&mut memory, path::join(&mut memory, "a", "")))
+    println(quote(&mut memory, path::join(&mut memory, "", "")))
+    println(quote(&mut memory, path::join(&mut memory, "/", "a")))
+    println(quote(&mut memory, path::join(&mut memory, "a", "../b")))
+    println(quote(&mut memory, path::join(&mut memory, "a", "../..")))
+    println(quote(&mut memory, path::join(&mut memory, "a/b", "/c/d/")))
+    println(quote(&mut memory, path::join(&mut memory, "C:", "x")))
+    println(quote(&mut memory, path::join(&mut memory, "C:/", "x")))
+    println(quote(&mut memory, path::join(&mut memory, "C:/a", "x/y")))
+    println(quote(&mut memory, path::join(&mut memory, "\\", "server\\share")))
+    println(quote(&mut memory, path::join(&mut memory, "\\\\", "server\\share")))
+    println(quote(&mut memory, path::join(&mut memory, "\\\\server\\share", "x")))
+    println(quote(&mut memory, path::join(&mut memory, "\\\\server", "share\\x")))
+    println(quote(&mut memory, path::join_all(&mut memory, ["a", "", "b/", "../c"])))
+    println(quote(&mut memory, path::join_all(&mut memory, ["", ""])))
+    println(quote(&mut memory, path::join_all(&mut memory, Array[Str].with_len(&mut memory, 0))))
+    println(quote(&mut memory, path::join_all(&mut memory, ["/", "x", "y"])))
+    println(quote(&mut memory, path::join_all(&mut memory, ["only"])))
+    println(quote(&mut memory, path::join_all(&mut memory, ["C:", "", "a", "b"])))
+
+    println("-- base dir ext stem split volume abs")
+    let names = [
+        "",
+        "/",
+        "///",
+        "a",
+        "a/",
+        "a/b",
+        "/a/b/",
+        "a/b.txt",
+        "a.b/c",
+        "a/b.tar.gz",
+        ".bashrc",
+        "a/.hidden",
+        "noext",
+        "dot.",
+        "/x.y/",
+        "C:",
+        "C:/",
+        "C:x",
+        "C:/x.y",
+        "C:/a/b/",
+        "c:\\a\\b.txt",
+        "\\x",
+        "\\\\server\\share",
+        "\\\\server\\share\\",
+        "\\\\server\\share\\a.b",
+        "//server/share/a/b/",
+        "a\\b.c\\d",
+    ]
+    for name in names {
+        let parts = path::dir_and_file(name)
+        println(
+            quote(&mut memory, name),
+            ": base ",
+            quote(&mut memory, path::base(name)),
+            " dir ",
+            quote(&mut memory, path::dir(&mut memory, name)),
+            " ext ",
+            quote(&mut memory, path::ext(name)),
+            " stem ",
+            quote(&mut memory, path::stem(name)),
+            " split (",
+            quote(&mut memory, parts.dir),
+            ", ",
+            quote(&mut memory, parts.file),
+            ") vol ",
+            quote(&mut memory, path::volume_name(name)),
+            " abs ",
+            path::is_abs(name),
+        )
+    }
+
+    println("-- abs")
+    let a = os::abs_path(&mut memory, "x/./y") orelse panic("abs failed")
+    println(path::is_abs(a), " ", a.ends_with(fmt(&mut memory, path::SEPARATOR, "x", path::SEPARATOR, "y")))
+    let root = if path::SEPARATOR == "/" then "/a/../b" else "C:/a/../b"
+    println(quote(&mut memory, os::abs_path(&mut memory, root) orelse panic("abs failed")))
+    let here = os::abs_path(&mut memory, ".") orelse panic("abs failed")
+    println(path::is_abs(here), " ", here == path::clean(&mut memory, here))
+}

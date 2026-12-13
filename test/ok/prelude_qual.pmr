@@ -1,0 +1,31 @@
+// The prelude needs no import: str::, array::, map::, string:: and core:: name it as written. In a
+// dot-call a function of this module wins only when it takes the receiver's type; one that takes
+// another type does not hide the receiver's own.
+struct Regex { count: int }
+fn index_of(regex: *Regex, text: Str) -> ?int { return some(regex.count) }
+fn len     (regex: *Regex)            -> int  { return regex.count * 10 }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let found  = "hello".index_of("ll") orelse -1                // this module's index_of takes a *Regex
+    let length = str::len("hello")
+    println("find ", found, " ", length)
+    let r = Regex(count = 7)
+    println("regex ", r.len(), " ", r.index_of("x") orelse -1)   // this module's own, they take a *Regex
+    let a = [1, 2, 3]
+    println("array ", array::len(&a), " ", a.len())
+    let mut numbers = Array[int].with_cap(&mut memory, 2)
+    array::push(&mut numbers, &mut memory, 5)
+    mut numbers.push(&mut memory, 6)
+    println("pushed ", numbers.len(), " ", numbers.last() orelse -1)
+    let mut counts = Map[Str, int].with_cap(&mut memory, 4)
+    map::put(&mut counts, &mut memory, "a", 1)
+    println("map ", map::has(&counts, "a"), " ", counts.get("a") orelse -1)
+    let mut text = String.with_cap(&mut memory, 4)
+    string::push(&mut text, &mut memory, 104)
+    mut text.push(&mut memory, 105)
+    println("string ", string::len(text), " ", text)
+    core::println("core ", core::some(1) orelse 0)
+}

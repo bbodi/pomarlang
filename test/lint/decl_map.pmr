@@ -1,0 +1,17 @@
+// POMAR_DECL_MAP=1 lists each builtin call with the std declaration it stands for: len on an Array, a Map, a
+// String and a Str is four different declarations. test/run.sh compares the list with decl_map.expected.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let a = {
+        let mut a = Array[int].with_cap(&mut memory, 4)
+        push(&mut a, &mut memory, 1)
+        a
+    }
+    let mut m = Map[Str, int].with_cap(&mut memory, 4)
+    put(&mut m, &mut memory, "a", 1)
+    let mut s = String.with_cap(&mut memory, 8)
+    push_str(&mut s, &mut memory, "hi")
+    println(len(a), " ", m.len(), " ", len(s), " ", "x".len())
+    println(min(1, 2))
+}

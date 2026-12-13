@@ -1,0 +1,46 @@
+// 05_concurrency: threads, Mutex, AtomicInt, and linear own Thread handles.
+//
+// Run: pomar run examples/05_concurrency.pmr
+
+import "std/thread"
+
+struct Shared {
+    mutex: thread::Mutex,
+    total: int,
+    steps: thread::AtomicInt,
+}
+
+struct Job {
+    shared: *mut Shared,
+    start:  int,
+    count:  int,
+}
+
+#alloc fn main() {
+    let mut shared = Shared(mutex = thread::Mutex(), total = 0, steps = thread::AtomicInt(0))
+
+    let own worker_a = #alloc thread::spawn(run_job, Job(shared = &mut shared, start = 1, count = 50))
+    let own worker_b = #alloc thread::spawn(run_job, Job(shared = &mut shared, start = 51, count = 50))
+
+    let partial_a = thread::join(own worker_a)
+    let partial_b = thread::join(own worker_b)
+
+    println("partial_a=${partial_a} partial_b=${partial_b}")
+    println("total=${shared.total} steps=${shared.steps.load()}")
+}
+
+fn run_job(mut job: Job) -> int {
+    let sum = {
+        let mut acc = 0
+        for i in 0..job.count {
+            set acc += job.start + i
+            let _ = job.shared.steps.add(1)
+        }
+        acc
+    }
+
+    let own guard = job.shared.mutex.lock()
+    set job.shared.total += sum
+    thread::unlock(own guard)
+    return sum
+}

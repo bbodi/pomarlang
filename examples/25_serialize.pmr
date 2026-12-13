@@ -1,0 +1,608 @@
+// Data that is already its own file format. A structure whose links are
+// self-relative offsets rather than addresses means the same wherever it
+// sits, so saving it is a write of its bytes and loading it is a read -- no
+// serializer, no parser, no pointer fixups, no allocation per node.
+//
+// The catch is that a file is not trustworthy the way a value the compiler
+// built is. `verify_nodes` therefore *verifies* before the bytes become a
+// value: it checks that the image frames exactly, and that every link lands
+// on the start of an element of that same image. It returns the payload or
+// `none` -- so a corrupt or hostile file is a `none`, never a wild reference.
+//
+// Here that is a word index over a book: build it, save it, load it back, and
+// answer the same queries against the loaded copy. Then a compact
+// variable-size form of the same data, and then a tampered file.
+//
+// pomarlang has no relative references and no from_bytes, so this port keeps
+// the tree directly in a byte array with the Goose layout: a node is 37
+// bytes (word length, 24 word bytes, i32 count, two u32 self-relative links,
+// 0 meaning none) and the compact form uses LEB128 varints (zigzag for
+// signed, read here by hand because the file is untrusted and the reader must
+// say where it stopped). The word index is a hash table that follows the
+// Goose dictionary (same hash, probing and growth) so the words reach the
+// tree in the same order and the tree has the same shape.
+//
+// Build and run (it reads data/alice.txt):
+//   cd examples && pomar run 25_serialize.pmr
+import "std/os"
+import "std/bin"
+
+let NODE                       = 37   // bytes per node
+let WORD_AT                    = 1
+let COUNT_AT                   = 25
+let LEFT_AT                    = 29
+let RIGHT_AT                   = 33
+let MAXWORD                    = 24
+let HASH_MULTIPLIER: u64       = 11400714819323198485
+let HASH_FINAL_MULTIPLIER: u64 = 15485907386658061715
+
+// --- bytes -------------------------------------------------------------------
+
+fn push_uleb(allocator: *mut mem::Allocator, bytes: *mut Array[u8], value: int) {
+    let mut x = value
+    while x >= 128 {
+        mut bytes.push(mut allocator, #cast(u8, (x & 127) | 128))
+        set x = x >> 7
+    }
+    mut bytes.push(mut allocator, #cast(u8, x))
+}
+
+fn zigzag(value: int) -> int {
+    if value >= 0 then return 2 * value
+    return ((0 - value) * 2) - 1
+}
+
+fn unzigzag(encoded: int) -> int {
+    if (encoded % 2) == 0 then return encoded / 2
+    return 0 - ((encoded + 1) / 2)
+}
+
+// Reads a LEB128 value at *pos and moves pos on. Returns -1 when the bytes
+// run out, are not canonical (a padded value) or are too long.
+fn read_uleb(bytes: []u8, pos: *mut int, end: int) -> int {
+    let mut cursor = *pos
+    let mut value  = 0
+    let mut shift  = 0
+    loop {
+        if cursor >= end then return -1
+        if shift > 56 then return -1
+        let byte = int(bytes[cursor])
+        set cursor += 1
+        set value = value | ((byte & 127) << shift)
+        set shift += 7
+        if byte < 128 {
+            if (byte == 0) and (shift > 7) then return -1
+            set *pos = cursor
+            return value
+        }
+    }
+}
+
+// --- the index ---------------------------------------------------------------
+// A binary search tree in one grow-only byte array. Nothing in a node is an
+// address: the links are 4-byte offsets from their own field to the child.
+
+fn compare_at(left: []u8, left_start: int, left_length: int, right: []u8, right_start: int, right_length: int) -> int {
+    let shared = min(left_length, right_length)
+    for i in 0..shared {
+        if left[left_start + i] < right[right_start + i] then return -1
+        if right[right_start + i] < left[left_start + i] then return 1
+    }
+    if left_length < right_length then return -1
+    if right_length < left_length then return 1
+    return 0
+}
+
+fn node_len  (pool: []u8, node: int) -> int { return int(pool[node]) }
+fn node_count(pool: []u8, node: int) -> int { return int(bin::u32le(pool, node + COUNT_AT)) }
+
+// The child a link at `field` points to, or -1.
+fn link(pool: []u8, node: int, field: int) -> int {
+    let off = bin::u32le(pool, node + field)
+    if off == 0 then return -1
+    return node + field + int(off)
+}
+
+fn push_node(
+    allocator: *mut mem::Allocator,
+    pool:      *mut Array[u8],
+    text:      *Array[u8],
+    start:     int,
+    wlen:      int,
+    count:     int,
+) -> int {
+    let node = pool.len()
+    mut pool.push(mut allocator, #cast(u8, wlen))
+    for i in 0..MAXWORD {
+        mut pool.push(mut allocator, if i < wlen then text[start + i] else 0)
+    }
+    bin::append_u32le(mut pool, mut allocator, u32(count))
+    bin::append_u32le(mut pool, mut allocator, 0)
+    bin::append_u32le(mut pool, mut allocator, 0)
+    return node
+}
+
+fn insert(allocator: *mut mem::Allocator, pool: *mut Array[u8], text: *Array[u8], start: int, wlen: int, count: int) {
+    if pool.len() == 0 {
+        push_node(mut allocator, mut pool, text, start, wlen, count)
+        return
+    }
+    let mut cur = 0
+    loop {
+        let order = compare_at(text, start, wlen, pool, cur + WORD_AT, node_len(pool, cur))
+        if order == 0 {
+            bin::put_u32le(mut pool, cur + COUNT_AT, u32(node_count(pool, cur) + count))
+            return
+        }
+        let field = if order < 0 then LEFT_AT else RIGHT_AT
+        let next  = link(pool, cur, field)
+        if next >= 0 {
+            set cur = next
+        } else {
+            let child = push_node(mut allocator, mut pool, text, start, wlen, count)
+            bin::put_u32le(mut pool, cur + field, u32(child - (cur + field)))
+            return
+        }
+    }
+}
+
+fn lookup(pool: []u8, text: []u8, start: int, wlen: int) -> int {
+    if pool.len() == 0 then return 0
+    let mut cur = 0
+    loop {
+        let order = compare_at(text, start, wlen, pool, cur + WORD_AT, node_len(pool, cur))
+        if order == 0 then return node_count(pool, cur)
+        let next = link(pool, cur, if order < 0 then LEFT_AT else RIGHT_AT)
+        if next < 0 then return 0
+        set cur = next
+    }
+}
+
+// The deepest path, which is what says the loaded tree really is the tree
+// and not merely the same bytes.
+fn depth(pool: []u8, node: int) -> int {
+    let left  = link(pool, node, LEFT_AT)
+    let right = link(pool, node, RIGHT_AT)
+    let mut deepest = 0
+    if left >= 0 {
+        set deepest = depth(pool, left)
+    }
+    if right >= 0 {
+        set deepest = max(deepest, depth(pool, right))
+    }
+    return deepest + 1
+}
+
+// --- the compact form --------------------------------------------------------
+// The same tree with variable-size elements, each a tag byte (0 leaf, 1 fork),
+// the word behind a varint length, a zigzag varint count, and for a fork two
+// zigzag varint links (0 for none) measured from the link's own first byte.
+// The pool is walked rather than indexed.
+
+// Rebuilt bottom-up from the big tree: children are pushed before their
+// parent, so a parent's links are short backward offsets. Returns the start
+// of the element it pushed.
+fn compact_into(allocator: *mut mem::Allocator, pool: *Array[u8], node: int, out: *mut Array[u8]) -> int {
+    let left          = link(pool, node, LEFT_AT)
+    let right         = link(pool, node, RIGHT_AT)
+    let left_compact  = if left  >= 0 then compact_into(mut allocator, pool, left, mut out)  else -1
+    let right_compact = if right >= 0 then compact_into(mut allocator, pool, right, mut out) else -1
+    let element_start = out.len()
+    mut out.push(mut allocator, if (left >= 0) or (right >= 0) then 1 else 0)
+    push_uleb(mut allocator, mut out, node_len(pool, node))
+    for i in 0..node_len(pool, node) { mut out.push(mut allocator, pool[node + WORD_AT + i]) }
+    push_uleb(mut allocator, mut out, zigzag(node_count(pool, node)))
+    if (left >= 0) or (right >= 0) {
+        push_uleb(mut allocator, mut out, if left_compact >= 0 then zigzag(left_compact - out.len()) else 0)
+        push_uleb(mut allocator, mut out, if right_compact >= 0 then zigzag(right_compact - out.len()) else 0)
+    }
+    return element_start
+}
+
+// Walks the elements of a compact image, checking the framing and that every
+// link lands on an element start. Returns the sum of the counts, or -1.
+fn walk_compact(allocator: *mut mem::Allocator, bytes: []u8, from: int, end: int) -> int {
+    let mut starts   = Array[u8].with_len(mut allocator, (end - from) + 1)
+    let mut links_at = Array[int].with_cap(mut allocator, end - from)
+    let mut links_to = Array[int].with_cap(mut allocator, end - from)
+    let mut pos      = from
+    let sum = {
+        let mut sum = 0
+        while pos < end {
+            set starts[pos - from] = 1
+            let tag                = bytes[pos]
+            if tag > 1 then return -1
+            set pos += 1
+            let word_length = read_uleb(bytes, &mut pos, end)
+            if word_length < 0 then return -1
+            if (pos + word_length) > end then return -1
+            set pos += word_length
+            let count = read_uleb(bytes, &mut pos, end)
+            if count < 0 then return -1
+            set sum += unzigzag(count)
+            if tag == 1 {
+                for _ in 0..2 {
+                    let field = pos
+                    let link  = read_uleb(bytes, &mut pos, end)
+                    if link < 0 then return -1
+                    if link != 0 {
+                        mut links_at.push(mut allocator, field)
+                        mut links_to.push(mut allocator, field + unzigzag(link))
+                    }
+                }
+            }
+        }
+        sum
+    }
+    for target in links_to {
+        if (target < from) or (target >= end) then return -1
+        if starts[target - from] == 0 then return -1
+    }
+    return sum
+}
+
+// --- loading -----------------------------------------------------------------
+
+// The framed image b[from..]: a ULEB byte count, then exactly that many bytes
+// of 37-byte nodes. Returns the node region, or none. Every link must be
+// zero or land on the first byte of a node.
+fn verify_nodes(allocator: *mut mem::Allocator, bytes: []u8, from: int) -> ?Array[u8] {
+    let mut pos = from
+    let payload_length = read_uleb(bytes, &mut pos, bytes.len())
+    if payload_length < 0 then return none
+    if (bytes.len() - pos) != payload_length then return none
+    if (payload_length % NODE) != 0 then return none
+    let base   = pos
+    let region = {
+        let mut region = Array[u8].with_cap(mut allocator, payload_length)
+        for i in 0..payload_length { mut region.push(mut allocator, bytes[base + i]) }
+        region
+    }
+    for node in 0..(payload_length / NODE) {
+        let node_start = node * NODE
+        if region[node_start] > 24 then return none
+        for field in [LEFT_AT, RIGHT_AT] {
+            let off = bin::u32le(region, node_start + field)
+            if off != 0 {
+                // an i32 offset from the field to the target
+                let mut rel = int(off)
+                if rel >= 2147483648 {
+                    set rel -= 4294967296
+                }
+                let target = node_start + field + rel
+                if (target < 0) or (target >= payload_length) then return none
+                if (target % NODE) != 0 then return none
+            }
+        }
+    }
+    return some(region)
+}
+
+// The node count of a verified image, or -1 when it was rejected.
+fn nodes_of(x: ?Array[u8]) -> int {
+    if let region = x { return region.len() / NODE }
+    return -1
+}
+
+fn accepted(x: ?Array[u8]) -> bool { return nodes_of(x) >= 0 }
+
+// --- main --------------------------------------------------------------------
+
+fn is_letter(byte: u8) -> bool { return ((byte >= c'a') and (byte <= c'z')) or (byte == c'\'') }
+
+// The Goose string hash for a key of up to 24 bytes.
+fn hash(bytes: []u8, start: int, length: int) -> u64 {
+    let mut h: u64 = wrapping_mul(#cast(u64, length), HASH_MULTIPLIER)
+    let mut w: u64 = 0
+    if length > 8 {
+        let mut offset = 0
+        while offset < (length - 8) {
+            set h = wrapping_mul(h ^ bin::u64le(bytes, start + offset), HASH_MULTIPLIER)
+            set h = (h << 29) | (h >> 35)
+            set offset += 8
+        }
+        set w = bin::u64le(bytes, (start + length) - 8)
+    }
+    if (length >= 4) and (length <= 8) {
+        set w = u64(bin::u32le(bytes, start)) | (u64(bin::u32le(bytes, (start + length) - 4)) << 32)
+    }
+    if (length > 0) and (length < 4) {
+        set w = u64(bytes[start]) | (u64(bytes[start + (length / 2)]) << 8) | (u64(bytes[(start + length) - 1]) << 16)
+    }
+    set h = wrapping_mul(h ^ w, HASH_MULTIPLIER)
+    set h = wrapping_mul(h ^ (h >> 32), HASH_FINAL_MULTIPLIER)
+    return h ^ (h >> 32)
+}
+
+// An open-addressing table over words in a text, linear probing over a
+// power-of-two slot array, doubling at 2/3 load -- Goose's dictionary.
+struct Dict {
+    tags:   Array[u32],
+    starts: Array[int],
+    lens:   Array[int],
+    vals:   Array[int],
+    size:   int,
+    count:  int,
+}
+
+fn Dict.new(allocator: *mut mem::Allocator, cap: int) -> Dict {
+    return Dict(
+        tags   = Array[u32].with_len(mut allocator, cap),
+        starts = Array[int].with_len(mut allocator, cap),
+        lens   = Array[int].with_len(mut allocator, cap),
+        vals   = Array[int].with_len(mut allocator, cap),
+        size   = 0,
+        count  = 0,
+    )
+}
+
+fn dict_grow(dict: *mut Dict, cap: int) {
+    let old       = dict.size
+    set dict.size = cap
+    if dict.count == 0 then return
+    let mask = cap - 1
+    let mut slot = 0
+    while dict.tags[slot] != 0 { set slot += 1 }
+    for k in 1..old {
+        let from_slot = if (slot + k) >= old then (slot + k) - old else slot + k
+        let tag       = dict.tags[from_slot]
+        if tag != 0 {
+            let mut to_slot = int(tag & 0x7fffffff) & mask
+            let start                = dict.starts[from_slot]
+            let length               = dict.lens[from_slot]
+            let value                = dict.vals[from_slot]
+            set dict.tags[from_slot] = 0
+            while dict.tags[to_slot] != 0 { set to_slot = (to_slot + 1) & mask }
+            set dict.tags[to_slot]   = tag
+            set dict.starts[to_slot] = start
+            set dict.lens[to_slot]   = length
+            set dict.vals[to_slot]   = value
+        }
+    }
+}
+
+// Counts one more of the word text[start..start + length].
+fn dict_bump(dict: *mut Dict, text: []u8, start: int, length: int) {
+    if dict.size == 0 {
+        dict_grow(mut dict, 8)
+    } else {
+        if ((dict.count + 1) * 3) > (dict.size * 2) {
+            dict_grow(mut dict, dict.size * 2)
+        }
+    }
+    let h        = hash(text, start, length)
+    let tag: u32 = #cast(u32, h & 0xffffffff) | 0x80000000
+    let mask     = dict.size - 1
+    let mut slot = #cast(int, h & #cast(u64, mask))
+    loop {
+        let stored = dict.tags[slot]
+        if stored == tag {
+            if (dict.lens[slot] == length) and (compare_at(text, dict.starts[slot], length, text, start, length) == 0) {
+                set dict.vals[slot] += 1
+                return
+            }
+        }
+        if stored == 0 {
+            set dict.tags[slot]   = tag
+            set dict.starts[slot] = start
+            set dict.lens[slot]   = length
+            set dict.vals[slot]   = 1
+            set dict.count += 1
+            return
+        }
+        set slot = (slot + 1) & mask
+    }
+}
+
+fn word_str(allocator: *mut mem::Allocator, text: []u8, start: int, length: int) -> String {
+    let mut word = String.with_cap(mut allocator, length + 1)
+    for i in 0..length { mut word.push(mut allocator, text[start + i]) }
+    return word
+}
+
+#alloc fn main() {
+    let mut encoded_memory_arena = #alloc mem::Arena.create(512 * mem::KB, name = "encoded_memory")
+    let mut encoded_memory       = mut encoded_memory_arena.allocator()
+
+    let argv        = os::args()
+    let path        = if argv.len() > 0 then argv[0] else "data/alice.txt"
+    let loaded_text = os::read_file(&mut encoded_memory, path) orelse {
+        println("cannot read ", path)
+        os::exit(1)
+    }
+    let text = {
+        let mut text = loaded_text
+        for mut byte in &mut text {
+            if (*byte >= c'A') and (*byte <= c'Z') {
+                set *byte += 32
+            }
+        }
+        text
+    }
+
+    // Count the words, then index them. Nothing is copied until a word
+    // reaches a node.
+    let counts = {
+        let mut counts = Dict.new(&mut encoded_memory, 1024)
+        let mut cursor = 0
+        while cursor < text.len() {
+            while (cursor < text.len()) and (not is_letter(text[cursor])) { set cursor += 1 }
+            let start = cursor
+            while (cursor < text.len()) and is_letter(text[cursor]) { set cursor += 1 }
+            if (cursor > start) and ((cursor - start) <= MAXWORD) {
+                dict_bump(&mut counts, text, start, cursor - start)
+            }
+        }
+        counts
+    }
+
+    let index = {
+        let mut index = Array[u8].with_cap(&mut encoded_memory, (counts.count * NODE) + 1)
+        for slot in 0..counts.size {
+            if counts.tags[slot] != 0 {
+                insert(
+                    &mut encoded_memory,
+                    &mut index,
+                    &text,
+                    counts.starts[slot],
+                    counts.lens[slot],
+                    counts.vals[slot],
+                )
+            }
+        }
+        index
+    }
+    let nodes = index.len() / NODE
+    println("indexed ", nodes, " words from ", path)
+
+    // Saving is a write of the element region behind a ULEB byte count.
+    let head = {
+        let mut head = Array[u8].with_cap(&mut encoded_memory, 10)
+        push_uleb(&mut encoded_memory, &mut head, index.len())
+        head
+    }
+    let image = {
+        let mut image = Array[u8].with_cap(&mut encoded_memory, (head.len() + index.len()) + 8)
+        mut image.extend(&mut encoded_memory, head)
+        mut image.extend(&mut encoded_memory, index)
+        image
+    }
+    os::write_file("index.gsx", as_str(image)) orelse {
+        println("cannot write")
+        os::exit(1)
+    }
+    println("image ", head.len() + index.len(), " bytes = ", nodes, " nodes x ", index.len() / nodes, " + ", head.len())
+
+    // Loading is a read, a verify and a copy.
+    let file = os::read_file(&mut encoded_memory, "index.gsx") orelse {
+        println("cannot re-read")
+        os::exit(1)
+    }
+    let mut prefix_end = 0
+    let declared = read_uleb(file, &mut prefix_end, file.len())
+    let consumed = prefix_end
+    println("prefix says ", declared, " bytes after ", consumed, ", file has ", file.len() - consumed)
+    let verify_start = os::now()
+    let back         = verify_nodes(&mut encoded_memory, file, 0)
+    let verify_done  = os::now()
+    let empty_pool   = Array[u8].with_cap(&mut encoded_memory, 0)
+    let loaded       = back orelse empty_pool
+    println("loaded ", accepted(back), ", ", loaded.len() / NODE, " nodes, same size ", loaded.len() == index.len())
+
+    // The same queries against the loaded copy.
+    let queries = "alice rabbit down think curiosity nonexistentword"
+    let mut same   = true
+    let mut qstart = 0
+    for query_end in 0..(queries.len() + 1) {
+        if (query_end == queries.len()) or (queries.as_bytes()[query_end] == c' ') {
+            let word = {
+                let mut bytes = Array[u8].with_cap(&mut encoded_memory, (query_end - qstart) + 1)
+                for j in qstart..query_end { mut bytes.push(&mut encoded_memory, queries.as_bytes()[j]) }
+                bytes
+            }
+            let original_count = lookup(index, word, 0, word.len())
+            let loaded_count   = lookup(loaded, word, 0, word.len())
+            if original_count != loaded_count {
+                set same = false
+            }
+            println("  ", word_str(&mut encoded_memory, word, 0, word.len()), " = ", loaded_count)
+            set qstart = query_end + 1
+        }
+    }
+    println("answers match ", same, ", depth ", depth(loaded, 0), " = ", depth(index, 0))
+
+    // The compact form: variable-size elements, varint links.
+    let tiny = {
+        let mut tiny = Array[u8].with_cap(&mut encoded_memory, index.len())
+        compact_into(&mut encoded_memory, &index, 0, &mut tiny)
+        tiny
+    }
+    let timage = {
+        let mut timage = Array[u8].with_cap(&mut encoded_memory, tiny.len() + 10)
+        let mut thead  = Array[u8].with_cap(&mut encoded_memory, 10)
+        push_uleb(&mut encoded_memory, &mut thead, tiny.len())
+        mut timage.extend(&mut encoded_memory, thead)
+        mut timage.extend(&mut encoded_memory, tiny)
+        timage
+    }
+    let mut compact_start = 0
+    let compact_length = read_uleb(timage, &mut compact_start, timage.len())
+    let mut treload = false
+    let mut ttotals = false
+    if (timage.len() - compact_start) == compact_length {
+        let sum     = walk_compact(&mut encoded_memory, timage, compact_start, timage.len())
+        set treload = sum >= 0
+        set ttotals = sum == walk_compact(&mut encoded_memory, tiny, 0, tiny.len())
+    }
+    println("compact ", timage.len(), " bytes for ", nodes, " nodes, reload ", treload, " totals ", ttotals)
+
+    // What a verifier is for. Flipping a byte of a link makes an offset that
+    // points somewhere the array does not reach; in a language that trusted
+    // the file, following it would be a wild read. Here it is a `false`.
+    let pfx = image.len() - index.len()                  // the framing prefix
+    let mut tampered = image.iter().into_array(&mut encoded_memory)
+    set tampered[pfx + 29] = tampered[pfx + 29] ^ 0x40   // inside the first link
+    let bad                = verify_nodes(&mut encoded_memory, tampered, 0)
+    println("tampered link ", accepted(bad), ", nodes ", max(nodes_of(bad), 0))
+
+    // Verification is about safety, not integrity: a byte inside a *count*
+    // still describes a valid tree, so the image is accepted with the wrong
+    // number in it. A checksum is the answer to that.
+    let mut edited = image.iter().into_array(&mut encoded_memory)
+    set edited[pfx + 25] = edited[pfx + 25] ^ 0x01   // inside the first count
+    let edited_result    = verify_nodes(&mut encoded_memory, edited, 0)
+    println("edited count ", accepted(edited_result), ", still a tree ", nodes_of(edited_result) == nodes)
+
+    // Truncation, extension, and an empty file.
+    let cut = {
+        let mut cut = image.iter().into_array(&mut encoded_memory)
+        mut cut.pop()
+        cut
+    }
+    let grown = {
+        let mut grown = Array[u8].with_cap(&mut encoded_memory, image.len() + 1)
+        mut grown.extend(&mut encoded_memory, image)
+        mut grown.push(&mut encoded_memory, 0)
+        grown
+    }
+    let zero = Array[u8].with_cap(&mut encoded_memory, 1)
+    let mut empty_image = Array[u8].with_cap(&mut encoded_memory, 1)
+    mut empty_image.push(&mut encoded_memory, 0)
+    let empty_result = verify_nodes(&mut encoded_memory, empty_image, 0)
+    let z1           = verify_nodes(&mut encoded_memory, zero, 0)
+    println(
+        "truncated ",
+        accepted(verify_nodes(&mut encoded_memory, cut, 0)),
+        ", extended ",
+        accepted(verify_nodes(&mut encoded_memory, grown, 0)),
+        ", empty ",
+        accepted(empty_result),
+        " ",
+        nodes_of(empty_result),
+        ", no prefix ",
+        accepted(z1),
+    )
+
+    // The image is an ordinary byte array, so it also goes straight into a
+    // message with a header of its own.
+    let msg = {
+        let mut msg = Array[u8].with_cap(&mut encoded_memory, image.len() + 4)
+        mut msg.extend(&mut encoded_memory, "GSX1".as_bytes())
+        mut msg.extend(&mut encoded_memory, image)
+        msg
+    }
+    let wire = verify_nodes(&mut encoded_memory, msg, 4)
+    println(
+        "message ",
+        msg.len(),
+        " bytes, tag ",
+        word_str(&mut encoded_memory, msg, 0, 4),
+        ", reload ",
+        accepted(wire),
+        " ",
+        nodes_of(wire) == nodes,
+    )
+
+    os::remove_file("index.gsx") orelse println("cannot remove index.gsx")
+    eprintln("verify+copy of ", image.len(), " bytes: ", Fixed.from((verify_done - verify_start) * 1000.0, 3), " ms")
+}

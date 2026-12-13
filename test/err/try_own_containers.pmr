@@ -1,0 +1,15 @@
+// try_push, try_insert_at and try_put give only a bool: an own element or value they cannot keep would be lost
+own struct Conn { fd: int }
+fn close(c: own Conn) { #unsafe forget(own c) }
+fn push_full(a: *mut Array[own Conn]) {
+    let own c = Conn(fd = 1)
+    let _ = mut a.try_push(own c)   // error: no try_push for Array[own Conn]: elements are own
+}
+fn insert_full(a: *mut Array[own Conn]) {
+    let own c = Conn(fd = 2)
+    let _ = mut a.try_insert_at(0, own c)   // error: no try_insert_at for Array[own Conn]: elements are own
+}
+fn put_over(m: *mut Map[int, own Conn]) {
+    let own c = Conn(fd = 3)
+    let _ = mut m.try_put(1, own c)   // error: no try_put for Map[int, own Conn]: values are own
+}

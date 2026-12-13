@@ -1,0 +1,26 @@
+#alloc fn test_empty_and_corrupt_input() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image")
+    let mut memory = mut arena.allocator()
+    let empty              = Array[u8].with_len(&mut memory, 0)
+    let garbage: Array[u8] = [0x89, c'P', c'N', c'G', 1, 2, 3, 4, 5, 6, 7, 8]
+    for bytes in [empty, garbage] {
+        assert(info(bytes) == none)
+        if let img = own #alloc Image.decode(&mut memory, bytes, 0) {
+            free(own img)
+            panic("decoded ${bytes.len()} bad bytes")
+        } else failure {
+            assert(failure.reason.len() > 0)
+        }
+    }
+}
+
+#alloc fn test_missing_file() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "image")
+    let mut memory = mut arena.allocator()
+    if let img = own #alloc Image.load(&mut memory, "no-such-folder/x.png", 0) {
+        free(own img)
+        panic("loaded a missing file")
+    } else failure {
+        assert(failure.reason.len() > 0)
+    }
+}

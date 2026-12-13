@@ -1,0 +1,12 @@
+// Log get past the lines a log holds panics, rather than giving another line.
+import "std/tui"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut history = tui::Log(&mut memory, 4)
+    for entry in ["a", "b", "c", "d", "e"] { mut history.push(entry) }
+    println("len ", history.len(), ", first ", history.get(0), ", last ", history.get(3))
+    println("past ", history.get(4))
+}

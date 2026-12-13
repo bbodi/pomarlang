@@ -1,0 +1,370 @@
+// The safe layer of vendor/sdl3: wrappers over the raw calls that take and return Str instead of C strings.
+// It is not a module to import: gen.py appends it to sdl3.pmr.
+// Window and AudioOut are own: close each one on every path.
+
+// SDL could not start, or could not open the window or the audio device.
+// reason is SDL's error message, copied into the allocator given to the open function.
+pub error OpenFailed { reason: Str }
+
+
+// Copies a C string that SDL returned into a Str, so SDL's own string stays untouched. Gives "" for none.
+// Unsafe: c_string must point at a nul-terminated string. It reads at most 65536 bytes.
+// cost: allocates the copy in allocator
+pub #unsafe fn copy_cstr(allocator: *mut mem::Allocator, c_string: ?*u8) -> Str {
+    let text = c_string orelse return ""
+    return clone(mut allocator, #unsafe Str.from_cstr(text, 65536))
+}
+
+// SDL's last error message, copied.
+// cost: allocates the copy in allocator
+pub fn error_str(allocator: *mut mem::Allocator) -> Str { return #unsafe copy_cstr(mut allocator, #unsafe get_error()) }
+
+// A zeroed Event, ready to poll into.
+pub fn Event.new() -> Event { return Event(raw = [16]u64(fill = 0)) }
+
+// Takes the next pending event into `event` and returns true, or returns false when the queue is empty.
+//   let mut event = sdl3::Event.new()
+//   while sdl3::poll(&mut event) { ... sdl3::event_type(&event) ... }
+pub fn poll(event: *mut Event) -> bool { return #unsafe poll_event(mut event) }
+
+// A window with its 2D renderer. Make one with Window.open and close it with close.
+pub own struct Window {
+    pub win: *u8,
+    pub ren: *u8,
+}
+
+// Starts SDL's video subsystem and opens a w x h window with a 2D renderer.
+// flags is a combination of WINDOW_ constants such as WINDOW_RESIZABLE, or 0 for none.
+// Fails with OpenFailed if SDL cannot start or cannot create the window or the renderer.
+// cost: allocates a NUL-terminated copy of title and any error text in allocator
+pub #alloc fn Window.open(
+    allocator: *mut mem::Allocator,
+    title:     Str,
+    w:         int,
+    h:         int,
+    flags:     u64,
+) -> own Window | OpenFailed {
+    if not (#alloc #unsafe init_sub_system(INIT_VIDEO)) then return OpenFailed(reason = error_str(mut allocator))
+    let mut win: ?*u8 = none
+    let mut ren: ?*u8 = none
+    let made = #alloc #unsafe create_window_and_renderer(
+        title.to_cstr(mut allocator).ptr(),
+        #cast(i32, w),
+        #cast(i32, h),
+        flags,
+        &mut win,
+        &mut ren,
+    )
+    if not made then return OpenFailed.undo_window(mut allocator, win, ren)
+    // SDL fills both when it answers true
+    let window   = win orelse return OpenFailed.undo_window(mut allocator, none, ren)
+    let renderer = ren orelse return OpenFailed.undo_window(mut allocator, win, none)
+    return Window(win = window, ren = renderer)
+}
+
+// SDL's error as an OpenFailed, after destroying what Window.open made and shutting video down again.
+fn OpenFailed.undo_window(allocator: *mut mem::Allocator, win: ?*u8, ren: ?*u8) -> OpenFailed {
+    let failed = OpenFailed(reason = error_str(mut allocator))
+    if let renderer = ren {
+        #unsafe destroy_renderer(renderer)
+    }
+    if let window = win {
+        #unsafe destroy_window(window)
+    }
+    quit_part(INIT_VIDEO)
+    return failed
+}
+
+// Destroys the renderer and the window, and shuts down SDL's video subsystem, so an AudioOut keeps playing.
+pub fn close(w: own Window) {
+    #unsafe destroy_renderer(w.ren)
+    #unsafe destroy_window(w.win)
+    quit_part(INIT_VIDEO)
+    #unsafe forget(own w)
+}
+
+// Shuts down one subsystem, and all of SDL once nothing else is running.
+fn quit_part(subsystem: u32) {
+    #unsafe quit_sub_system(subsystem)
+    if (#unsafe was_init(0)) == 0 {
+        #unsafe quit()
+    }
+}
+
+// Sets the window title.
+// cost: allocates a NUL-terminated copy of title in allocator
+pub #alloc fn set_title(allocator: *mut mem::Allocator, w: *Window, title: Str) {
+    #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
+}
+
+// The window's size in pixels.
+pub fn size(w: *Window) -> struct { w: int, h: int } {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
+    return struct(w = int(x), h = int(y))
+}
+
+// Starts a frame by clearing it to the color (r, g, b), which also becomes the draw color. Pair with end_frame.
+pub fn begin_frame(w: *Window, r: u8, g: u8, b: u8) {
+    #unsafe set_render_draw_color(w.ren, r, g, b, 255)
+    #unsafe render_clear(w.ren)
+}
+
+// Shows the frame drawn since begin_frame.
+pub fn end_frame(w: *Window) { #unsafe render_present(w.ren) }
+
+// Sets the draw color that fill_rect and line use.
+pub fn color(w: *Window, r: u8, g: u8, b: u8, a: u8) { #unsafe set_render_draw_color(w.ren, r, g, b, a) }
+
+// Fills a rectangle in the draw color. Its top left corner is (x, y), and it is `width` wide and `h` high.
+pub fn fill_rect(w: *Window, x: f32, y: f32, width: f32, h: f32) {
+    let rectangle = FRect(x = x, y = y, w = width, h = h)
+    #unsafe render_fill_rect(w.ren, &rectangle)
+}
+
+// Draws a line from (x1, y1) to (x2, y2) in the draw color.
+pub fn line(w: *Window, x1: f32, y1: f32, x2: f32, y2: f32) {
+    #unsafe render_line(w.ren, x1, y1, x2, y2)
+}
+
+// Sets the SDL hint `name` (a HINT_ constant) to `value`. Returns false if SDL refused it.
+// SDL forgets its hints when it shuts down (the last Window or AudioOut closes): set them again before the next open.
+// cost: allocates NUL-terminated copies of name and value in allocator
+pub #alloc fn hint(allocator: *mut mem::Allocator, name: Str, value: Str) -> bool {
+    return #alloc #unsafe set_hint(name.to_cstr(mut allocator).ptr(), value.to_cstr(mut allocator).ptr())
+}
+
+// Is the key with this scancode (a SCANCODE_ constant) held down now. A scancode outside the keyboard gives false.
+pub fn scancode_down(scancode: i32) -> bool {
+    let mut key_count: i32 = 0
+    let state = #unsafe get_keyboard_state(&mut key_count)
+    if (scancode < 0) or (scancode >= key_count) then return false
+    return *(#unsafe mem::at(state, int(scancode)))
+}
+
+// The text of a TextInput event, copied.
+// cost: allocates the copy in allocator
+pub fn text_str(allocator: *mut mem::Allocator, event: *Event) -> Str {
+    return #unsafe copy_cstr(mut allocator, text_text(event))
+}
+
+// ---- Audio: a mono f32 playback stream. Push samples with audio_put; SDL needs no callback.
+
+// A mono f32 playback stream at `rate` samples a second. Make one with AudioOut.open_audio and close it with
+// close_audio.
+pub own struct AudioOut {
+    pub stream: *u8,
+    pub rate:   int,
+}
+
+// Opens the default playback device for a mono f32 stream at `rate` samples a second.
+// The stream starts paused: call audio_resume to hear it. Fails with OpenFailed if SDL cannot start the audio
+// subsystem or open the device.
+pub #alloc fn AudioOut.open_audio(allocator: *mut mem::Allocator, rate: int) -> own AudioOut | OpenFailed {
+    if not (#alloc #unsafe init_sub_system(INIT_AUDIO)) then return OpenFailed(reason = error_str(mut allocator))
+    let spec   = AudioSpec(format = AUDIO_F32, channels = 1, freq = #cast(i32, rate))
+    let stream = #alloc #unsafe open_audio_device_stream(AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, none, none) orelse {
+        let failed = OpenFailed(reason = error_str(mut allocator))
+        quit_part(INIT_AUDIO)
+        return failed
+    }
+    return AudioOut(stream = stream, rate = rate)
+}
+
+// Starts playback, or resumes it after a pause.
+pub fn audio_resume(a: *AudioOut) { #unsafe resume_audio_stream_device(a.stream) }
+
+// Queues the samples for playback. Returns false if SDL refused them.
+pub fn audio_put(a: *AudioOut, samples: []f32) -> bool {
+    if samples.len() == 0 then return true
+    return #unsafe put_audio_stream_data(a.stream, #bitcast(*u8, samples.ptr()), #cast(i32, samples.len() * 4))
+}
+
+// The number of bytes that are queued and not yet played.
+pub fn audio_queued(a: *AudioOut) -> int { return int(#unsafe get_audio_stream_queued(a.stream)) }
+
+// Destroys the stream and shuts down SDL's audio subsystem, and all of SDL once no Window is open.
+pub fn close_audio(a: own AudioOut) {
+    #unsafe destroy_audio_stream(a.stream)
+    quit_part(INIT_AUDIO)
+    #unsafe forget(own a)
+}
+
+// ---- OpenGL window with polled keyboard and mouse state.
+
+// A window holding an OpenGL core context and the input state from the last poll.
+// Make one with GlWindow.open and close it with close.
+pub own struct GlWindow {
+    pub win:        *u8,
+    pub ctx:        *u8,
+    keys:           [512]bool,    // the keyboard state by scancode, copied from SDL at every poll
+    pressed:        Array[i32],   // scancodes pressed since the last poll
+    pub buttons:    u32,          // mouse buttons held now: 1 left, 2 middle, 4 right
+    pub clicked:    u32,          // mouse buttons pressed since the last poll, same bits
+    pub wheel:      int,          // vertical wheel steps since the last poll
+    pub mouse_dx:   f32,          // horizontal relative mouse motion since the last poll
+    pub mouse_dy:   f32,          // vertical relative mouse motion since the last poll
+    pub focus_lost: bool,         // true if the window lost keyboard focus since the last poll
+}
+
+// Starts SDL's video subsystem and opens a w x h window with the newest OpenGL core context the driver gives,
+// at least 3.3, a 24-bit depth buffer and double buffering. Other GL attributes set before the call stay.
+// hidden opens no visible window, for rendering offscreen; it still needs a display.
+// vsync makes swap wait for the display's refresh.
+// Fails with OpenFailed if SDL cannot start or cannot create the window or the context.
+// cost: allocates a NUL-terminated copy of title, the press buffer and any error text in allocator
+pub #alloc fn GlWindow.open(
+    allocator: *mut mem::Allocator,
+    title:     Str,
+    w:         int,
+    h:         int,
+    hidden: bool = false,
+    vsync:  bool = true,
+) -> own GlWindow | OpenFailed {
+    if not (#alloc #unsafe init_sub_system(INIT_VIDEO)) then return OpenFailed(reason = error_str(mut allocator))
+    #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 4)
+    #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 6)
+    #unsafe gl_set_attribute(GL_CONTEXT_PROFILE_MASK,  GL_CONTEXT_PROFILE_CORE)
+    #unsafe gl_set_attribute(GL_DOUBLEBUFFER,          1)
+    #unsafe gl_set_attribute(GL_DEPTH_SIZE,            24)
+    let flags = WINDOW_OPENGL | (if hidden then WINDOW_HIDDEN else WINDOW_RESIZABLE)
+    let name  = title.to_cstr(mut allocator)
+    let win   = #alloc #unsafe create_window(
+        name.ptr(),
+        #cast(i32, w),
+        #cast(i32, h),
+        flags,
+    ) orelse return OpenFailed.undo_gl(mut allocator, none)
+    // Mesa gives its newest version for a 3.3 request, but NVIDIA on Windows gives just 3.3:
+    // ask for 4.6 first, then 3.3 where the driver has less (macOS stops at 4.1)
+    let ctx = (#alloc #unsafe gl_create_context(win)) orelse {
+        #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 3)
+        #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 3)
+        (#alloc #unsafe gl_create_context(win)) orelse return OpenFailed.undo_gl(mut allocator, win)
+    }
+    #unsafe gl_set_swap_interval(if vsync then 1 else 0)
+    return GlWindow(
+        win        = win,
+        ctx        = ctx,
+        keys       = [512]bool(fill = false),
+        pressed    = Array[i32].with_cap(mut allocator, 64),
+        buttons    = 0,
+        clicked    = 0,
+        wheel      = 0,
+        mouse_dx   = 0.0,
+        mouse_dy   = 0.0,
+        focus_lost = false,
+    )
+}
+
+// SDL's error as an OpenFailed, after destroying the window GlWindow.open made and shutting video down again.
+fn OpenFailed.undo_gl(allocator: *mut mem::Allocator, win: ?*u8) -> OpenFailed {
+    let failed = OpenFailed(reason = error_str(mut allocator))
+    if let window = win {
+        #unsafe destroy_window(window)
+    }
+    quit_part(INIT_VIDEO)
+    return failed
+}
+
+// Destroys the OpenGL context and the window, and shuts down SDL's video subsystem.
+pub fn close(w: own GlWindow) {
+    #unsafe gl_destroy_context(w.ctx)
+    #unsafe destroy_window(w.win)
+    quit_part(INIT_VIDEO)
+    #unsafe forget(own w)
+}
+
+// Shows what OpenGL drew this frame, by swapping the window's two buffers.
+pub fn swap(w: *GlWindow) { #unsafe gl_swap_window(w.win) }
+
+// The window's current size in pixels. Pass it to gl::viewport after the window is resized.
+pub fn drawable_size(w: *GlWindow) -> struct { w: int, h: int } {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
+    return struct(w = int(x), h = int(y))
+}
+
+// Reads the pending events and updates the window's input state. Returns false once the user has closed the window.
+// Presses, clicks, wheel steps and the focus-lost flag start again from empty at each call.
+// A held key that repeats does not count as a new press. At most 64 presses are kept per poll; the rest are dropped.
+pub fn poll(w: *mut GlWindow) -> bool {
+    mut w.pressed.clear()
+    set w.clicked    = 0
+    set w.wheel      = 0
+    set w.focus_lost = false
+    let open         = {
+        let mut open  = true
+        let mut event = Event.new()
+        while #unsafe poll_event(&mut event) {
+            if event_type(&event) == {
+                EVENT_QUIT     => set open = false
+                EVENT_KEY_DOWN => {
+                    if not key_repeat(&event) and (w.pressed.len() < w.pressed.cap()) {
+                        let _ = mut w.pressed.try_push(key_scancode(&event))
+                    }
+                }
+                EVENT_MOUSE_BUTTON_DOWN => {
+                    let button = button_button(&event)
+                    if (button >= 1) and (button <= 32) {
+                        set w.clicked = w.clicked | (#cast(u32, 1) << (button - 1))
+                    }
+                }
+                EVENT_MOUSE_WHEEL       => set w.wheel += int(wheel_integer_y(&event))
+                EVENT_WINDOW_FOCUS_LOST => set w.focus_lost = true
+                else                    => {}
+            }
+        }
+        open
+    }
+    let mut dx: f32 = 0.0
+    let mut dy: f32 = 0.0
+    set w.buttons  = #unsafe get_relative_mouse_state(&mut dx, &mut dy)
+    set w.mouse_dx = dx
+    set w.mouse_dy = dy
+    // SDL's state array is live and owned by SDL; keep our own copy
+    let mut key_count: i32 = 0
+    let state = #unsafe get_keyboard_state(&mut key_count)
+    for i in 0..min(int(key_count), 512) {
+        set w.keys[i] = *(#unsafe mem::at(state, i))
+    }
+    return open
+}
+
+// Is the key with this scancode (a SCANCODE_ constant) held down, as of the last poll.
+// A scancode outside the keyboard gives false.
+pub fn down(w: *GlWindow, scancode: int) -> bool {
+    if (scancode < 0) or (scancode >= 512) then return false
+    return w.keys[scancode]
+}
+
+// Was the key with this scancode (a SCANCODE_ constant) pressed since the last poll. Key repeats do not count.
+pub fn pressed(w: *GlWindow, scancode: int) -> bool {
+    if (scancode < 0) or (scancode >= 512) then return false
+    return w.pressed.contains(#cast(i32, scancode))
+}
+
+// Turns relative mouse mode on or off. When on, SDL hides the cursor and reports mouse_dx and mouse_dy motion
+// instead of positions, which suits mouse look. (capture_mouse is SDL's own SDL_CaptureMouse.)
+pub fn set_relative_mouse(w: *mut GlWindow, enabled: bool) {
+    let _ = #unsafe set_window_relative_mouse_mode(w.win, enabled)
+}
+
+// The cursor position, in window coordinates.
+pub fn mouse_position(_window: *GlWindow) -> struct { x: f32, y: f32 } {
+    let mut x: f32 = 0.0
+    let mut y: f32 = 0.0
+    #unsafe get_mouse_state(&mut x, &mut y)
+    return struct(x = x, y = y)
+}
+
+// Does the window have keyboard focus right now.
+pub fn focused(w: *GlWindow) -> bool { return ((#unsafe get_window_flags(w.win)) & WINDOW_INPUT_FOCUS) != 0 }
+
+// Sets the window title.
+// cost: allocates a NUL-terminated copy of title in allocator
+pub #alloc fn set_title(w: *GlWindow, allocator: *mut mem::Allocator, title: Str) {
+    #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
+}

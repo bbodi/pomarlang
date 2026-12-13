@@ -1,0 +1,44 @@
+// Zero-length arrays, strings, slices, maps; loops over them run zero times.
+import "std/utf8"
+
+fn total(numbers: *Array[int]) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let empty_array = Array[int].with_cap(&mut memory, 4)
+    println("len ", empty_array.len(), " cap ", empty_array.cap(), " total ", total(&empty_array))
+    let z = Array[int].with_len(&mut memory, 0)
+    println("zero len ", z.len())
+    let mut iterations = 0
+    for x in empty_array { set iterations += 1 }
+    for i, x in empty_array { set iterations += 1 }
+    println("iterations ", iterations)
+    println("last ", empty_array.last() orelse -1)
+    let empty_str = ""
+    println("str [", empty_str, "] len ", empty_str.len(), " eq ", empty_str == "")
+    println("starts ", empty_str.starts_with(""), " find ", empty_str.index_of("a") orelse -1)
+    let mut bytes = 0
+    for byte in empty_str.as_bytes() { set bytes += 1 }
+    for character in empty_str.chars() { set bytes += 1 }
+    println("bytes ", bytes)
+    let numbers     = [10, 20, 30]
+    let empty_slice = numbers.slice(1, 1)
+    println("empty slice ", empty_slice.len())
+    let whole = numbers.slice(0, 3)
+    let tail  = numbers.slice(3, 3)
+    println("slices ", whole.len(), " ", tail.len())
+    let str_tail = "abc".slice(3, 3)
+    println("str tail [", str_tail, "] ", str_tail.len())
+    let empty_map = Map[Str, int].with_cap(&mut memory, 4)
+    println("map ", empty_map.len(), " ", empty_map.has("a"))
+    println("trim [", "   ".trim(), "]")
+    let builder = String.with_cap(&mut memory, 0)
+    println("string ", builder.len())
+    println("fmt [", fmt(&mut memory, ""), "]")
+}

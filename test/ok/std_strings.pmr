@@ -1,0 +1,214 @@
+fn show(a: Array[Str]) {
+    print(a.len(), ":")
+    for part in a { print(" [", part, "]") }
+    println("")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // contains, index_of
+    println("hello".contains("ell"), " ", "hello".contains(""), " ", "".contains("a"))
+    println("hello".contains_byte(c'l'), " ", "".contains_byte(c'l'))
+    println("hello".find_byte(c'l') orelse -1, " ", "hello".find_byte(c'z') orelse -1)
+    println(
+        "abcabc".find_last("bc") orelse -1,
+        " ",
+        "abc".find_last("") orelse -1,
+        " ",
+        "abc".find_last("abcd") orelse -1,
+        " ",
+        "abc".find_last("x") orelse -1,
+    )
+    println(
+        "aaaa".count_matches("aa"),
+        " ",
+        "abc".count_matches("x"),
+        " ",
+        "abc".count_matches(""),
+        " ",
+        "".count_matches("a"),
+    )
+
+    // split_once
+    if let halves = "key=value=x".split_once("=") {
+        println("[", halves.before, "] [", halves.after, "]")
+    }
+    if let pair = "=v".split_once("=") {
+        println("[", pair.before, "] [", pair.after, "]")
+    }
+    if let pair = "k=".split_once("=") {
+        println("[", pair.before, "] [", pair.after, "]")
+    }
+    if let pair = "abc".split_once("") {
+        println("[", pair.before, "] [", pair.after, "]")
+    }
+    if let pair = "abc".split_once("=") {
+        println("found [", pair.before, "]")
+    } else {
+        println("no cut")
+    }
+    if let pair = "héllo→wörld".split_once("→") {
+        println("[", pair.before, "] [", pair.after, "]")
+    }
+
+    // trim
+    println("[", "foobar".trim_prefix("foo"), "] [", "foobar".trim_prefix("bar"), "]")
+    println("[", "foobar".trim_suffix("bar"), "] [", "foobar".trim_suffix("foo"), "]")
+    println("[", "xxhixx".trim_left("x"), "] [", "xxhixx".trim_right("x"), "] [", "xyhiyx".trim_chars("xy"), "]")
+    println("[", "xxx".trim_chars("x"), "] [", "".trim_chars("x"), "]")
+    println("[", "  \t a b \r\n".trim(), "] [", "  a ".trim_space_left(), "] [", " a  ".trim_space_right(), "]")
+    println("[", "  ".trim(), "]")
+
+    // split_whitespace, split, lines
+    show("  a  bb\tc\n d ".split_whitespace_collect(&mut memory))
+    show("".split_whitespace_collect(&mut memory))
+    show(" \t ".split_whitespace_collect(&mut memory))
+    show("a,b,,c".split_collect(&mut memory, ","))
+    show(",a,".split_collect(&mut memory, ","))
+    show("".split_collect(&mut memory, ","))
+    show("abc".split_collect(&mut memory, ","))
+    show("a--b--c".split_collect(&mut memory, "--"))
+    show("aaa".split_collect(&mut memory, "aa"))
+    show("é,ü".split_collect(&mut memory, ","))
+    for part in split_each("x:y:", ":") { print("<", part, ">") }
+    println("")
+    show("a\nb\r\nc".lines_collect(&mut memory))
+    show("a\nb\n".lines_collect(&mut memory))
+    show("a\n\nb\n\n".lines_collect(&mut memory))
+    show("".lines_collect(&mut memory))
+    show("\n".lines_collect(&mut memory))
+    show("\r\n".lines_collect(&mut memory))
+
+    // join, repeat, replace
+    let parts = "a,b,c".split_collect(&mut memory, ",")
+    println(join(parts, &mut memory, "+"), " ", join(parts, &mut memory, ""))
+    let none_parts = Array[Str].with_cap(&mut memory, 1)
+    println("[", join(none_parts, &mut memory, ","), "]")
+    let one = "solo".split_whitespace_collect(&mut memory)
+    println("[", join(one, &mut memory, ","), "]")
+    println(
+        "[",
+        "ab".repeat(&mut memory, 3),
+        "] [",
+        "ab".repeat(&mut memory, 0),
+        "] [",
+        "".repeat(&mut memory, 5),
+        "] [",
+        "é".repeat(&mut memory, 2),
+        "]",
+    )
+    println("a.b.c".replace(&mut memory, ".", "::"))
+    println("aaaa".replace(&mut memory, "aa", "b"))
+    println("abc".replace(&mut memory, "b", ""))
+    println("abc".replace(&mut memory, "x", "y"))
+    println("[", "".replace(&mut memory, "x", "y"), "]")
+    println("a.b.c.d".replace_n(&mut memory, ".", "-", 2))
+    println("a.b.c.d".replace_n(&mut memory, ".", "-", 0))
+    println("a.b.c.d".replace_n(&mut memory, ".", "-", -1))
+    println("café café".replace(&mut memory, "é", "e"))
+
+    // case
+    println("Hello, wörld 1".to_upper_ascii(&mut memory), " ", "Hello, WÖRLD 1".to_lower_ascii(&mut memory))
+    println("GoLang".equal_fold_ascii("gOlANG"), " ", "ab".equal_fold_ascii("abc"))
+    println("".equal_fold_ascii(""), " ", "a1".equal_fold_ascii("a2"))
+    println("Transfer: Chunked".contains_fold_ascii("CHUNKED"), " ", "gzip".contains_fold_ascii("chunked"), " ", "x".contains_fold_ascii(""))
+    println("xxAbC".index_of_fold_ascii("abc") orelse -1, " ", "ab".index_of_fold_ascii("abc") orelse -1, " ", "Ab".index_of_fold_ascii("aB") orelse -1)
+
+    // classes
+    println(is_space(c' '), " ", is_space(c'\n'), " ", is_space(c'a'), " ", is_space(11))
+    println(is_digit(c'0'), " ", is_digit(c'9'), " ", is_digit(c'a'), " ", is_digit(c'/'))
+    println(is_alpha(c'a'), " ", is_alpha(c'Z'), " ", is_alpha(c'1'), " ", is_alpha(200))
+    println(is_alnum(c'a'), " ", is_alnum(c'7'), " ", is_alnum(c'_'))
+    println(is_upper(c'A'), " ", is_upper(c'a'), " ", is_lower(c'a'), " ", is_lower(c'A'))
+
+    // numbers
+    println(
+        "ff".parse_int_base(16) orelse -1,
+        " ",
+        "-FF".parse_int_base(16) orelse 0,
+        " ",
+        "+101".parse_int_base(2) orelse 0,
+    )
+    println(
+        "zz".parse_int_base(36) orelse 0,
+        " ",
+        "777".parse_int_base(8) orelse 0,
+        " ",
+        "12".parse_int_base(10) orelse 0,
+    )
+    println(
+        "0x1f".parse_int_base(0) orelse 0,
+        " ",
+        "-0b11".parse_int_base(0) orelse 0,
+        " ",
+        "0o17".parse_int_base(0) orelse 0,
+    )
+    println(
+        "017".parse_int_base(0) orelse 0,
+        " ",
+        "0".parse_int_base(0) orelse -1,
+        " ",
+        "08".parse_int_base(0) orelse -1,
+    )
+    println(
+        "0x1f".parse_int_base(16) orelse -1,
+        " ",
+        "".parse_int_base(10) orelse -1,
+        " ",
+        "-".parse_int_base(10) orelse -1,
+    )
+    println(
+        "12a".parse_int_base(10) orelse -1,
+        " ",
+        "2".parse_int_base(2) orelse -1,
+        " ",
+        " 1".parse_int_base(10) orelse -1,
+    )
+    println("9223372036854775807".parse_int_base(10) orelse 0, " ", "-9223372036854775808".parse_int_base(10) orelse 0)
+    println(
+        "9223372036854775808".parse_int_base(10) orelse -1,
+        " ",
+        "-9223372036854775809".parse_int_base(10) orelse -1,
+    )
+    println("99999999999999999999999".parse_int_base(10) orelse -1, " ", "-0".parse_int_base(10) orelse -1)
+    println("18446744073709551615".parse_uint_base(10) orelse 0, " ", "ffffffffffffffff".parse_uint_base(16) orelse 0)
+    println("18446744073709551616".parse_uint_base(10) orelse 7, " ", "-1".parse_uint_base(10) orelse 7)
+    println(
+        format_int(0, &mut memory, 10),
+        " ",
+        format_int(255, &mut memory, 16),
+        " ",
+        format_int(-255, &mut memory, 2),
+        " ",
+        format_int(35, &mut memory, 36),
+    )
+    println(
+        format_int(9223372036854775807, &mut memory, 10),
+        " ",
+        format_int(-9223372036854775807 - 1, &mut memory, 10),
+    )
+    println(
+        format_int(-9223372036854775807 - 1, &mut memory, 16),
+        " ",
+        format_uint(18446744073709551615, &mut memory, 16),
+    )
+    println(
+        format_int(-123456789, &mut memory, 7).parse_int_base(7) orelse 0,
+        " ",
+        format_uint(18446744073709551615, &mut memory, 10),
+    )
+    println("true".parse_bool() orelse false, " ", "F".parse_bool() orelse true)
+    println("1".parse_bool() orelse false, " ", "TRUE".parse_bool() orelse false)
+    if let b = "yes".parse_bool() {
+        println("some ", b)
+    } else {
+        println("yes: none")
+    }
+    if let b = "".parse_bool() {
+        println("some ", b)
+    } else {
+        println("empty: none")
+    }
+}

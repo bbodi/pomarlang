@@ -1,0 +1,76 @@
+// vendor/sdl3 on SDL's dummy video and audio drivers, set here as hints: no display or sound card.
+// test/vendor_sdl.sh unsets SDL_VIDEO_DRIVER, which would win over the hints.
+import "vendor/sdl3"
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "sdl3")
+    let mut memory = mut arena.allocator()
+    #alloc window_then_audio(&mut memory, window_first = true)
+    #alloc window_then_audio(&mut memory, window_first = false)
+    #alloc failed_open(&mut memory)
+    #alloc gl_failed_open(&mut memory)
+    let mut event = sdl3::Event.new()
+    while sdl3::poll(&mut event) {}
+    println("scancodes outside the keyboard: ", sdl3::scancode_down(-1) or sdl3::scancode_down(100000))
+}
+
+// A Window and an AudioOut, closed in either order: the one left open keeps working, then SDL is all shut down.
+#alloc fn window_then_audio(memory: *mut mem::Allocator, window_first: bool) {
+    #alloc dummy_drivers(mut memory)
+    let own win   = #alloc sdl3::Window.open(mut memory, "both", 32, 24, 0) orelse err { panic(err.reason) }
+    let own audio = #alloc sdl3::AudioOut.open_audio(mut memory, 22050) orelse err {
+        sdl3::close(own win)
+        panic(err.reason)
+    }
+    let tone = [4]f32[0.0, 0.5, 0.0, -0.5]
+    if window_first {
+        sdl3::close(own win)
+        let audio_up = ((#unsafe sdl3::was_init(sdl3::INIT_AUDIO)) & sdl3::INIT_AUDIO) != 0
+        println("window closed first: audio still up ${audio_up}, takes samples ", sdl3::audio_put(&audio, tone))
+        sdl3::close_audio(own audio)
+    } else {
+        sdl3::close_audio(own audio)
+        let video_up = ((#unsafe sdl3::was_init(sdl3::INIT_VIDEO)) & sdl3::INIT_VIDEO) != 0
+        sdl3::begin_frame(&win, 10, 20, 30)
+        sdl3::fill_rect(&win, 1.0, 1.0, 8.0, 8.0)
+        sdl3::end_frame(&win)
+        let size = sdl3::size(&win)
+        println("audio closed first: video still up ${video_up}, window draws at ${size.w} x ${size.h}")
+        sdl3::close(own win)
+    }
+    println("  then SDL is shut down: ", (#unsafe sdl3::was_init(0)) == 0)
+}
+
+// A video driver that does not exist: Window.open fails with SDL's reason and leaves SDL shut down.
+#alloc fn failed_open(memory: *mut mem::Allocator) {
+    let _ = #alloc sdl3::hint(mut memory, sdl3::HINT_VIDEO_DRIVER, "no-such-driver")
+    if let win = own #alloc sdl3::Window.open(mut memory, "never", 32, 24, 0) {
+        sdl3::close(own win)
+        println("failed open: opened anyway")
+    } else failure {
+        println(
+            "failed open: reason given ${failure.reason.len() > 0}, SDL shut down ",
+            (#unsafe sdl3::was_init(0)) == 0,
+        )
+    }
+}
+
+// The dummy video driver has no OpenGL: GlWindow.open fails with SDL's reason and leaves SDL shut down.
+#alloc fn gl_failed_open(memory: *mut mem::Allocator) {
+    #alloc dummy_drivers(mut memory)
+    if let win = own #alloc sdl3::GlWindow.open(mut memory, "gl", 64, 48, hidden = true, vsync = false) {
+        sdl3::close(own win)
+        println("gl failed open: opened anyway")
+    } else failure {
+        println(
+            "gl failed open: reason given ${failure.reason.len() > 0}, SDL shut down ",
+            (#unsafe sdl3::was_init(0)) == 0,
+        )
+    }
+}
+
+// SDL forgets its hints when it shuts down, so every open that follows one sets them again.
+#alloc fn dummy_drivers(memory: *mut mem::Allocator) {
+    let _ = #alloc sdl3::hint(mut memory, sdl3::HINT_VIDEO_DRIVER, "dummy")
+    let _ = #alloc sdl3::hint(mut memory, sdl3::HINT_AUDIO_DRIVER, "dummy")
+}

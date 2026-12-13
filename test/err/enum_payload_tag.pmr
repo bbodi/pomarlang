@@ -1,0 +1,14 @@
+enum Act { Quit, SetPrio: int }
+error NotFound
+fn main() {
+    let a = Act.Quit
+    let p = Act.SetPrio(2)
+    let x = a == p                // error: Act has payloads, so no ==
+    let y = a == Act.SetPrio(2)   // error: Act has payloads, so no ==
+    let i = int(p)                // error: int(x) takes a variant without payload, not Act; #tag(x) gives the variant number
+    let j = int(Act.SetPrio(1))   // error: int(x) takes a variant without payload, not Act.SetPrio
+    let k = #cast(int, a)         // error: #cast takes a variant without payload, not Act
+    let t = #tag(5)               // error: #tag takes an enum value, not int
+    let e = #tag(NotFound)        // error: #tag takes an enum value, not NotFound
+    let s = a < Act.Quit          // error: Act has no <, add #impl(op::cmp)
+}

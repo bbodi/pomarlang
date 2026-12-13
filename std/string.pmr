@@ -1,0 +1,228 @@
+// String, the text buffer you can build and edit, and the functions that work on it.
+// This module is part of the prelude, like std/str.pmr, so it is in every program with no import.
+// String is the compiler's builtin string type: a pointer, a length and a capacity, all private to the compiler.
+// The #builtin functions are supplied by the compiler and the rest is ordinary code over them.
+// A String passes as a Str wherever a Str is wanted. as_str does the same conversion explicitly.
+
+// A text buffer with room for cap bytes, len of which are in use. The pointer, length and capacity are private.
+pub #builtin struct String
+
+// An empty String with room for cap bytes, allocated from allocator.
+// Call it as String.with_cap(mut allocator, n).
+// panics: cap is negative
+// cost: one buffer of cap bytes in allocator
+pub #builtin fn String.with_cap(allocator: *mut mem::Allocator, cap: int) -> String
+
+// An empty String over the cap bytes at pointer. Call it as #unsafe String.from_ptr(storage.ptr(), n).
+// It is meant to stay at that capacity: try_push_str fills it, and a Writer.FixedBuffer cuts what does not fit.
+// Nothing is copied, so pointer must stay valid and writable for as long as the String is used.
+// cost: O(1), no allocation
+pub #unsafe #builtin fn String.from_ptr(pointer: *u8, cap: int) -> String
+
+// An empty String with room for cap bytes, or none if allocator has no room for them or cap is negative.
+// Call it as String.try_with_cap(mut allocator, n).
+// cost: one buffer of cap bytes in allocator
+pub fn String.try_with_cap(allocator: *mut mem::Allocator, cap: int) -> ?String {
+    if cap < 0 then return none
+    if cap == 0 then return some(String.with_cap(mut allocator, 0))
+    let memory = #unsafe mem::try_alloc[u8](mut allocator, cap) orelse return
+    return some(#unsafe String.from_ptr(memory, cap))
+}
+
+// The address of the first byte, for reading only. It works on an empty String too.
+pub #builtin fn ptr(string: String) -> *u8
+
+// The number of bytes in use.
+pub #builtin fn len(string: String) -> int
+
+// The number of bytes the buffer has room for.
+pub #builtin fn cap(string: String) -> int
+
+// Adds one byte at the end. A full String first grows through allocator, to twice its capacity (at least 16).
+// The last allocation of an arena grows in place. Use try_push to add a byte without ever allocating.
+// cost: O(1) amortized; a replacement buffer in allocator when it grows
+pub #builtin fn push(string: *mut String, allocator: *mut mem::Allocator, byte: u8)
+
+// Adds the bytes of text at the end. If they do not fit, string first grows through allocator, to twice its capacity
+// or to what the bytes need, whichever is more (at least 16). The last allocation of an arena grows in place.
+// text must not be a part of string's own bytes, because a heap frees them when it replaces the buffer.
+// cost: O(len of text) amortized; a replacement buffer in allocator when it grows
+pub #builtin fn push_str(string: *mut String, allocator: *mut mem::Allocator, text: Str)
+
+// Like push_str, but it never allocates. It returns false and changes nothing when text does not fit.
+// cost: O(len of text)
+pub #builtin fn try_push_str(string: *mut String, text: Str) -> bool
+
+// The bytes in use as a Str that shares the String's buffer.
+// cost: O(1), no allocation
+pub #builtin fn as_str(string: String) -> Str
+
+// The bytes in use as a read-only Slice[u8] that shares the String's buffer, like Str's as_bytes.
+// cost: O(1), no allocation
+pub #builtin fn as_bytes(string: String) -> Slice[u8]
+
+// The code points of the String, the same as Str's chars and chars_indexed: `for codepoint in string.chars() { }`.
+pub fn chars(string: String, body: #block(codepoint: u32)) { string.as_str().chars(body) }
+pub fn chars_indexed(string: String, body: #block(offset: int, codepoint: u32)) { string.as_str().chars_indexed(body) }
+
+// Sets len to 0, so the String is empty.
+// cost: O(1)
+pub #builtin fn clear(string: *mut String)
+
+// Sets len to new_len. New bytes are zero. If new_len is beyond cap, the String first grows through allocator,
+// to new_len or twice its capacity, whichever is more.
+// panics: new_len is negative
+pub #builtin fn resize(string: *mut String, allocator: *mut mem::Allocator, new_len: int)
+
+// Like resize, but it never allocates. It returns false and changes nothing when new_len is beyond cap.
+// panics: new_len is negative
+pub #builtin fn try_resize(string: *mut String, new_len: int) -> bool
+
+// The bytes from index from up to, but not including, end, as a Str that shares the String's buffer.
+// panics: from > end, or from or end is outside 0..len
+// cost: O(1), no allocation
+pub #builtin fn slice(string: String, from: int, end: int) -> Str
+
+// Editing in place. A String edited only through these and push_str stays valid UTF-8: every offset must fall on a
+// code point boundary (0, len, or a byte that starts a code point). The text put in must not be a part of string itself.
+
+// Whether a cut at byte `offset` of text keeps every code point whole.
+fn on_boundary(text: Str, offset: int) -> bool {
+    if (offset == 0) or (offset == len(text)) then return true
+    return (text.byte_at(offset) & 0xC0) != 0x80
+}
+
+// Validate the old buffer before a growing edit can move it and invalidate an aliased source.
+fn splice_length(string: *String, from: int, end: int, text: Str) -> int {
+    let old_len = len(*string)
+    let room    = cap(*string)
+    assert((0 <= from) and (from <= end) and (end <= old_len), "String splice: range outside the text")
+    assert(
+        on_boundary(as_str(*string), from) and on_boundary(as_str(*string), end),
+        "String splice: offset inside a code point",
+    )
+    if len(text) > 0 {
+        let text_at   = #cast(int, text.ptr())
+        let buffer_at = #cast(int, (*string).ptr())
+        let apart     = (text_at + len(text) <= buffer_at) or (text_at >= buffer_at + room)
+        assert(apart, "String splice: text is a part of the String")
+    }
+    return old_len - (end - from) + len(text)
+}
+
+// Both edit forms have reserved the result's space. Shrink only after moving the tail.
+fn move_splice(string: *mut String, old_len: int, new_len: int, from: int, end: int, text: Str) {
+    let mut base = #cast(*mut u8, (*string).ptr())
+    let tail = old_len - end
+    if tail > 0 {
+        let source: *u8 = #unsafe mem::at(base, end)
+        #unsafe mem::move_bytes(mut #unsafe mem::at(mut base, from + len(text)), source, tail)
+    }
+    if len(text) > 0 {
+        #unsafe mem::move_bytes(mut #unsafe mem::at(mut base, from), text.ptr(), len(text))
+    }
+    if (new_len < old_len) and (not mut string.try_resize(new_len)) then panic("s full")
+}
+
+// Replaces the bytes from..end with text, without allocating.
+// It returns false and leaves string unchanged when the result would not fit in the capacity.
+// panics: the range is invalid, an offset is inside a code point, or text is a part of string's buffer
+// cost: O(len - end + len of text), no allocation
+pub fn try_splice(string: *mut String, from: int, end: int, text: Str) -> bool {
+    let old_len = string.len()
+    let new_len = splice_length(string, from, end, text)
+    if (new_len > old_len) and not mut string.try_resize(new_len) then return false
+    move_splice(mut string, old_len, new_len, from, end, text)
+    return true
+}
+
+// Replaces the bytes from..end with text, growing through allocator when the result does not fit.
+// panics: the range is invalid, an offset is inside a code point, or text is a part of string's buffer
+// cost: O(len + len of text) when growth moves the buffer
+pub fn splice(string: *mut String, allocator: *mut mem::Allocator, from: int, end: int, text: Str) {
+    let old_len = string.len()
+    let new_len = splice_length(string, from, end, text)
+    if new_len > old_len {
+        mut string.resize(mut allocator, new_len)
+    }
+    move_splice(mut string, old_len, new_len, from, end, text)
+}
+
+// Puts text in at byte offset and moves the rest right, as push_str does at the end. It never allocates.
+// It returns false and leaves string unchanged when the result does not fit.
+// panics: offset is outside 0..len or inside a code point, or text is a part of string
+// cost: O(len - offset + len of text), no allocation
+pub fn try_insert_str(string: *mut String, offset: int, text: Str) -> bool {
+    return try_splice(mut string, offset, offset, text)
+}
+
+// Puts text in at byte offset and moves the rest right, growing through allocator when the result does not fit.
+// panics: offset is outside 0..len or inside a code point, or text is a part of string's buffer
+// cost: O(len + len of text) when growth moves the buffer
+pub fn insert_str(string: *mut String, allocator: *mut mem::Allocator, offset: int, text: Str) {
+    mut string.splice(mut allocator, offset, offset, text)
+}
+
+// Takes out the bytes from..end and moves the rest left.
+// panics: from > end, or from or end is outside 0..len or inside a code point
+// cost: O(len - end), no allocation
+pub fn remove_range(string: *mut String, from: int, end: int) { assert(mut string.try_splice(from, end, "")) }
+
+// Keeps only the first new_len bytes.
+// panics: new_len is outside 0..len or inside a code point
+// cost: O(1), no allocation
+pub fn truncate(string: *mut String, new_len: int) { mut string.remove_range(new_len, string.len()) }
+
+// ---- Writer: where printed text goes ----
+
+// A Writer is where printed text goes: a String buffer, stdout or stderr.
+// fmt, println and eprintln make a Writer and print every value into it. Builtin types print as the compiler
+// knows them. A struct or enum prints through the `pub #impl(core::fmt) fn format(x: T, w: *mut Writer)` that its
+// module declares. Such a function writes with put_str, or with write(mut w, x) for any value that can print.
+pub struct Buffer { pub value: String, pub allocator: *mut mem::Allocator }
+// A destination for formatted output: a growable buffer, stdout, stderr or a fixed buffer.
+pub enum Writer {
+    Buffer: Buffer,
+    Stdout,
+    Stderr,
+    FixedBuffer: String,   // truncates writes at capacity; never allocates
+}
+
+// the runtime's, over the Writer's bytes: an enum cannot cross to C, its address can
+#link("rt_w_bytes") extern fn rt_w_bytes(w: *mut u8, p: *u8, n: int)
+#link("rt_w_f64")   extern fn rt_w_f64(w: *mut u8, v: f64, prec: int)
+#link("rt_w_hex")   extern fn rt_w_hex(w: *mut u8, v: u64)
+
+// Writes the bytes of text to w: appends them to a buffer, or writes them to stdout or stderr.
+// A full Buffer grows through its allocator. A FixedBuffer cuts the text at its capacity.
+// cost: O(len of text); when a Buffer grows in an arena, the old buffers stay in the arena
+pub fn put_str(w: *mut Writer, text: Str) { #unsafe rt_w_bytes(mut #cast(*mut u8, w), text.ptr(), text.len()) }
+
+// A float that prints with a fixed number of digits after the point: println("took ", Fixed.from(ms, 2), "ms").
+// At most 300 digits are printed.
+pub struct Fixed { value: f64, digits: int }
+pub fn Fixed.from(value: f64, digits: int) -> Fixed { return Fixed(value = value, digits = digits) }
+pub #impl(core::fmt) fn format(x: Fixed, w: *mut Writer) {
+    #unsafe rt_w_f64(mut #cast(*mut u8, w), x.value, if x.digits < 0 then 0 else x.digits)
+}
+
+// An integer of any type that prints in hex with a 0x prefix: println("id ", Hex.from(id)).
+// A pointer prints this way without Hex.
+pub struct Hex { value: u64 }
+pub fn Hex.from[T](value: T) -> Hex { return Hex(value = #cast(u64, value)) }
+pub #impl(core::fmt) fn format(x: Hex, w: *mut Writer) { #unsafe rt_w_hex(mut #cast(*mut u8, w), x.value) }
+
+// Raises the capacity to cap, allocating through allocator, so that later pushes need not grow the String.
+// cost: one replacement buffer in allocator when cap is larger than the current capacity
+pub #builtin fn grow(string: *mut String, allocator: *mut mem::Allocator, cap: int)
+
+// Gives string's buffer back to allocator. string must have been allocated by it.
+pub fn free(string: String, allocator: *mut mem::Allocator, loc: SourceCodeLocation = #caller_location) {
+    mem::free_bytes(mut allocator, mut #cast(*mut u8, string.ptr()), loc = loc)
+}
+// Adds one byte at the end without allocating. It returns false and changes nothing when the String is full.
+pub #builtin fn try_push(string: *mut String, byte: u8) -> bool
+
+// The text that println would print for values, without the newline, as a new String.
+// cost: the resulting String in allocator; when allocator is an arena, buffers replaced while it grew stay in the arena
+pub #builtin fn fmt(allocator: *mut mem::Allocator, values: ...) -> String

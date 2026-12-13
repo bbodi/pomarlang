@@ -1,0 +1,74 @@
+// two ?T compare: equal when both are none, or both hold values equal by T's own ==, op::eq included
+enum State  { Idle, Running }
+enum Shape  { Dot, Circle { radius: int } }
+struct File { id: int, name: Str }
+// two files are the same file when their ids are: the name is left out on purpose
+#impl(op::eq) fn equals(left: File, right: File)   -> bool { return left.id == right.id }
+#impl(op::eq) fn equals(left: Shape, right: Shape) -> bool { return #tag(left) == #tag(right) }
+
+fn same[T](left: ?T, right: ?T) -> bool { return left == right }
+
+fn row(label: Str, both_none: bool, none_some: bool, some_none: bool, equal: bool, different: bool) {
+    println("${label}: ${both_none} ${none_some} ${some_none} ${equal} ${different}")
+}
+
+fn main() {
+    let no_int: ?int = none
+    let one: ?int    = some(1)
+    row("int", no_int == no_int, no_int == one, one == no_int, one == some(1), one == some(2))
+    row("int !=", no_int != no_int, no_int != one, one != no_int, one != some(1), some(2) != one)
+    let no_word: ?Str    = none
+    let word: ?Str       = some("run")
+    let other_word: ?Str = some("ran")
+    row("Str", no_word == no_word, no_word == word, word == no_word, word == some("run"), word == other_word)
+    let no_state: ?State = none
+    let running: ?State  = some(State.Running)
+    let idle: ?State     = some(State.Idle)
+    row(
+        "enum",
+        no_state == no_state,
+        no_state == running,
+        running == no_state,
+        running == some(State.Running),
+        running == idle,
+    )
+    let no_file: ?File    = none
+    let file: ?File       = some(File(id = 1, name = "a"))
+    let renamed: ?File    = some(File(id = 1, name = "b"))
+    let other_file: ?File = some(File(id = 2, name = "a"))
+    row("op::eq", no_file == no_file, no_file == file, file == no_file, file == renamed, file == other_file)
+    row(
+        "op::eq some",
+        file == some(File(id = 1, name = "c")),
+        some(File(id = 2, name = "a")) == file,
+        no_file != some(File(id = 1, name = "a")),
+        file != renamed,
+        file != other_file,
+    )
+    let dot: ?Shape    = some(Shape.Dot)
+    let circle: ?Shape = some(Shape.Circle(radius = 1))
+    let bigger: ?Shape = some(Shape.Circle(radius = 2))
+    row(
+        "enum op::eq",
+        dot == dot,
+        dot == circle,
+        circle == some(Shape.Circle(radius = 9)),
+        circle == bigger,
+        dot == some(Shape.Dot),
+    )
+    let first              = 1
+    let second             = 1
+    let no_place: ?*int    = none
+    let place: ?*int       = some(&first)
+    let same_place: ?*int  = some(&first)
+    let other_place: ?*int = some(&second)
+    row("?*T", no_place == no_place, no_place == place, place == no_place, place == same_place, place == other_place)
+    row(
+        "generic",
+        same(no_int, no_int),
+        same(one, some(1)),
+        same(file, renamed),
+        same(file, other_file),
+        same(word, no_word),
+    )
+}

@@ -1,0 +1,13 @@
+// imported by private_op.pmr
+pub error Fielded { path: Str }
+#impl(core::fmt) fn format(fault: Fielded, w: *mut Writer) { mut w.write("bad path ${fault.path}") }
+#impl(op::eq) fn equals(left: Fielded, right: Fielded) -> bool { return left.path == right.path }
+pub struct Point { x: int }
+pub #impl(core::fmt) fn format(point: Point, w: *mut Writer) { mut w.write("P${point.x}") }
+// a private type and a function that only starts with op_: quiet
+struct Hidden { x: int }
+#impl(core::fmt) fn format(hidden: Hidden, w: *mut Writer) { mut w.write("H${hidden.x}") }
+fn op_name(point: Point) -> int { return point.x }
+pub fn Fielded.make() -> Fielded { return Fielded(path = "/x") }
+pub fn Point.make() -> Point { return Point(x = 1) }
+pub fn hidden() { println(Hidden(x = 2), " ", op_name(Point.make()), " ", Fielded.make() == Fielded.make()) }

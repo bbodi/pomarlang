@@ -1,0 +1,47 @@
+// A narrowed local has the variant's type, so no write changes its variant; a let mut with a kept pointer does not narrow.
+enum K { A: int, B: Str }
+struct Box { p: *mut K }
+
+fn reset(k: *mut K) { set *k = K.B("x") }
+fn with(k: *mut K, body: #block()) { body() }
+
+fn writes() {
+    let mut k = K.A(1)
+    if k as K.A {
+        set k = K.B("y")   // error: expected K.A, found K.B
+        reset(&mut k)      // error: expected *mut K, found *mut K.A
+        set k.value = 2
+        set k       = K.A(3)
+    }
+}
+
+fn kept() {
+    let mut a = K.A(1)
+    let mut p = &mut a
+    if a as K.A {
+        set *p = K.B("z")
+        println(a.value)
+    }                                              // error: a is let mut and a pointer into it is kept (line 20), which could change it while narrowed; narrow a copy: if let c = a as ...
+    let mut c = K.A(1)
+    let x = Box(p = &mut c)
+    if c as K.{ A => println(c.value), B => {} }   // error: c is let mut and a pointer into it is kept (line 26)
+    let mut d = K.A(1)
+    with(
+        &mut d,
+        {
+            if d as K.A {
+                println(d.value)
+            }
+        },
+    )   // error: d is let mut and a pointer into it is kept (line 29)
+    let mut e = K.A(1)
+    loop {
+        if e as K.A {
+            println(e.value)
+        }   // error: e is let mut and a pointer into it is kept (line 42)
+        let mut r = &mut e
+        break
+    }
+}
+
+fn main() {}

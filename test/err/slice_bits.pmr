@@ -1,0 +1,19 @@
+// writes through a read-only view, however it is held, and the conversions that would make one writable
+fn fill_all(mut xs: []mut int, v: int) { for mut p in mut xs { set *p = v } }
+fn by_long(xs: *mut Slice[int]) { set xs[0] = 2 }   // error: xs is a *mut Slice[int]: its elements are read-only
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(mem::MB)
+    let mut al    = mut arena.allocator()
+    let mut a     = Array[int].with_len(&mut al, 4)
+    let mut r     = a.slice(0, 2)
+    set r[0] = 1                         // error: r is a Slice[int]: its elements are read-only
+    fill_all(&mut r, 3)                  // error: fill_all takes []mut int, and r is a Slice[int]: its elements are read-only
+    for mut p in &mut r { set *p = 1 }   // error: for mut cannot write into Slice[int]: its elements are read-only
+    let s: Slice[int, mut] = a           // error: expected Slice[int, mut], found Array[int]: a writable view of all of it is &mut a, of a part mut a.slice(i, j)
+    let w                  = mut a.slice(0, 2)
+    set w[0]               = 1           // error: w is not let mut
+    let mut v: Slice[int, mut] = r       // error: expected Slice[int, mut], found Slice[int]
+    let q: *mut int        = r.ptr       // error: *T does not convert to *mut T
+    let n: Slice[int, int] = r           // error: is a mutability
+    let mut p = &mut r[1]                // error: cannot take &mut of a read-only place
+}

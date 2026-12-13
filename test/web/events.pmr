@@ -1,0 +1,101 @@
+// Run by test/web.sh in test/web/fake.mjs: the frame loop and the event ring as a browser drives them.
+import "std/web"
+import "std/os"
+
+#link("test_lib_len") extern fn test_lib_len(p: *u8, n: int) -> int
+
+fn show(event: web::Event, allocator: *mut mem::Allocator) {
+    if event as web::Event.{
+        Key         => println("key ", event.code, " down ", event.down, " mods ", event.mods)
+        MouseMove   => println("move ", event.x, " ", event.y)
+        MouseButton => println("button ", event.button, " down ", event.down, " at ", event.x, " ", event.y)
+        Wheel       => println("wheel ", event.dx, " ", event.dy)
+        Touch       => {
+            println(
+                "touch ",
+                event.id,
+                " ",
+                if event.phase == web::TouchPhase.Start {
+                    "start"
+                } else if event.phase == web::TouchPhase.Move {
+                    "move"
+                } else {
+                    "end"
+                },
+                " at ",
+                event.x,
+                " ",
+                event.y,
+            )
+        }
+        Resize => println("resize ", event.w, " ", event.h)
+        Focus  => println("focus ", event.value)
+        Text   => println("text ", event.value)
+        Paste  => {
+            let text = event.value.text(mut allocator) orelse panic("lost the pasted text")
+            println("paste ", event.value.bytes, " bytes: ", text, ", again: ", event.value.text(mut allocator) == none)
+        }
+    }
+}
+
+struct Frames { frame_no: int }
+
+fn frame(frame_state: *mut Frames, allocator: *mut mem::Allocator, elapsed: f64) -> bool {
+    set frame_state.frame_no += 1
+    let mut count = 0
+    loop {
+        let event = web::Event.poll() orelse break
+        if frame_state.frame_no < 3 {
+            show(event, mut allocator)
+        }
+        set count += 1
+    }
+    let size = web::Size.canvas()
+    println(
+        "frame ",
+        frame_state.frame_no,
+        " dt ",
+        Fixed.from(elapsed, 3),
+        ": ",
+        count,
+        " events, canvas ",
+        size.w,
+        "x",
+        size.h,
+        " at ",
+        web::scale(),
+    )
+    if frame_state.frame_no == 3 {
+        // what main wrote to the file is still there
+        let b = os::read_file(mut allocator, "data/written.txt") orelse panic("lost the written file")
+        println("written: ", Str.from_bytes(b))
+    }
+    return frame_state.frame_no < 4
+}
+
+#alloc fn main() {
+    let mut setup_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "setup")
+    let mut setup        = mut setup_arena.allocator()
+    let mut frames_arena = #alloc mem::Arena.create(1 * mem::MB, name = "frames")
+    let frames = mut frames_arena.allocator()
+    let hi     = "from pomarlang"
+    println("lib returned ", #unsafe test_lib_len(hi.ptr(), hi.len()))
+    let a = os::args()
+    println("args ", len(a), " ", a[0])
+    let b = os::read_file(&mut setup, "data/hello.txt") orelse panic("no preloaded file")
+    print(Str.from_bytes(b))
+    if let contents = os::read_file(&mut setup, "data/missing.txt") {
+        println("read a missing file")
+    } else failure {
+        println("missing file: not found")
+    }
+    os::write_file("data/written.txt", "kept") orelse panic("cannot write")
+    // the page's services, which fake.mjs prints
+    web::set_title("events")
+    web::set_cursor(web::Cursor.Text)
+    web::set_cursor(web::Cursor.RowResize)
+    web::clipboard_write("copied ő")
+    println("prefers dark ", web::prefers_dark())
+    let mut frame_state = Frames(frame_no = 0)
+    #alloc web::run(&mut frame_state, &mut frames_arena, frame)
+}

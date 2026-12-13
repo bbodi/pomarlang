@@ -1,0 +1,41 @@
+import "std/build"
+import "std/thread"
+
+struct TestWorkers {
+    mutex:   thread::Mutex,
+    changed: thread::Condvar,
+    ready:   thread::AtomicBool,
+    count:   thread::AtomicInt,
+    group:   thread::WaitGroup,
+}
+
+fn counted_work(workers: *TestWorkers) -> int {
+    let own guard = workers.mutex.lock()
+    while not workers.ready.load() { workers.changed.wait(&guard) }
+    workers.count.store(workers.count.load() + 1)
+    thread::unlock(own guard)
+    workers.group.done()
+    return 0
+}
+
+#alloc fn main() {
+    let workers = TestWorkers(
+        mutex   = thread::Mutex(),
+        changed = thread::Condvar(),
+        ready   = thread::AtomicBool(build::WASM),
+        count   = thread::AtomicInt(0),
+        group   = thread::WaitGroup(),
+    )
+    workers.group.add(4)
+    let mut arena  = #alloc mem::Arena.create(65536, name = "workers")
+    let mut memory = mut arena.allocator()
+    let own jobs   = Array[own thread::Thread[int]].with_cap(&mut memory, 4)
+    for i in 0..4 { mut jobs.push(&mut memory, own #alloc thread::spawn(counted_work, &workers)) }
+    let own guard = workers.mutex.lock()
+    workers.ready.store(true)
+    workers.changed.notify_all()
+    thread::unlock(own guard)
+    workers.group.wait()
+    println(workers.count.load(), " finished")
+    for job in consume(own jobs) { thread::join(own job) }
+}

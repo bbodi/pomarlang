@@ -1,0 +1,653 @@
+// The bytes show writes for the terminal's own capabilities, and the events it reads for them.
+
+#alloc fn test_inline_reserves_rows_and_moves_relative() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "inline")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 8, inline_height = some(3))
+    assert((terminal.w == 10) and (terminal.h == 3))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(frame.area.h == 3)
+    put(&mut frame, 0, 0, "ab")
+    put(&mut frame, 2, 2, "c")
+    show(&mut frame)
+    // room made with newlines, back up to the top, cleared below, the cursor's place asked for, then every cell; no
+    // alternate screen
+    let reserved = "\x1b[?2026h\x1b[0m\r\n\n\x1b[2A\x1b[1G\x1b[J\x1b[6n"
+    let cells    = "\x1b[1G\x1b[0mab        \x1b[1B\x1b[1G          \x1b[1B\x1b[1G  c       \x1b[0m\x1b[?2026l"
+    assert(output(&terminal) == fmt(&mut memory, reserved, cells))
+    assert(dump(&terminal, &mut memory) == "ab\n\n  c")
+    // later frames move from the row the cursor was left on, and reserve nothing
+    let mut next = Frame(&mut memory, &mut terminal)
+    put(&mut next, 0, 0, "ab")
+    put(&mut next, 1, 1, "d")
+    show(&mut next)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[1A\x1b[2G\x1b[0md\x1b[1B\x1b[3G \x1b[0m\x1b[?2026l")
+    // close leaves the cursor at the start of the line below the rows
+    let mut last = Frame(&mut memory, &mut terminal)
+    put(&mut last, 0, 1, "e")
+    show(&mut last)
+    park(&mut terminal)
+    assert(output(&terminal) == "\x1b[1B\r\n")
+    close(own terminal)
+}
+
+#alloc fn test_inline_fits_a_short_screen_and_redraws_in_place() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "inline resize")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 2, inline_height = some(4))
+    assert(terminal.h == 2)
+    set_size(&mut terminal, &mut memory, 12, 30)
+    assert((terminal.w == 12) and (terminal.h == 4))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    show(&mut frame)
+    let mut again = Frame(&mut memory, &mut terminal)
+    show(&mut again)
+    set_size(&mut terminal, &mut memory, 8, 30)
+    let mut resized = Frame(&mut memory, &mut terminal)
+    show(&mut resized)
+    // a redraw clears from the viewport's top down, never the whole screen
+    let cleared = "\x1b[?2026h\x1b[0m\x1b[3A\x1b[1G\x1b[J\x1b[6n"
+    let cells   = "\x1b[1G\x1b[0m        \x1b[1B\x1b[1G        \x1b[1B\x1b[1G        \x1b[1B\x1b[1G        \x1b[0m\x1b[?2026l"
+    assert(output(&terminal) == fmt(&mut memory, cleared, cells))
+    close(own terminal)
+}
+
+#alloc fn test_inline_mouse_rows_count_from_the_reported_top() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "inline mouse")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 24, inline_height = some(3))
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    // a click before the terminal said where the rows are is dropped; the report itself is no event
+    feed(&mut terminal, "\x1b[<0;2;9M\x1b[8;1R\x1b[<0;2;9M\x1b[<0;2;7M")
+    let event = Event.next(&mut memory, &mut terminal, none) orelse panic("no click")
+    if event as Event.Mouse {
+        assert((event.x == 1) and (event.y == 1))
+    } else {
+        panic("not a click")
+    }
+    // the click above the rows is dropped too
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+#alloc fn test_cursor_shape_is_written_when_it_changes() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "cursor shape")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    let mut bar = Frame(&mut memory, &mut terminal)
+    cursor_shape(&mut bar, CursorShape.Bar, blink = true)
+    cursor(&mut bar, 1, 0)
+    show(&mut bar)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[5 q\x1b[1;2H\x1b[?25h\x1b[?2026l")
+    let mut same = Frame(&mut memory, &mut terminal)
+    cursor_shape(&mut same, CursorShape.Bar, blink = true)
+    cursor(&mut same, 1, 0)
+    show(&mut same)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[1;2H\x1b[?2026l")
+    let mut block = Frame(&mut memory, &mut terminal)
+    cursor_shape(&mut block, CursorShape.Block)
+    cursor(&mut block, 1, 0)
+    show(&mut block)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[2 q\x1b[1;2H\x1b[?2026l")
+    // a frame that sets no shape gives the terminal its own back
+    let mut plain = Frame(&mut memory, &mut terminal)
+    show(&mut plain)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[0 q\x1b[?25l\x1b[?2026l")
+    close(own terminal)
+}
+
+#alloc fn test_underline_styles_and_colors() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "underline")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 1)
+    let curly = Style().underline(kind = UnderlineStyle.Curly)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    put(&mut frame, 0, 0, "a", style = Style().underline())
+    put(&mut frame, 1, 0, "b", style = curly)
+    put(&mut frame, 2, 0, "c", style = curly.underline_color(rgb(1, 2, 3)))
+    put(&mut frame, 3, 0, "d", style = Style().underline(kind = UnderlineStyle.Double).underline_color(RED))
+    put(&mut frame, 4, 0, "e", style = Style().underline(kind = UnderlineStyle.Double))
+    put(&mut frame, 5, 0, "f")
+    show(&mut frame)
+    // Attr.Underline alone is still SGR 4; a kind that changes is written again, a color that goes is 59
+    let changes = "\x1b[0;4ma\x1b[4:3mb\x1b[58:2::1:2:3mc\x1b[4:2;58:5:1md\x1b[59me\x1b[0mf\x1b[0m"
+    assert(output(&terminal) == fmt(&mut memory, "\x1b[?2026h\x1b[0m\x1b[2J\x1b[1;1H", changes, "\x1b[?2026l"))
+    close(own terminal)
+}
+
+// what show writes for one dotted, red-underlined cell with colors
+fn underline_in(allocator: *mut mem::Allocator, terminal: *mut Terminal, colors: Colors) -> Str {
+    use_colors(mut terminal, colors)
+    let mut frame = Frame(mut allocator, mut terminal)
+    put(&mut frame, 0, 0, "a", style = Style().underline(kind = UnderlineStyle.Dotted).underline_color(rgb(255, 0, 0)))
+    show(&mut frame)
+    return output(terminal)
+}
+
+#alloc fn test_underline_color_in_every_color_depth() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "underline colors")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1)
+    let start    = "\x1b[?2026h\x1b[0m\x1b[2J\x1b[1;1H"
+    let rgb_cell = underline_in(&mut memory, &mut terminal, Colors.Rgb)
+    assert(rgb_cell == fmt(&mut memory, start, "\x1b[0;4:4;58:2::255:0:0ma\x1b[0m\x1b[?2026l"))
+    let palette_cell = underline_in(&mut memory, &mut terminal, Colors.Ansi256)
+    assert(palette_cell == fmt(&mut memory, start, "\x1b[0;4:4;58:5:196ma\x1b[0m\x1b[?2026l"))
+    // 16 colors have no underline color, and no colors none
+    let ansi16_cell = underline_in(&mut memory, &mut terminal, Colors.Ansi16)
+    assert(ansi16_cell == fmt(&mut memory, start, "\x1b[0;4:4ma\x1b[0m\x1b[?2026l"))
+    let mono_cell = underline_in(&mut memory, &mut terminal, Colors.Mono)
+    assert(mono_cell == fmt(&mut memory, start, "\x1b[0;4:4ma\x1b[0m\x1b[?2026l"))
+    close(own terminal)
+}
+
+#alloc fn test_links_go_around_their_cells() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "links")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    put(&mut frame, 0, 0, "ab", style = Style().linked(&mut frame, "http://é\x00\x07\x1b\x7fx"))
+    put(&mut frame, 2, 0, "c")
+    show(&mut frame)
+    let cells = "\x1b[1;1H\x1b[0m\x1b]8;;http://éx\x1b\\ab\x1b]8;;\x1b\\c\x1b[0m"
+    assert(output(&terminal) == fmt(&mut memory, "\x1b[?2026h\x1b[0m\x1b[2J", cells, "\x1b[?2026l"))
+    // the same link the next frame is the same id: nothing to write
+    let mut same = Frame(&mut memory, &mut terminal)
+    put(&mut same, 0, 0, "ab", style = Style().linked(&mut same, "http://é\x00\x07\x1b\x7fx"))
+    put(&mut same, 2, 0, "c")
+    show(&mut same)
+    assert(output(&terminal) == "")
+    // another url on the same text rewrites it, and the link is closed at the end of what show writes
+    let mut other = Frame(&mut memory, &mut terminal)
+    put(&mut other, 0, 0, "ab", style = Style().linked(&mut other, "http://y"))
+    put(&mut other, 2, 0, "c")
+    show(&mut other)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[1;1H\x1b[0m\x1b]8;;http://y\x1b\\ab\x1b]8;;\x1b\\\x1b[0m\x1b[?2026l")
+    close(own terminal)
+}
+
+#alloc fn test_a_full_link_table_starts_over_next_frame() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "full links")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    for i in 0..LINK_MAX {
+        let style = Style().linked(&mut frame, fmt(&mut memory, "http://h/${i}"))
+        assert(int(style.link) == (i + 1))
+    }
+    assert(Style().linked(&mut frame, "http://h/0").link == 1)
+    assert(Style().linked(&mut frame, "http://one-too-many").link == 0)
+    show(&mut frame)
+    let mut next = Frame(&mut memory, &mut terminal)
+    assert(terminal.link_ends.len() == 0)
+    assert(Style().linked(&mut next, "http://one-too-many").link == 1)
+    show(&mut next)
+    close(own terminal)
+}
+
+#alloc fn test_title_bell_and_clipboard() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "osc")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    // the first title saves the terminal's own; control characters are left out
+    let mut titled = Frame(&mut memory, &mut terminal)
+    set_title(&mut titled, "hi\x07")
+    show(&mut titled)
+    assert(output(&terminal) == "\x1b[22;2t\x1b]2;hi\x1b\\")
+    let mut same = Frame(&mut memory, &mut terminal)
+    set_title(&mut same, "hi\x07")
+    show(&mut same)
+    assert(output(&terminal) == "")
+    let mut renamed = Frame(&mut memory, &mut terminal)
+    set_title(&mut renamed, "yo")
+    bell(&mut renamed)
+    set_clipboard(&mut renamed, &mut memory, "hi")
+    show(&mut renamed)
+    assert(output(&terminal) == "\x1b]2;yo\x1b\\\x07\x1b]52;c;aGk=\x1b\\")
+    close(own terminal)
+}
+
+// what a focus event says, none for any other
+fn focus_of(event: ?Event) -> ?bool {
+    let got = event orelse return none
+    if got as Event.Focus then return some(got.value)
+    return none
+}
+
+#alloc fn test_focus_events() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "focus")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    feed(&mut terminal, "\x1b[I\x1b[Ox")
+    assert(focus_of(Event.next(&mut memory, &mut terminal, none)) == some(true))
+    assert(focus_of(Event.next(&mut memory, &mut terminal, none)) == some(false))
+    let key = Event.next(&mut memory, &mut terminal, none) orelse panic("no key")
+    assert(key as Event.Key)
+    close(own terminal)
+}
+
+#alloc fn test_a_cluster_at_the_same_pool_place_with_other_text_is_written() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "same place")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    put(&mut first, 0, 0, "👍🏽")
+    show(&mut first)
+    // both sit first in their pool, so the two rows have the same bytes
+    let mut next = Frame(&mut memory, &mut terminal)
+    put(&mut next, 0, 0, "👍🏿")
+    show(&mut next)
+    assert(output(&terminal).contains("👍🏿"))
+    close(own terminal)
+}
+
+#alloc fn test_a_cluster_at_another_pool_place_with_the_same_text_is_not_written() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "other place")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    put(&mut first, 0, 0, "👍🏽")
+    put(&mut first, 2, 0, "👍🏿")
+    show(&mut first)
+    let mut swapped = Frame(&mut memory, &mut terminal)
+    put(&mut swapped, 2, 0, "👍🏿")
+    put(&mut swapped, 0, 0, "👍🏽")
+    show(&mut swapped)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_a_trail_stamp_alone_writes_nothing() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "trail stamp")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 2)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    put(&mut first, 0, 0, "ab")
+    put(&mut first, 0, 1, "cd")
+    show(&mut first)
+    let mut stamped = Frame(&mut memory, &mut terminal)
+    put(&mut stamped, 0, 0, "ab")
+    put(&mut stamped, 0, 1, "cd")
+    set terminal.back[1].trail_stamp = 7
+    show(&mut stamped)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_redraw_writes_rows_that_did_not_change() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "redraw rows")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 2)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    put(&mut first, 0, 0, "ab")
+    put(&mut first, 0, 1, "cd")
+    show(&mut first)
+    let mut again = Frame(&mut memory, &mut terminal)
+    put(&mut again, 0, 0, "ab")
+    put(&mut again, 0, 1, "cd")
+    redraw(&mut terminal)
+    show(&mut again)
+    assert(output(&terminal).contains("ab") and output(&terminal).contains("cd"))
+    close(own terminal)
+}
+
+fn test_a_cell_stays_small() {
+    // the cost lines of Terminal.open and Terminal.headless count on it
+    assert(#sizeof(Cell) == 20)
+}
+
+// the frame that bytes, fed to a terminal past its first frame, wake
+fn Frame.after(allocator: *mut mem::Allocator, terminal: *mut Terminal, bytes: Str) -> Frame {
+    feed(mut terminal, bytes)
+    return Frame(mut allocator, mut terminal)
+}
+
+#alloc fn test_kitty_keys_come_apart() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "kitty keys")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    let mut shift_enter = Frame.after(&mut memory, &mut terminal, "\x1b[13;2u")
+    assert(not pressed(&mut shift_enter, Key.Enter))
+    assert(pressed(&mut shift_enter, Key.Enter, shift = true))
+    let mut ctrl_i = Frame.after(&mut memory, &mut terminal, "\x1b[105;5u")
+    assert(not pressed(&mut ctrl_i, Key.Tab))
+    assert(pressed(&mut ctrl_i, Key.I, ctrl = true))
+    let mut tab = Frame.after(&mut memory, &mut terminal, "\t")
+    assert(pressed(&mut tab, Key.Tab))
+    let mut ctrl_m = Frame.after(&mut memory, &mut terminal, "\x1b[109;5u")
+    assert(not pressed(&mut ctrl_m, Key.Enter))
+    assert(pressed(&mut ctrl_m, Key.M, ctrl = true))
+    let mut redo = Frame.after(&mut memory, &mut terminal, "\x1b[122;6u")
+    assert(pressed(&mut redo, Key.Z, ctrl = true, shift = true))
+    // esc as kitty sends it is whole at once; alt+key and caps lock (64) too
+    let mut esc = Frame.after(&mut memory, &mut terminal, "\x1b[27u")
+    assert(pressed(&mut esc, Key.Esc))
+    let mut alt_x = Frame.after(&mut memory, &mut terminal, "\x1b[120;3u")
+    assert(pressed(&mut alt_x, Key.X, alt = true))
+    let mut caps_a = Frame.after(&mut memory, &mut terminal, "\x1b[97;65u")
+    assert(pressed(&mut caps_a, Key.A))
+    // the keypad's private-use numbers are the keys they stand for; a media key is no event
+    let mut keypad_enter = Frame.after(&mut memory, &mut terminal, "\x1b[57414u")
+    assert(pressed(&mut keypad_enter, Key.Enter))
+    let mut keypad_seven = Frame.after(&mut memory, &mut terminal, "\x1b[57406u")
+    assert(typed(&mut keypad_seven) == some(u32(c'7')))
+    let mut keypad_up = Frame.after(&mut memory, &mut terminal, "\x1b[57419;5u")
+    assert(pressed(&mut keypad_up, Key.Up, ctrl = true))
+    feed(&mut terminal, "\x1b[57428u")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    // a release is no press
+    feed(&mut terminal, "\x1b[97;1:3u")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+#alloc fn test_catch_up_skips_shows_while_input_waits() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "catch up")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1, catch_up = true)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    feed(&mut terminal, "ab")
+    // a's frame: b waits, so nothing is written and the screen keeps the frame before
+    let mut on_a = Frame(&mut memory, &mut terminal)
+    assert(pending(&mut on_a))
+    put(&mut on_a, 0, 0, "a")
+    show(&mut on_a)
+    assert(output(&terminal) == "")
+    assert(dump(&terminal, &mut memory) == "")
+    // b's frame is the last: it is written, against what the screen really shows
+    let mut on_b = Frame(&mut memory, &mut terminal)
+    assert(not pending(&mut on_b))
+    put(&mut on_b, 0, 0, "b")
+    show(&mut on_b)
+    assert(output(&terminal) == "\x1b[?2026h\x1b[1;1H\x1b[0mb\x1b[0m\x1b[?2026l")
+    assert(dump(&terminal, &mut memory) == "b")
+    close(own terminal)
+}
+
+#alloc fn test_catch_up_never_skips_the_first_frame() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "catch up first")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1, catch_up = true)
+    // an answer to a query waits before anything is drawn: the blank screen still gets the frame
+    feed(&mut terminal, "a")
+    let mut first = Frame(&mut memory, &mut terminal)
+    assert(pending(&mut first))
+    put(&mut first, 0, 0, "x")
+    show(&mut first)
+    assert(dump(&terminal, &mut memory) == "x")
+    assert(terminal.skipped == 0)
+    close(own terminal)
+}
+
+#alloc fn test_catch_up_still_shows_every_few_frames() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "catch up limit")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1, catch_up = true)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    feed(&mut terminal, "0123456789")
+    let shown = {
+        let mut shown = 0
+        for i in 0..10 {
+            let mut frame = Frame(&mut memory, &mut terminal)
+            put(&mut frame, 0, 0, fmt(&mut memory, "${i}"))
+            show(&mut frame)
+            if output(&terminal) != "" {
+                set shown += 1
+            }
+        }
+        shown
+    }
+    // the ninth frame is written though input waits, and the tenth because none does
+    assert(shown == 2)
+    close(own terminal)
+}
+
+// the kind and x of a mouse event, as "drag 4"
+fn describe_mouse(allocator: *mut mem::Allocator, event: ?Event) -> Str {
+    let got = event orelse return "none"
+    if got as Event.Mouse {
+        let kind = if got.kind == MouseKind.Drag then "drag" else if got.kind == MouseKind.Move then "move" else "other"
+        return fmt(mut allocator, "${kind} ${got.x}")
+    }
+    return "not mouse"
+}
+
+#alloc fn test_catch_up_keeps_the_last_of_a_run_of_drags() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "coalesce")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5, catch_up = true)
+    // three drags, a move, two moves with shift (another run), then a key
+    feed(&mut terminal, "\x1b[<32;2;1M\x1b[<32;3;1M\x1b[<32;4;1M\x1b[<35;5;1M\x1b[<39;6;1M\x1b[<39;7;1Mq")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "drag 3")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "move 4")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "move 6")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "not mouse")
+    close(own terminal)
+}
+
+#alloc fn test_without_catch_up_every_drag_comes() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "no coalesce")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    feed(&mut terminal, "\x1b[<32;2;1M\x1b[<32;3;1M")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "drag 1")
+    assert(describe_mouse(&mut memory, Event.next(&mut memory, &mut terminal, none)) == "drag 2")
+    close(own terminal)
+}
+
+#alloc fn test_skipped_show_still_paces_an_animation() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "skipped animation")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(
+        &mut memory,
+        3,
+        1,
+        max_width     = 3,
+        max_height    = 1,
+        inline_height = some(1),
+        catch_up      = true,
+    )
+    let mut first = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    feed(&mut terminal, "a\x1b[1;1R")
+    let mut skipped = Frame(&mut memory, &mut terminal)
+    animate(&mut skipped, fps = 100)
+    show(&mut skipped)
+    assert(output(&terminal) == "")
+    advance(&mut terminal, 0.01)
+    let mut tick = Frame(&mut memory, &mut terminal)
+    assert((tick.event == none) and (tick.dt == 0.01))
+    show(&mut tick)
+    close(own terminal)
+}
+
+#alloc fn test_stale_links_retry_once_and_a_full_screen_can_idle() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "link retry")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1, max_width = 3, max_height = 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    let all_bytes = "x".repeat(&mut memory, LINK_BYTES)
+    put(&mut first, 0, 0, "x", style = Style().linked(&mut first, all_bytes))
+    show(&mut first)
+    let mut overflow = Frame(&mut memory, &mut terminal)
+    put(&mut overflow, 0, 0, "y", style = Style().linked(&mut overflow, "new"))
+    show(&mut overflow)
+    assert(terminal.again)
+    let mut retry = Frame(&mut memory, &mut terminal)
+    put(&mut retry, 0, 0, "y", style = Style().linked(&mut retry, "new"))
+    assert(Style().linked(&mut retry, all_bytes).link == 0)
+    show(&mut retry)
+    assert(output(&terminal).contains("\x1b]8;;new\x1b\\y"))
+    assert(not terminal.again)
+    close(own terminal)
+}
+
+#alloc fn test_kitty_keys_are_held_from_press_to_release() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "held kitty")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1, held_keys = true)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    assert(not held(&first, Key.W))
+    show(&mut first)
+    let mut press = Frame.after(&mut memory, &mut terminal, "\x1b[119u")
+    assert(held(&press, Key.W) and not held(&press, Key.S))
+    assert(pressed(&mut press, Key.W))
+    // a repeat is a press too, and shows the terminal sends event types: from now on only a release lets go
+    advance(&mut terminal, 0.5)
+    let mut repeat = Frame.after(&mut memory, &mut terminal, "\x1b[119;1:2u")
+    assert(pressed(&mut repeat, Key.W) and held(&repeat, Key.W))
+    advance(&mut terminal, 5.0)
+    let still = Frame(&mut memory, &mut terminal)
+    assert(held(&still, Key.W))
+    // the release wakes a frame with no event: no press, and the key is up
+    let mut release = Frame.after(&mut memory, &mut terminal, "\x1b[119;1:3u")
+    assert(release.event == none)
+    assert((not pressed(&mut release, Key.W)) and not held(&release, Key.W))
+    // shift+w with its text: typed as W, held as w, let go by the unshifted release
+    let mut shifted = Frame.after(&mut memory, &mut terminal, "\x1b[119;2;87u")
+    assert(held(&shifted, Key.W))
+    assert(typed(&mut shifted) == some(u32(c'W')))
+    let let_go = Frame.after(&mut memory, &mut terminal, "\x1b[119;2:3u")
+    assert(not held(&let_go, Key.W))
+    // two keys at once, arrows too
+    feed(&mut terminal, "\x1b[1;1:1A\x1b[97u")
+    let both = {
+        let _ = Frame(&mut memory, &mut terminal)
+        Frame(&mut memory, &mut terminal)
+    }
+    assert(held(&both, Key.Up) and held(&both, Key.A))
+    let up_released = Frame.after(&mut memory, &mut terminal, "\x1b[1;1:3A")
+    assert((not held(&up_released, Key.Up)) and held(&up_released, Key.A))
+    close(own terminal)
+}
+
+#alloc fn test_losing_focus_lets_every_key_go() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "held focus")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1, held_keys = true)
+    let _ = Frame(&mut memory, &mut terminal)
+    feed(&mut terminal, "\x1b[97;1:2u")
+    let _ = Frame(&mut memory, &mut terminal)
+    let down = Frame.after(&mut memory, &mut terminal, "\x1b[32u")
+    assert(held(&down, Key.A) and held(&down, Key.Space))
+    let away = Frame.after(&mut memory, &mut terminal, "\x1b[O")
+    assert(focus_of(away.event) == some(false))
+    assert((not held(&away, Key.A)) and not held(&away, Key.Space))
+    close(own terminal)
+}
+
+#alloc fn test_held_keys_time_out_without_releases() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "held legacy")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1, held_keys = true)
+    let _ = Frame(&mut memory, &mut terminal)
+    let press = Frame.after(&mut memory, &mut terminal, "w")
+    assert(held(&press, Key.W))
+    // the keyboard's delay before the repeats start: still held
+    advance(&mut terminal, 0.4)
+    let waiting = Frame(&mut memory, &mut terminal)
+    assert(held(&waiting, Key.W))
+    // a press while held is a repeat, and the next ones come quickly
+    let repeat = Frame.after(&mut memory, &mut terminal, "w")
+    assert(held(&repeat, Key.W))
+    advance(&mut terminal, 0.1)
+    let between = Frame(&mut memory, &mut terminal)
+    assert(held(&between, Key.W))
+    // the repeats stopped: let go soon after
+    advance(&mut terminal, 0.1)
+    let let_go = Frame(&mut memory, &mut terminal)
+    assert(not held(&let_go, Key.W))
+    // a tap holds for the first delay, then lets go; shift does not make it another key
+    let tap = Frame.after(&mut memory, &mut terminal, "D")
+    assert(held(&tap, Key.D))
+    advance(&mut terminal, 0.7)
+    let after = Frame(&mut memory, &mut terminal)
+    assert(not held(&after, Key.D))
+    close(own terminal)
+}
+
+#alloc fn test_without_held_keys_nothing_is_held() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "held off")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let _ = Frame(&mut memory, &mut terminal)
+    let mut press = Frame.after(&mut memory, &mut terminal, "\x1b[119u")
+    assert(not held(&press, Key.W))
+    assert(pressed(&mut press, Key.W))
+    close(own terminal)
+}
+
+#alloc fn test_an_unchanged_cluster_is_not_written_again() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "same cluster")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 1)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    put(&mut first, 0, 0, "👍🏽é")
+    show(&mut first)
+    assert(output(&terminal).contains("👍🏽"))
+    // the same characters at the same places in the pool: nothing to write
+    let mut second = Frame(&mut memory, &mut terminal)
+    put(&mut second, 0, 0, "👍🏽é")
+    show(&mut second)
+    assert(output(&terminal) == "")
+    // another character at the same place in the pool is written
+    let mut third = Frame(&mut memory, &mut terminal)
+    put(&mut third, 0, 0, "👍🏿é")
+    show(&mut third)
+    assert(output(&terminal).contains("👍🏿"))
+    close(own terminal)
+}
+
+#alloc fn test_a_cell_size_report_sets_the_cell_size_and_is_no_key() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "cell report")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 4)
+    assert(cell_size(&terminal) == none)
+    set terminal.redraw = false
+    feed(&mut terminal, "\x1b[6;20;10tq")
+    // a new size wakes a frame with no event, which draws the images again
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(terminal.redraw)
+    let cell = cell_size(&terminal) orelse panic("no cell size")
+    assert((cell.w == 10) and (cell.h == 20))
+    let key = Event.next(&mut memory, &mut terminal, none) orelse panic("no key")
+    assert(if key as Event.Key then key.code == c'q' else false)
+    // the same size again wakes nothing
+    set terminal.redraw = false
+    feed(&mut terminal, "\x1b[6;20;10tq")
+    let same_key = Event.next(&mut memory, &mut terminal, none) orelse panic("no key")
+    assert(if same_key as Event.Key then same_key.code == c'q' else false)
+    assert(not terminal.redraw)
+    // a size of 0 pixels says nothing, and keeps the last one
+    feed(&mut terminal, "\x1b[6;0;0t")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    let kept = cell_size(&terminal) orelse panic("the cell size went")
+    assert((kept.w == 10) and (kept.h == 20))
+    close(own terminal)
+}
+
+// A frame that draws no image takes little of its allocator: a program whose frames share an arena that lives long
+// pays it every frame. At most 1 KB a frame: one takes 640 bytes, the overlays' room.
+#alloc fn test_frames_without_images_take_little_memory() {
+    let mut session_arena = #alloc mem::Arena.create(16 * mem::MB, name = "frame cost session")
+    let mut session       = mut session_arena.allocator()
+    let own terminal      = Terminal.headless(&mut session, 20, 5)
+    let mut frames_arena  = #alloc mem::Arena.create(4 * mem::MB, name = "frame cost frames")
+    let mut frames        = mut frames_arena.allocator()
+    for _ in 0..1000 {
+        let mut frame = Frame(&mut frames, &mut terminal)
+        put(&mut frame, 0, 0, "x")
+        show(&mut frame)
+    }
+    assert(frames_arena.usage().used < 1000 * mem::KB)
+    close(own terminal)
+}

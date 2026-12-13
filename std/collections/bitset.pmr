@@ -1,0 +1,158 @@
+// A set of variants of a payloadless enum E with at most 64 variants: the smallest of u8, u16, u32 and u64 that has
+// a bit per variant, no allocation, copied as a value. An E of more than 64 variants does not compile.
+// Bit int(flag) stands for flag, so iteration and printing follow declaration order.
+pub struct BitSet[plain E] { bits: #uint_for_bits(#enum_count(E)) }
+
+// The set with no flags.
+pub fn BitSet.empty[E]() -> BitSet[E] {
+    check_enum[E]()
+    return BitSet(bits = 0)
+}
+
+// The set with only flag.
+pub fn BitSet.one[E](flag: E) -> BitSet[E] {
+    check_enum[E]()
+    return BitSet(bits = bit(flag))
+}
+
+// The set of the given flags: BitSet.of([Mod.Ctrl, Mod.Shift]).
+pub fn BitSet.of[E](list: []E) -> BitSet[E] {
+    check_enum[E]()
+    let mut bits: #uint_for_bits(#enum_count(E)) = 0
+    for flag in list { set bits = bits | bit(flag) }
+    return BitSet(bits = bits)
+}
+
+// The set of every variant of E.
+pub fn BitSet.all[E]() -> BitSet[E] {
+    check_enum[E]()
+    return BitSet(bits = all_mask[E]())
+}
+
+// The set whose bit n stands for E(n), from raw bits; bits past the last variant are dropped.
+pub fn BitSet.from_bits[E](raw: u64) -> BitSet[E] {
+    check_enum[E]()
+    return BitSet(bits = #cast(#uint_for_bits(#enum_count(E)), raw) & all_mask[E]())
+}
+
+// Every constructor calls this, so a type that is not an enum, or an enum with payloads, fails to compile.
+fn check_enum[E]() {
+    if false {
+        let _ = E(0)
+    }   // never runs: E(0) compiles only for an enum without payloads
+}
+
+// One bit per variant of E.
+fn all_mask[E]() -> #uint_for_bits(#enum_count(E)) {
+    let zero: #uint_for_bits(#enum_count(E)) = 0
+    let one: #uint_for_bits(#enum_count(E))  = 1
+    let count                                = #enum_count(E)
+    if count == #sizeof(#uint_for_bits(#enum_count(E))) * 8 then return ~zero   // a shift by the full width is undefined
+    return (one << #cast(#uint_for_bits(#enum_count(E)), count)) - one
+}
+
+fn bit[E](flag: E) -> #uint_for_bits(#enum_count(E)) {
+    let one: #uint_for_bits(#enum_count(E)) = 1
+    return one << #cast(#uint_for_bits(#enum_count(E)), int(flag))
+}
+
+// Whether flag is in the set.
+pub fn has[E](flags: BitSet[E], flag: E) -> bool { return (flags.bits & bit(flag)) != 0 }
+
+// Whether every flag of other is in the set.
+pub fn has_all[E](flags: BitSet[E], other: BitSet[E]) -> bool { return (flags.bits & other.bits) == other.bits }
+
+// Whether a flag of other is in the set.
+pub fn has_any[E](flags: BitSet[E], other: BitSet[E]) -> bool { return (flags.bits & other.bits) != 0 }
+
+// Whether the set has no flags.
+pub fn is_empty[E](flags: BitSet[E]) -> bool { return flags.bits == 0 }
+
+// The number of flags in the set.
+pub fn len[E](flags: BitSet[E]) -> int { return popcount(flags.bits) }
+
+// The set as bits, bit int(flag) for each flag: the form BitSet.from_bits reads back.
+pub fn bits[E](flags: BitSet[E]) -> u64 { return u64(flags.bits) }
+
+// The set with flag added.
+pub fn with[E](flags: BitSet[E], flag: E) -> BitSet[E] { return BitSet(bits = flags.bits | bit(flag)) }
+
+// The set with flag taken out.
+pub fn without[E](flags: BitSet[E], flag: E) -> BitSet[E] { return BitSet(bits = flags.bits & ~bit(flag)) }
+
+// The flags in a or in b.
+pub fn union[E](a: BitSet[E], b: BitSet[E]) -> BitSet[E] { return BitSet(bits = a.bits | b.bits) }
+
+// The flags in both a and b.
+pub fn intersect[E](a: BitSet[E], b: BitSet[E]) -> BitSet[E] { return BitSet(bits = a.bits & b.bits) }
+
+// The flags of a that are not in b.
+pub fn diff[E](a: BitSet[E], b: BitSet[E]) -> BitSet[E] { return BitSet(bits = a.bits & ~b.bits) }
+
+// The flags in exactly one of a and b.
+pub fn sym_diff[E](a: BitSet[E], b: BitSet[E]) -> BitSet[E] { return BitSet(bits = a.bits ^ b.bits) }
+
+// The variants of E that are not in the set.
+pub fn complement[E](flags: BitSet[E]) -> BitSet[E] { return BitSet(bits = ~flags.bits & all_mask[E]()) }
+
+// Adds flag and returns true if it was not in the set yet.
+pub fn insert[E](flags: *mut BitSet[E], flag: E) -> bool {
+    let mask       = bit(flag)
+    let was_in     = (flags.bits & mask) != 0
+    set flags.bits = flags.bits | mask
+    return not was_in
+}
+
+// Takes flag out and returns true if it was in the set.
+pub fn remove[E](flags: *mut BitSet[E], flag: E) -> bool {
+    let mask       = bit(flag)
+    let was_in     = (flags.bits & mask) != 0
+    set flags.bits = flags.bits & ~mask
+    return was_in
+}
+
+// Adds flag if it is not in the set, takes it out if it is.
+pub fn toggle[E](flags: *mut BitSet[E], flag: E) { set flags.bits = flags.bits ^ bit(flag) }
+
+// Takes every flag out.
+pub fn clear[E](flags: *mut BitSet[E]) { set flags.bits = 0 }
+
+// Whether a and b hold the same flags.
+pub #impl(op::eq) fn equals[E](a: BitSet[E], b: BitSet[E]) -> bool { return a.bits == b.bits }
+
+// The bits, which differ for every two different sets: a BitSet is a Map key.
+pub #impl(op::hash) fn hash[E](flags: BitSet[E]) -> u64 { return u64(flags.bits) }
+
+// A cursor over the flags of a set, in declaration order.
+pub struct Flags[plain E] { bits: #uint_for_bits(#enum_count(E)) }
+
+// Calls body with each flag, lowest bit first.
+pub #impl(op::each) fn visit[E](cursor: *Flags[E], body: #block(flag: E)) {
+    let mut rest = cursor.bits
+    while rest != 0 {
+        body(E(ctz(rest)))
+        set rest = rest & (rest - 1)   // drops the lowest bit
+    }
+}
+
+// The flags as an iterator, in declaration order.
+pub #impl(iterator::iter) fn iter[E](flags: BitSet[E]) -> iterator::Iter[Flags[E], E] {
+    return iterator::Iter.from(Flags[E](bits = flags.bits))
+}
+
+// Calls body once with each flag, in declaration order.
+pub #impl(op::each) fn visit[E](flags: *BitSet[E], body: #block(flag: E)) {
+    for flag in (*flags).iter() { body(flag) }
+}
+
+// Prints the flags in declaration order: {Shift, Ctrl}, or {} for the empty set.
+pub #impl(core::fmt) fn format[E](flags: BitSet[E], w: *mut string::Writer) {
+    string::put_str(mut w, "{")
+    for i, flag in flags.iter().each_indexed() {
+        if i > 0 {
+            string::put_str(mut w, ", ")
+        }
+        write(mut w, flag)
+    }
+    string::put_str(mut w, "}")
+}

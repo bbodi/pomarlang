@@ -1,0 +1,7 @@
+// A struct that holds itself is reported once; the walks over its fields after that (own paths, C's
+// view of an extern's parameters) must not follow it forever.
+own struct Conn { fd: int, c: own Conn }   // error: own Conn contains itself by value
+struct A { x: int, a: A }                  // error: A contains itself by value
+extern fn f(a: A)
+fn close(c: own Conn) { #unsafe forget(own c) }
+fn main() {}

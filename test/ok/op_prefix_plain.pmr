@@ -1,0 +1,29 @@
+// Functions whose names start with op_ use ordinary calls, coercions and overloading.
+fn op_sum(numbers: []int) -> int {
+    let mut total = 0
+    for x in numbers { set total += x }
+    return total
+}
+fn op_count(bytes: []u8)         -> int { return bytes.len() }
+fn op_first(numbers: Array[int]) -> int { return numbers[0] }
+fn op_label()                    -> Str { return "label" }
+fn op_twice(function: *fn(x: int) -> int, x: int) -> int { return function(function(x)) }
+fn inc     (x: int)              -> int { return x + 1 }
+
+struct V { x: int }
+struct W { y: int }
+#impl(op::add) fn add(a: V, b: V) -> V { return V(x = a.x + b.x) }
+fn op_show(value: V, allocator: *mut mem::Allocator) -> Str { return fmt(mut allocator, "V", value.x) }
+fn op_show(w: W, allocator: *mut mem::Allocator)     -> Str { return fmt(mut allocator, "W", w.y) }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a             = [1, 2, 3]
+    let fixed: [3]int = [4, 5, 6]
+    println(op_sum(a), " ", op_sum(fixed), " ", op_first(a), " ", op_label())
+    println(op_count("abcd"), " ", "xy".op_count())
+    println(op_twice(inc, 5))
+    println((V(x = 2) + V(x = 3)).x, " ", op_show(V(x = 1), &mut memory), " ", W(y = 2).op_show(&mut memory))
+}

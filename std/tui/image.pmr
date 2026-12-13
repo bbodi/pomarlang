@@ -1,0 +1,615 @@
+import "std/base64"
+import "std/os"
+import "std/utf8"
+
+// ---- images ----
+
+// A picture of w by h pixels, 4 bytes a pixel (red, green, blue, alpha), row after row from the top left.
+// It keeps a view of the pixels, so they must outlast it.
+pub struct Image {
+    pub w:  int,
+    pub h:  int,
+    pixels: []u8,
+    // the image's number in the terminal's graphics: a hash of its size and its key or pixels, 24 bits, never 0
+    id: u32,
+}
+
+// An Image of the RGBA bytes rgba, w by h pixels.
+// Without a key, the image is numbered by a hash of its pixels, so Images of the same pixels are one picture.
+// With a key, the pixels are not read: the number comes from w, h and key alone. Pass the same key each frame to
+// skip the pass over the pixels when an Image is made again for the same picture. Pass a new key (a version
+// counter) after changing the pixels in place, so the terminal is sent the new ones.
+// panics: w or h is not positive, or rgba holds fewer than w * h * 4 bytes
+// cost: without a key, one pass over the pixels; with one, constant; no allocation
+pub fn Image(rgba: []u8, w: int, h: int, key: ?u64 = none) -> Image {
+    assert((w > 0) and (h > 0), "an Image is at least 1 by 1 pixels")
+    assert(len(rgba) >= (w * h * 4), "an Image needs 4 bytes a pixel")
+    let pixels = rgba.slice(0, w * h * 4)
+    let id     = {
+        let mut hash: u64 = 0xcbf29ce484222325   // FNV-1a of the size, then the key or the pixels
+        set hash = wrapping_mul(hash ^ u64(w), 0x100000001b3)
+        set hash = wrapping_mul(hash ^ u64(h), 0x100000001b3)
+        if let k = key {
+            for shift in [0, 8, 16, 24, 32, 40, 48, 56] {
+                set hash = wrapping_mul(hash ^ ((k >> u64(shift)) & 255), 0x100000001b3)
+            }
+        } else {
+            for byte in pixels { set hash = wrapping_mul(hash ^ u64(byte), 0x100000001b3) }
+        }
+        // folded to 24 bits, as the id travels in a cell's 24-bit color
+        let folded = u32((hash ^ (hash >> 24) ^ (hash >> 48)) & 0xFFFFFF)
+        if folded == 0 then 1 else folded
+    }
+    return Image.with_fields(w = w, h = h, pixels = pixels, id = id)
+}
+
+// How draw_image fits an image to its rect.
+pub enum ImageFit {
+    // as large as fits with its shape kept, centered; the rest of the rect stays as it was
+    Contain,
+    // all of the rect, its shape kept: what overflows is cut evenly from both sides
+    Cover,
+    // all of the rect, the image squeezed or stretched to its shape
+    Stretch,
+}
+
+// How draw_image puts an image on the screen (see use_image_protocol).
+pub enum ImageProtocol {
+    // the one the terminal has: Kitty, else ITerm2, else Sixel, else HalfBlocks
+    Auto,
+    // the kitty graphics protocol, with placeholder cells: kitty and ghostty
+    Kitty,
+    // iTerm2's inline images, painted over the cells: iTerm2 and WezTerm
+    ITerm2,
+    // DEC sixel graphics, painted over the cells: terminals whose device attributes say 4 (foot, mlterm, xterm with
+    // sixel on, Windows Terminal, tmux built with it)
+    Sixel,
+    // two pixels a cell in half block characters: every terminal
+    HalfBlocks,
+}
+
+// Draws image in r, fitted as fit says (as large as fits with its shape kept, centered, by default). Returns the
+// cells it covers, all inside r.
+// On a terminal with the kitty graphics protocol (kitty and ghostty, inside tmux too with allow-passthrough on; see
+// use_graphics), the image goes to the terminal once, the first time it is drawn, and each cell after that is a
+// placeholder character that shows its part: the image moves, is cut and is covered as text is, and a frame that shows it again
+// writes nothing. With iTerm2's inline images and with Sixel (see ImageProtocol) its cells are left blank and show
+// paints the picture over them, again only when the picture, its place or a cell under it changed; it reads the
+// pixels then, so they must outlast show. Under a popup it is drawn in half blocks, as a picture over the cells
+// would hide the popup, and more than 16 in one frame are too.
+// Elsewhere it is drawn in half blocks, two pixels a cell, each the average of the pixels it covers;
+// a part transparent pixel is blended over the cell's background color, or, over the terminal's own background, left out
+// when more than half transparent.
+// Cells have the shape of the terminal's cell_size, or are taken to be twice as high as they are wide while it is
+// unknown. An image of more than 297 rows or columns of cells is cut.
+// The protocol always keeps an image's shape, so Stretch is drawn in half blocks; so is a Cover whose whole image,
+// overflow included, is more than 297 rows or columns of cells, as a placeholder cannot name a cell past that.
+// With graphics, Images of the same pixels are one picture, sent once; each size it is drawn at is a placement of
+// its own, so a thumbnail and a preview of it show together.
+// With kitty's protocol nothing goes out until show, which sends the image inside its synchronized update before the
+// cells, and deletes what it made room with after them; a frame that show skips (see catch_up) sends nothing.
+// cost: the first time an image is drawn at a size on a graphics terminal, a record in allocator, and its pixels as
+// Base64 there when the terminal lacks them (4/3 their size), which must last until show; in half blocks, one read
+// of every pixel each frame and no allocation
+pub fn draw_image(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    image:     *Image,
+    fit: ImageFit = ImageFit.Contain,
+) -> Rect {
+    let box   = image_box(frame.terminal, r, image, fit = fit)
+    let shown = intersect(r, box)
+    if (shown.w == 0) or (shown.h == 0) then return shown
+    ask_images_once(mut frame.terminal)
+    // Cover draws the whole image at its covering size and shows only the cells inside r
+    let nameable = (box.w <= len(DIACRITICS)) and (box.h <= len(DIACRITICS))
+    let graphics = if fit == {
+        ImageFit.Contain => true
+        ImageFit.Cover   => nameable
+        ImageFit.Stretch => false
+    }
+    let protocol = image_protocol(frame.terminal)
+    if protocol == {
+        ImageProtocol.Kitty => if graphics {
+            placeholders(mut frame, mut allocator, box, shown, image)
+        } else {
+            half_blocks(mut frame, box, shown, image)
+        }
+        ImageProtocol.ITerm2, ImageProtocol.Sixel    => reserve_painted(mut frame, mut allocator, box, shown, image, protocol)
+        ImageProtocol.Auto, ImageProtocol.HalfBlocks => half_blocks(mut frame, box, shown, image)
+    }
+    return shown
+}
+
+// The cells draw_image gives image in r, on cells of the terminal's cell_size (twice as high as wide while it is
+// unknown). Use it to lay out around an image before drawing it. For Contain, as large as fits with its shape kept,
+// centered; for Stretch, r itself; for Cover, the whole image as large as fills r with its shape kept, centered on r
+// and past it on one side, of which draw_image shows the part inside r.
+pub fn image_box(terminal: *Terminal, r: Rect, image: *Image, fit: ImageFit = ImageFit.Contain) -> Rect {
+    if (r.w <= 0) or (r.h <= 0) then return Rect(x = r.x, y = r.y, w = 0, h = 0)
+    let cell = terminal.cell_size orelse CellSize(w = 1, h = 2)
+    // scale in cell widths: r is r.w of them across and r.h * cell.h / cell.w down
+    let across = f64(r.w) / f64(image.w)
+    let down   = f64(r.h * cell.h) / f64(cell.w * image.h)
+    let scale  = if fit == {
+        ImageFit.Contain => min(across, down)
+        ImageFit.Cover   => max(across, down)
+        ImageFit.Stretch => return r
+    }
+    let cols = int(round(f64(image.w) * scale))
+    let tall = int(round(f64(image.h) * scale))
+    let rows = ((tall * cell.w) + cell.h - 1) / cell.h
+    // Contain stays inside r; Cover reaches at least to its edges
+    let w = if fit == ImageFit.Contain then clamp(cols, 1, r.w) else max(cols, r.w)
+    let h = if fit == ImageFit.Contain then clamp(rows, 1, r.h) else max(rows, r.h)
+    return Rect(x = r.x + ((r.w - w) / 2), y = r.y + ((r.h - h) / 2), w = w, h = h)
+}
+
+// ---- half blocks ----
+
+// A pixel of an image scaled down: its color, the average of the pixels it covers weighted by how opaque they are,
+// and their average opacity, 0 (clear) to 255 (solid).
+struct Sample { red: int, green: int, blue: int, alpha: int }
+
+// image scaled to box, two pixels a cell, in the cells of shown
+fn half_blocks(frame: *mut Frame, box: Rect, shown: Rect, image: *Image) {
+    let clip = intersect(frame.clip, shown)
+    let tall = box.h * 2
+    for row in (clip.y - box.y)..((clip.y - box.y) + clip.h) {
+        for col in (clip.x - box.x)..((clip.x - box.x) + clip.w) {
+            let top    = sample(image, col, row * 2, box.w, tall)
+            let bottom = sample(image, col, (row * 2) + 1, box.w, tall)
+            half_cell(mut frame, box.x + col, box.y + row, top, bottom, clip)
+        }
+    }
+}
+
+// pixel x, y of image scaled to w by h pixels
+fn sample(image: *Image, x: int, y: int, w: int, h: int) -> Sample {
+    let x0 = (x * image.w) / w
+    let y0 = (y * image.h) / h
+    let x1 = max(((x + 1) * image.w) / w, x0 + 1)
+    let y1 = max(((y + 1) * image.h) / h, y0 + 1)
+    let mut red   = 0
+    let mut green = 0
+    let mut blue  = 0
+    let mut alpha = 0
+    for source_y in y0..min(y1, image.h) {
+        let row_at = source_y * image.w * 4
+        for source_x in x0..min(x1, image.w) {
+            let at      = row_at + (source_x * 4)
+            let opacity = int(image.pixels[at + 3])
+            set red   += int(image.pixels[at]) * opacity
+            set green += int(image.pixels[at + 1]) * opacity
+            set blue  += int(image.pixels[at + 2]) * opacity
+            set alpha += opacity
+        }
+    }
+    let count = (min(x1, image.w) - x0) * (min(y1, image.h) - y0)
+    if (count <= 0) or (alpha == 0) then return Sample(red = 0, green = 0, blue = 0, alpha = 0)
+    // rounded, so that alpha >= 128 is exactly "at least half opaque"
+    let average = (alpha + (count / 2)) / count
+    return Sample(red = red / alpha, green = green / alpha, blue = blue / alpha, alpha = average)
+}
+
+// Draws the two halves of the cell at x, y over the cell's background.
+fn half_cell(frame: *mut Frame, x: int, y: int, top: Sample, bottom: Sample, clip: Rect) {
+    let under = frame.terminal.back[(y * frame.terminal.w) + x].bg
+    if let upper = over(top, under) {
+        let look = if let lower = over(bottom, under) then Style().fg(upper).bg(lower) else Style().fg(upper)
+        set_cell_in(mut frame, x, y, UPPER_HALF, look, clip)
+    } else if let lower = over(bottom, under) {
+        set_cell_in(mut frame, x, y, 0x2584, Style().fg(lower), clip)
+    }
+}
+
+// The color pixel shows over the background under, or none where it leaves under as it is.
+// Over the terminal's own background, whose color is unknown, a pixel is solid or clear: at least half opaque shows.
+fn over(pixel: Sample, under: u32) -> ?u32 {
+    if pixel.alpha == 0 then return none
+    if pixel.alpha == 255 then return some(rgb(pixel.red, pixel.green, pixel.blue))
+    if (under & RGB) == 0 {
+        if pixel.alpha < 128 then return none
+        return some(rgb(pixel.red, pixel.green, pixel.blue))
+    }
+    let red   = mix(pixel.red, int((under >> 16) & 255), pixel.alpha)
+    let green = mix(pixel.green, int((under >> 8) & 255), pixel.alpha)
+    let blue  = mix(pixel.blue, int(under & 255), pixel.alpha)
+    return some(rgb(red, green, blue))
+}
+
+// one channel of source over below at opacity alpha (0 to 255), rounded
+fn mix(source: int, below: int, alpha: int) -> int { return ((source * alpha) + (below * (255 - alpha)) + 127) / 255 }
+
+// ---- the kitty graphics protocol ----
+
+// An image whose pixels the terminal holds.
+struct SentImage { id: u32 }
+
+// A virtual placement of a sent image: the cells it fills, and when a frame last drew it (a tick of placement_clock).
+struct Placement { image: u32, id: u32, cols: int, rows: int, used: u64 }
+
+// A placement a frame drew that the terminal does not hold: show makes it before the cells and deletes what it made
+// room with after them, so nothing goes out before the frame's synchronized update and a frame show skips sends
+// nothing.
+struct NewPlacement {
+    placement: Placement,
+    // the image's size in pixels
+    w: int,
+    h: int,
+    // the image's pixels as Base64, where the terminal does not hold them and no earlier placement of the frame sends
+    // them
+    data: ?Str,
+    // the placement and the image show took out to make room for this one
+    drops_placement: ?Placement,
+    drops_image:     ?u32,
+}
+
+// the images a terminal keeps; drawing one more deletes the oldest from it
+let IMAGES_MAX = 64
+
+// the placements a terminal keeps, a few sizes for each image; a new one past them deletes the least recently drawn
+let PLACEMENTS_MAX = 128
+
+// how many bytes of Base64 go in one escape sequence: the protocol's limit
+let IMAGE_CHUNK = 4096
+
+// the character a placeholder cell holds, before its row's and its column's diacritic
+let PLACEHOLDER: u32 = 0x10EEEE
+
+// Sets the protocol draw_image uses from the next frame on. Auto, the default, is the one the terminal has.
+pub fn use_image_protocol(terminal: *mut Terminal, protocol: ImageProtocol) { set terminal.image_choice = protocol }
+
+// The protocol draw_image uses from the next frame on, never Auto. Kitty needs 24-bit colors, as an image's id
+// travels in a cell's color, and Sixel needs the cell size (see cell_size); without them it is HalfBlocks.
+pub fn image_protocol(terminal: *Terminal) -> ImageProtocol {
+    let protocol = if terminal.image_choice == ImageProtocol.Auto then terminal.image_found else terminal.image_choice
+    if (protocol == ImageProtocol.Kitty) and (terminal.colors != Colors.Rgb) then return ImageProtocol.HalfBlocks
+    if (protocol == ImageProtocol.Sixel) and (terminal.cell_size == none) then return ImageProtocol.HalfBlocks
+    return protocol
+}
+
+// Sets whether images are drawn with the kitty graphics protocol (enabled) or in half blocks, from the next frame on.
+// It is use_image_protocol with Kitty or HalfBlocks.
+pub fn use_graphics(terminal: *mut Terminal, enabled: bool) {
+    use_image_protocol(mut terminal, if enabled then ImageProtocol.Kitty else ImageProtocol.HalfBlocks)
+}
+
+// Whether draw_image uses the kitty graphics protocol from the next frame on: image_protocol is Kitty.
+pub fn uses_graphics(terminal: *Terminal) -> bool { return image_protocol(terminal) == ImageProtocol.Kitty }
+
+// The protocol the terminal has, from its environment: kitty's for kitty and ghostty, iTerm2's for iTerm2 and
+// WezTerm, else half blocks until the answer to the device attributes says sixel (see took_attributes_report).
+// tmux and screen pass neither through; behind tmux, kitty's is found by asking (see kitty_behind_tmux).
+// A terminal that answers kitty's graphics query may still lack the placeholders draw_image needs (WezTerm,
+// Konsole), so the query only confirms what TERM says (see ask_images), or what kitty_behind_tmux does.
+fn ImageProtocol.found(allocator: *mut mem::Allocator) -> ImageProtocol {
+    if (os::getenv(mut allocator, "TMUX") != none) or (os::getenv(mut allocator, "STY") != none) {
+        return ImageProtocol.HalfBlocks
+    }
+    let term = os::getenv(mut allocator, "TERM") orelse ""
+    if (term == "xterm-kitty") or (term == "xterm-ghostty") then return ImageProtocol.Kitty
+    let program = os::getenv(mut allocator, "TERM_PROGRAM") orelse ""
+    if (program == "iTerm.app") or (program == "WezTerm") or (os::getenv(mut allocator, "ITERM_SESSION_ID") != none) {
+        return ImageProtocol.ITerm2
+    }
+    return ImageProtocol.HalfBlocks
+}
+
+// Whether the terminal outside tmux is kitty or ghostty, from what the shell that started tmux left in its
+// environment, and not WezTerm or Konsole, which answer kitty's query but lack the placeholders.
+fn kitty_behind_tmux(allocator: *mut mem::Allocator) -> bool {
+    for name in ["WEZTERM_PANE", "WEZTERM_EXECUTABLE", "KONSOLE_VERSION"] {
+        if os::getenv(mut allocator, name) != none then return false
+    }
+    return (os::getenv(mut allocator, "KITTY_WINDOW_ID") != none) or
+        (os::getenv(mut allocator, "GHOSTTY_RESOURCES_DIR") != none)
+}
+
+// Where kitty's graphics query stands: not asked, asked with no answer yet, or answered OK.
+enum KittyProbe { Idle, Asked, Answered }
+
+// Whether the query about images is still to be sent, and with kitty's graphics query. Terminal.open does not send
+// it, so a program that draws no image sends none and gets no answers that wake a frame.
+enum ImageAsk { Done, Pending { kitty: bool } }
+
+// Sends the query about images on the first draw_image that goes by the terminal's protocol (Auto). Its answers come
+// for the frames after this one. It flushes, so the title, bell and clipboard calls of the frame go out with it.
+fn ask_images_once(terminal: *mut Terminal) {
+    if terminal.image_choice != ImageProtocol.Auto then return
+    let ask = terminal.image_ask
+    if ask as ImageAsk.Pending {
+        set terminal.image_ask = ImageAsk.Done
+        ask_images(mut terminal, kitty = ask.kitty)
+    }
+}
+
+// Asks the terminal which images it draws: kitty's graphics query when kitty, then the device attributes (DA1).
+// Every terminal answers DA1, in order, so a query with no answer by then has none. Event.next takes both answers
+// (took_kitty_reply, took_attributes_report). Asked after the cell size, which sixel also needs.
+fn ask_images(terminal: *mut Terminal, kitty: bool) {
+    if kitty {
+        // a 1 by 1 image to check, not keep (a=q), under id 31, the number the answer names
+        kitty_begin(mut terminal)
+        emit(mut terminal, "i=31,s=1,v=1,a=q,t=d,f=24;AAAA")
+        kitty_end(mut terminal)
+        set terminal.kitty_probe = KittyProbe.Asked
+    }
+    emit(mut terminal, "\x1b[c")
+    flush(mut terminal)
+    set terminal.attributes_asked = true
+}
+
+// The start of a kitty graphics sequence, esc _ G, and its end, esc \. Inside tmux both go in its passthrough,
+// esc P tmux; ... esc \, which wants every esc inside doubled: the keys and Base64 between hold none, so only
+// these two have one.
+fn kitty_begin(terminal: *mut Terminal) {
+    emit(mut terminal, if terminal.tmux_passthrough then "\x1bPtmux;\x1b\x1b_G" else "\x1b_G")
+}
+
+fn kitty_end(terminal: *mut Terminal) {
+    emit(mut terminal, if terminal.tmux_passthrough then "\x1b\x1b\\\x1b\\" else "\x1b\\")
+}
+
+// image's cells in shown as placeholders, the image sent and placed at box's size first where it is not
+fn placeholders(frame: *mut Frame, allocator: *mut mem::Allocator, box: Rect, shown: Rect, image: *Image) {
+    let cols = min(box.w, len(DIACRITICS))
+    let rows = min(box.h, len(DIACRITICS))
+    let mut terminal = frame.terminal
+    let placement = place_image(mut frame, mut allocator, image, cols, rows)
+    // kitty reads the image's id from the foreground color and the placement's from the underline color
+    let look = Style().fg(id_color(image.id)).underline_color(id_color(placement))
+    let clip = intersect(frame.clip, shown)
+    for row in 0..rows {
+        // a bare placeholder takes its row from the cell to its left and the next column, so only the first cell of
+        // each run of visible cells spells them out: that keeps the pool small on a big image
+        let mut in_run = false
+        for col in 0..cols {
+            let x = box.x + col
+            let y = box.y + row
+            if (not contains(clip, x, y)) or covered(frame, x, y) {
+                set in_run = false
+                continue
+            }
+            let code = if in_run then PLACEHOLDER else store_placeholder(mut terminal, row, col) orelse PLACEHOLDER
+            set_cell_in(mut frame, x, y, code, look, clip)
+            set in_run = true
+        }
+    }
+}
+
+// the placeholder of row and column, put in the back grid's pool as a cell's code point; none when the pool is full
+fn store_placeholder(terminal: *mut Terminal, row: int, col: int) -> ?u32 {
+    let at = terminal.back_text_n
+    if (at + 14) > CLUSTER_CAP then return none
+    let mut size = utf8::encode_at(&mut terminal.back_text, at + 2, PLACEHOLDER)
+    set size += utf8::encode_at(&mut terminal.back_text, at + 2 + size, DIACRITICS[row])
+    set size += utf8::encode_at(&mut terminal.back_text, at + 2 + size, DIACRITICS[col])
+    set terminal.back_text[at]     = u8(size)
+    set terminal.back_text[at + 1] = 1
+    set terminal.back_text_n       = at + 2 + size
+    return some(CLUSTER | u32(at))
+}
+
+// a 24-bit id as a 24-bit color
+fn id_color(id: u32) -> u32 { return rgb(int((id >> 16) & 255), int((id >> 8) & 255), int(id & 255)) }
+
+// The id of image's placement of cols by rows cells: the one the terminal holds or the frame drew already, else a
+// new one, for show to make (see send_placements), with the image's pixels where the terminal lacks them.
+fn place_image(frame: *mut Frame, allocator: *mut mem::Allocator, image: *Image, cols: int, rows: int) -> u32 {
+    let mut terminal = frame.terminal
+    set terminal.placement_clock += 1
+    let held = terminal.placements.index_of_where({ placed =>
+        (placed.image == image.id) and (placed.cols == cols) and (placed.rows == rows)
+    })
+    if let at = held {
+        set terminal.placements[at].used = terminal.placement_clock
+        return terminal.placements[at].id
+    }
+    let drawn = frame.new_placements.index_of_where({ new =>
+        (new.placement.image == image.id) and (new.placement.cols == cols) and (new.placement.rows == rows)
+    })
+    if let at = drawn then return frame.new_placements[at].placement.id
+    let id      = new_placement_id(mut terminal, frame)
+    let sent    = terminal.images.contains_where({ sent => sent.id == image.id })
+    let sending = frame.new_placements.contains_where({ new =>
+        (new.placement.image == image.id) and (new.data != none)
+    })
+    let data: ?Str = if sent or sending then none else some(base64::encode(image.pixels, mut allocator))
+    let placement  = Placement(image = image.id, id = id, cols = cols, rows = rows, used = terminal.placement_clock)
+    let new        = NewPlacement(placement = placement, w = image.w, h = image.h, data = data, drops_placement = none, drops_image = none)
+    mut frame.new_placements.push(mut allocator, new)
+    return id
+}
+
+// a placement id that no placement the terminal holds or the frame drew has: 24 bits, never 0, as it travels in a
+// cell's underline color
+fn new_placement_id(terminal: *mut Terminal, frame: *Frame) -> u32 {
+    loop {
+        set terminal.placement_next = if terminal.placement_next >= 0xFFFFFF then 1 else terminal.placement_next + 1
+        let id = terminal.placement_next
+        if terminal.placements.contains_where({ placed => placed.id == id }) then continue
+        if not frame.new_placements.contains_where({ new => new.placement.id == id }) then return id
+    }
+}
+
+// The frame's new placements made, before the cells whose placeholders name them: the image's pixels sent with the
+// placement where the terminal lacks them. A terminal that holds PLACEMENTS_MAX placements or IMAGES_MAX images
+// first takes out the one the frame does not draw that was drawn least recently, or sent first; delete_dropped
+// deletes it after the cells. When the frame draws them all, the new placement is left out and nothing is taken out.
+fn send_placements(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    for i, new in frame.new_placements {
+        let placed = new.placement
+        let sent   = terminal.images.contains_where({ sent => sent.id == placed.image })
+        // its pixels went with an earlier placement that found no room
+        if (not sent) and (new.data == none) then continue
+        let sends_image = (new.data != none) and not sent
+        // both rooms are found before either is made, so a placement left out takes nothing out
+        let gone_at: ?int = if sends_image and (terminal.images.len() == IMAGES_MAX) {
+            some(terminal.images.index_of_where({ sent => not drawn(frame, sent.id) }) orelse continue)
+        } else {
+            none
+        }
+        // the delete of an image takes its placements with it, which may be room enough
+        let freed = if let at = gone_at {
+            terminal.placements.count_where({ placed => placed.image == terminal.images[at].id })
+        } else {
+            0
+        }
+        let oldest: ?int = if (terminal.placements.len() - freed) == PLACEMENTS_MAX {
+            some(least_recent(frame) orelse continue)
+        } else {
+            none
+        }
+        // one of the two at most touches placements, so neither index moves under the other
+        if let at = oldest {
+            set frame.new_placements[i].drops_placement = some(terminal.placements[at])
+            mut terminal.placements.swap_remove(at)
+        }
+        if let at = gone_at {
+            let gone = terminal.images[at].id
+            set frame.new_placements[i].drops_image = some(gone)
+            mut terminal.images.remove_at(at)
+            loop {
+                let held = terminal.placements.index_of_where({ placed => placed.image == gone }) orelse break
+                mut terminal.placements.swap_remove(held)
+            }
+        }
+        if let data = new.data and not sent {
+            send_image(mut terminal, new, data)
+        } else {
+            kitty_begin(mut terminal)
+            emit(mut terminal, "a=p,U=1,q=2,i=")
+            emit_int(mut terminal, int(placed.image))
+            placement_ids(mut terminal, placed.id, placed.cols, placed.rows)
+            kitty_end(mut terminal)
+        }
+        mut terminal.placements.try_push(placed)
+    }
+}
+
+// the placement the terminal holds that was drawn least recently, of those this frame does not draw
+fn least_recent(frame: *Frame) -> ?int {
+    let terminal = frame.terminal
+    let mut found: ?int = none
+    for i, placed in terminal.placements {
+        if placed.used > frame.placed_since then continue
+        if let at = found and terminal.placements[at].used <= placed.used then continue
+        set found = some(i)
+    }
+    return found
+}
+
+// whether the frame draws image
+fn drawn(frame: *Frame, image: u32) -> bool {
+    if frame.new_placements.contains_where({ new => new.placement.image == image }) then return true
+    return frame.terminal.placements.contains_where({ placed =>
+        (placed.image == image) and (placed.used > frame.placed_since)
+    })
+}
+
+// new's image's pixels, data, sent to the terminal with its placement
+fn send_image(terminal: *mut Terminal, new: NewPlacement, data: Str) {
+    let placed = new.placement
+    let mut from = 0
+    while from < data.len() {
+        let until = min(from + IMAGE_CHUNK, data.len())
+        if from == 0 {
+            // the first chunk says what the image is, and makes its placement: virtual (U=1), shown by placeholders
+            kitty_begin(mut terminal)
+            emit(mut terminal, "a=T,f=32,U=1,q=2,s=")
+            emit_int(mut terminal, new.w)
+            emit(mut terminal, ",v=")
+            emit_int(mut terminal, new.h)
+            emit(mut terminal, ",i=")
+            emit_int(mut terminal, int(placed.image))
+            placement_ids(mut terminal, placed.id, placed.cols, placed.rows)
+            emit(mut terminal, ",m=")
+        } else {
+            kitty_begin(mut terminal)
+            emit(mut terminal, "m=")
+        }
+        // m=1 while more chunks follow
+        emit(mut terminal, if until < data.len() then "1;" else "0;")
+        emit(mut terminal, data.slice(from, until))
+        kitty_end(mut terminal)
+        set from = until
+    }
+    mut terminal.images.try_push(SentImage(id = placed.image))
+}
+
+// The placements and images send_placements took out, deleted: show calls it after the cells, so each shows until
+// the cells that showed it are written over.
+fn delete_dropped(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    for new in frame.new_placements {
+        if let placed = new.drops_placement {
+            kitty_begin(mut terminal)
+            emit(mut terminal, "a=d,d=i,i=")
+            emit_int(mut terminal, int(placed.image))
+            emit(mut terminal, ",p=")
+            emit_int(mut terminal, int(placed.id))
+            emit(mut terminal, ",q=2")
+            kitty_end(mut terminal)
+        }
+        if let image = new.drops_image {
+            delete_image(mut terminal, image)
+        }
+    }
+}
+
+fn placement_ids(terminal: *mut Terminal, id: u32, cols: int, rows: int) {
+    emit(mut terminal, ",p=")
+    emit_int(mut terminal, int(id))
+    emit(mut terminal, ",c=")
+    emit_int(mut terminal, cols)
+    emit(mut terminal, ",r=")
+    emit_int(mut terminal, rows)
+}
+
+// the terminal told to forget an image, its pixels and placements
+fn delete_image(terminal: *mut Terminal, id: u32) {
+    kitty_begin(mut terminal)
+    emit(mut terminal, "a=d,d=I,q=2,i=")
+    emit_int(mut terminal, int(id))
+    kitty_end(mut terminal)
+}
+
+// The terminal forgets every image this program sent it, as close gives it back.
+fn forget_images(terminal: *mut Terminal) {
+    for sent in terminal.images { delete_image(mut terminal, sent.id) }
+    mut terminal.images.clear()
+    mut terminal.placements.clear()
+}
+
+// kitty's diacritics for the rows and columns of a placeholder, from its gen/rowcolumn-diacritics.txt: the n-th
+// stands for row or column n
+let DIACRITICS: Array[u32] = [
+     0x0305,  0x030D,  0x030E,  0x0310,  0x0312,  0x033D,  0x033E,  0x033F,  0x0346,  0x034A,  0x034B,  0x034C,
+     0x0350,  0x0351,  0x0352,  0x0357,  0x035B,  0x0363,  0x0364,  0x0365,  0x0366,  0x0367,  0x0368,  0x0369,
+     0x036A,  0x036B,  0x036C,  0x036D,  0x036E,  0x036F,  0x0483,  0x0484,  0x0485,  0x0486,  0x0487,  0x0592,
+     0x0593,  0x0594,  0x0595,  0x0597,  0x0598,  0x0599,  0x059C,  0x059D,  0x059E,  0x059F,  0x05A0,  0x05A1,
+     0x05A8,  0x05A9,  0x05AB,  0x05AC,  0x05AF,  0x05C4,  0x0610,  0x0611,  0x0612,  0x0613,  0x0614,  0x0615,
+     0x0616,  0x0617,  0x0657,  0x0658,  0x0659,  0x065A,  0x065B,  0x065D,  0x065E,  0x06D6,  0x06D7,  0x06D8,
+     0x06D9,  0x06DA,  0x06DB,  0x06DC,  0x06DF,  0x06E0,  0x06E1,  0x06E2,  0x06E4,  0x06E7,  0x06E8,  0x06EB,
+     0x06EC,  0x0730,  0x0732,  0x0733,  0x0735,  0x0736,  0x073A,  0x073D,  0x073F,  0x0740,  0x0741,  0x0743,
+     0x0745,  0x0747,  0x0749,  0x074A,  0x07EB,  0x07EC,  0x07ED,  0x07EE,  0x07EF,  0x07F0,  0x07F1,  0x07F3,
+     0x0816,  0x0817,  0x0818,  0x0819,  0x081B,  0x081C,  0x081D,  0x081E,  0x081F,  0x0820,  0x0821,  0x0822,
+     0x0823,  0x0825,  0x0826,  0x0827,  0x0829,  0x082A,  0x082B,  0x082C,  0x082D,  0x0951,  0x0953,  0x0954,
+     0x0F82,  0x0F83,  0x0F86,  0x0F87,  0x135D,  0x135E,  0x135F,  0x17DD,  0x193A,  0x1A17,  0x1A75,  0x1A76,
+     0x1A77,  0x1A78,  0x1A79,  0x1A7A,  0x1A7B,  0x1A7C,  0x1B6B,  0x1B6D,  0x1B6E,  0x1B6F,  0x1B70,  0x1B71,
+     0x1B72,  0x1B73,  0x1CD0,  0x1CD1,  0x1CD2,  0x1CDA,  0x1CDB,  0x1CE0,  0x1DC0,  0x1DC1,  0x1DC3,  0x1DC4,
+     0x1DC5,  0x1DC6,  0x1DC7,  0x1DC8,  0x1DC9,  0x1DCB,  0x1DCC,  0x1DD1,  0x1DD2,  0x1DD3,  0x1DD4,  0x1DD5,
+     0x1DD6,  0x1DD7,  0x1DD8,  0x1DD9,  0x1DDA,  0x1DDB,  0x1DDC,  0x1DDD,  0x1DDE,  0x1DDF,  0x1DE0,  0x1DE1,
+     0x1DE2,  0x1DE3,  0x1DE4,  0x1DE5,  0x1DE6,  0x1DFE,  0x20D0,  0x20D1,  0x20D4,  0x20D5,  0x20D6,  0x20D7,
+     0x20DB,  0x20DC,  0x20E1,  0x20E7,  0x20E9,  0x20F0,  0x2CEF,  0x2CF0,  0x2CF1,  0x2DE0,  0x2DE1,  0x2DE2,
+     0x2DE3,  0x2DE4,  0x2DE5,  0x2DE6,  0x2DE7,  0x2DE8,  0x2DE9,  0x2DEA,  0x2DEB,  0x2DEC,  0x2DED,  0x2DEE,
+     0x2DEF,  0x2DF0,  0x2DF1,  0x2DF2,  0x2DF3,  0x2DF4,  0x2DF5,  0x2DF6,  0x2DF7,  0x2DF8,  0x2DF9,  0x2DFA,
+     0x2DFB,  0x2DFC,  0x2DFD,  0x2DFE,  0x2DFF,  0xA66F,  0xA67C,  0xA67D,  0xA6F0,  0xA6F1,  0xA8E0,  0xA8E1,
+     0xA8E2,  0xA8E3,  0xA8E4,  0xA8E5,  0xA8E6,  0xA8E7,  0xA8E8,  0xA8E9,  0xA8EA,  0xA8EB,  0xA8EC,  0xA8ED,
+     0xA8EE,  0xA8EF,  0xA8F0,  0xA8F1,  0xAAB0,  0xAAB2,  0xAAB3,  0xAAB7,  0xAAB8,  0xAABE,  0xAABF,  0xAAC1,
+     0xFE20,  0xFE21,  0xFE22,  0xFE23,  0xFE24,  0xFE25,  0xFE26, 0x10A0F, 0x10A38, 0x1D185, 0x1D186, 0x1D187,
+    0x1D188, 0x1D189, 0x1D1AA, 0x1D1AB, 0x1D1AC, 0x1D1AD, 0x1D242, 0x1D243, 0x1D244,
+]

@@ -1,0 +1,12 @@
+// A *fn that takes a generic instance still being filled guesses its own-ness from the arguments;
+// Box[own File] holds only a pointer, so the guess is wrong and must be reported, not miscompiled.
+own struct File { fd: int }
+struct Box[T] { item: *T }
+struct Rec[T] { callback: *fn(mut rec: Rec[T]) -> int, box: Box[T] }   // error: Rec[own File] is not complete here, so a *fn cannot tell whether it is own
+fn count(mut rec: Rec[own File]) -> int { return 1 }
+fn main() {
+    let own file = File(fd = 1)
+    let rec = Rec[own File](callback = count, box = Box[own File](item = &file))
+    println(rec.callback(rec))
+    #unsafe forget(own file)
+}

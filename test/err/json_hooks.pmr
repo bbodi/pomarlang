@@ -1,0 +1,30 @@
+import "std/json"
+
+struct Bad { x: int }
+error Other
+pub #impl(json::from_json) fn read_bad(v: *json::Value) -> Bad | Other { return Bad(x = 1) }   // error: signature mismatch for #impl(json::from_json)
+
+struct NoInput {}
+pub #impl(json::from_json) fn read_noinput() -> NoInput | json::Mismatch { return NoInput() }   // error: signature mismatch for #impl(json::from_json)
+
+struct OldHook { x: int }
+pub #impl(json::from_json) fn read_optional(out: *mut OldHook, v: *json::Value) -> ?json::Mismatch {   // error: signature mismatch for #impl(json::from_json)
+    set out.x = 1
+    return none
+}
+
+struct PointerField { ptrs: Array[*int] }
+struct UnionField   { value: Choice }
+enum Choice         { A, B }
+struct FixedField   { value: [2]int }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let b        = json::decode[PointerField](&mut memory, "{}") orelse e { panic(e) }   // error: cannot automatically decode PointerField.ptrs
+    let c        = json::decode[UnionField](&mut memory, "{}") orelse e { panic(e) }     // error: cannot automatically decode UnionField.value
+    let d        = json::decode[FixedField](&mut memory, "{}") orelse e { panic(e) }     // error: cannot automatically decode FixedField.value
+    let v        = json::Value.Null
+    let e        = json::from_json(&v)                                                      // error: cannot determine dispatch type for json::from_json: write json::from_json[T](...)
+}

@@ -1,0 +1,204 @@
+// Huffman coding, end to end: count byte frequencies, build the code tree
+// with a priority queue, read the codes off the tree, pack the text into
+// bits, and decode it again. The tree lives in one array of nodes that link
+// to each other by index (a node is 10 bytes of fields: 4 + 2 + 2 + 2), and
+// the priority queue is an array of node indices heap-ordered by weight.
+
+let TEXT = "it was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity, it was the season of light, it was the season of darkness, it was the spring of hope, it was the winter of despair, we had everything before us, we had nothing before us, we were all going direct to heaven, we were all going direct the other way"
+
+let NONE: u16 = 65535
+
+// A leaf has a symbol; an inner node has two children, as indices into the
+// array the node is stored in. A sym of -1 marks an inner node.
+struct Node { weight: i32, sym: i16, left: u16, right: u16 }
+struct Code { bits: u32, len: u8 }
+
+// The heap of node indices, smaller weight first. Same sift scheme as a
+// textbook binary heap: pop walks the hole down, then sifts the last up.
+fn heap_push(allocator: *mut mem::Allocator, h: *mut Array[i32], nodes: *Array[Node], node: i32) {
+    mut h.push(mut allocator, node)
+    let mut hole = h.len() - 1
+    while hole > 0 {
+        let parent_index = (hole - 1) / 2
+        if not (nodes[node].weight < nodes[h[parent_index]].weight) then break
+        set h[hole] = h[parent_index]
+        set hole    = parent_index
+    }
+    set h[hole] = node
+}
+
+fn heap_pop(h: *mut Array[i32], nodes: *Array[Node]) -> i32 {
+    let top  = h[0]
+    let last = h.len() - 1
+    if last > 0 {
+        let x = h[last]
+        let mut hole  = 0
+        let mut child = 1
+        while child < (last - 1) {
+            if nodes[h[child + 1]].weight < nodes[h[child]].weight {
+                set child += 1
+            }
+            set h[hole] = h[child]
+            set hole    = child
+            set child   = (2 * child) + 1
+        }
+        if child == (last - 1) {
+            set h[hole] = h[child]
+            set hole    = child
+        }
+        while hole > 0 {
+            let parent_index = (hole - 1) / 2
+            if nodes[h[parent_index]].weight < nodes[x].weight then break
+            set h[hole] = h[parent_index]
+            set hole    = parent_index
+        }
+        set h[hole] = x
+    }
+    mut h.pop()
+    return top
+}
+
+// Walks the tree, recording the path to each leaf as its code. Recursion
+// passes the table down by pointer.
+fn assign(nodes: []Node, index: int, bits: u32, len: int, mut codes: []mut Code) {
+    let node = nodes[index]
+    if node.sym >= 0 {
+        set codes[int(node.sym)] = Code(bits = bits, len = #cast(u8, len))
+        return
+    }
+    assert(node.left != NONE)
+    assert(node.right != NONE)
+    assign(nodes, int(node.left), bits << 1, len + 1, mut codes)
+    assign(nodes, int(node.right), (bits << 1) | 1, len + 1, mut codes)
+}
+
+fn same(decoded: []u8, original: Str) -> bool {
+    if decoded.len() != original.len() then return false
+    for i in 0..decoded.len() {
+        if decoded[i] != original.as_bytes()[i] then return false
+    }
+    return true
+}
+
+#alloc fn main() {
+    let mut code_memory_arena = #alloc mem::Arena.create(32 * mem::KB, name = "code_memory")
+    let mut code_memory       = mut code_memory_arena.allocator()
+
+    // 1. Frequencies.
+    let freq = {
+        let mut freq = Array[int].with_len(&mut code_memory, 256)
+        for byte in TEXT.as_bytes() { set freq[int(byte)] += 1 }
+        freq
+    }
+
+    // 2. One leaf per used symbol, all in the priority queue.
+    let tree = {
+        let mut nodes = Array[Node].with_cap(&mut code_memory, 512)
+        let mut heap  = Array[i32].with_cap(&mut code_memory, 512)
+        for symbol, count in freq {
+            if count > 0 {
+                mut nodes.push(&mut code_memory, Node(
+                    weight = #cast(i32, count),
+                    sym    = #cast(i16, symbol),
+                    left   = NONE,
+                    right  = NONE,
+                ))
+                heap_push(&mut code_memory, &mut heap, &nodes, #cast(i32, nodes.len() - 1))
+            }
+        }
+        println(heap.len(), " distinct symbols in ", TEXT.len(), " bytes")
+
+        // 3. Merge the two lightest until one tree remains. The new node links
+        //    to its children by index within the same array it is pushed into.
+        while heap.len() > 1 {
+            let lightest = heap_pop(&mut heap, &nodes)
+            let second   = heap_pop(&mut heap, &nodes)
+            mut nodes.push(&mut code_memory, Node(
+                weight = nodes[lightest].weight + nodes[second].weight,
+                sym    = -1,
+                left   = #cast(u16, lightest),
+                right  = #cast(u16, second),
+            ))
+            heap_push(&mut code_memory, &mut heap, &nodes, #cast(i32, nodes.len() - 1))
+        }
+        let root = int(mut heap.pop() orelse 0)
+        struct(nodes = nodes, root = root)
+    }
+    let nodes = tree.nodes
+    println(nodes.len(), " nodes, ", nodes.len() * 10, " bytes of tree")
+
+    // 4. Codes.
+    let codes = {
+        let mut codes = Array[Code].with_len(&mut code_memory, 256)
+        assign(nodes, tree.root, 0, 0, &mut codes)
+        codes
+    }
+    for byte in "aeiost ,".as_bytes() {
+        let mut line = String.with_cap(&mut code_memory, 64)
+        mut line.push(&mut code_memory, c'\'')
+        if byte == c' ' {
+            mut line.push_str(&mut code_memory, "space")
+        } else {
+            mut line.push(&mut code_memory, byte)
+        }
+        mut line.push_str(&mut code_memory, fmt(&mut code_memory, "' x", freq[int(byte)], ": "))
+        let code = codes[int(byte)]
+        let mut remaining = int(code.len)
+        while remaining > 0 {
+            set remaining -= 1
+            if ((code.bits >> #cast(u32, remaining)) & 1) == 1 {
+                mut line.push(&mut code_memory, c'1')
+            } else {
+                mut line.push(&mut code_memory, c'0')
+            }
+        }
+        println(line)
+    }
+
+    // 5. Encode: append each code's bits, most significant first, into a
+    //    byte array; `nbits` is the real length.
+    let encoded = {
+        let mut packed = Array[u8].with_cap(&mut code_memory, 1024)
+        let mut nbits  = 0
+        for byte in TEXT.as_bytes() {
+            let code = codes[int(byte)]
+            let mut remaining = int(code.len)
+            while remaining > 0 {
+                set remaining -= 1
+                if (nbits % 8) == 0 {
+                    mut packed.push(&mut code_memory, 0)
+                }
+                if ((code.bits >> #cast(u32, remaining)) & 1) == 1 {
+                    let top_bit: u8       = 128
+                    set packed[nbits / 8] = packed[nbits / 8] | (top_bit >> #cast(u8, nbits % 8))
+                }
+                set nbits += 1
+            }
+        }
+        struct(packed = packed, nbits = nbits)
+    }
+    println(
+        encoded.nbits,
+        " bits = ",
+        encoded.packed.len(),
+        " bytes; ",
+        (encoded.packed.len() * 100) / TEXT.len(),
+        "% of the original",
+    )
+
+    // 6. Decode: walk from the root, one bit per step, emitting at leaves.
+    let mut out = Array[u8].with_cap(&mut code_memory, 1024)
+    let mut cur = tree.root
+    for i in 0..encoded.nbits {
+        let bit  = (encoded.packed[i / 8] >> #cast(u8, 7 - (i % 8))) & 1
+        let next = if bit == 0 then nodes[cur].left else nodes[cur].right
+        assert(next != NONE)
+        set cur = int(next)
+        if nodes[cur].sym >= 0 {
+            mut out.push(&mut code_memory, #cast(u8, nodes[cur].sym))
+            set cur = tree.root
+        }
+    }
+    println("round trip ok: ", same(out, TEXT))
+    println(Str.from_bytes(out.slice(0, 40)))
+}

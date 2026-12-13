@@ -1,0 +1,17 @@
+pub struct Entry { pub id: int, pub tag: Str }
+pub enum Phase   { Start, Run: int, Done: Str }
+
+pub #unsafe let mut name: Str = ""
+// a String and a Map have no constant form: they start as none and main makes them
+pub #unsafe let mut title: ?String         = none
+pub #unsafe let mut log: Array[Str]        = []
+pub #unsafe let mut last: ?Str             = none
+pub #unsafe let mut entry: Entry           = Entry(id = 0, tag = "none")
+pub #unsafe let mut entries: Array[Entry]  = []
+pub #unsafe let mut phase: Phase           = Phase.Start
+pub #unsafe let mut counts: ?Map[Str, int] = none
+
+pub fn note(allocator: *mut mem::Allocator, message: Str) {
+    #unsafe mut log.push(mut allocator, message)
+    #unsafe set last = some(message)
+}

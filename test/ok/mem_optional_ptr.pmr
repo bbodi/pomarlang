@@ -1,0 +1,35 @@
+// Looking up an existing pointer through Maybe must not imply a new allocation.
+struct Item { count: int }
+struct State { selected: ?*mut Item, readonly: ?*Item, nested: ??*mut Item }
+
+fn lookup(item: *mut Item, found: bool) -> ?*mut Item {
+    if found then return some(item)
+    return none
+}
+
+fn read_only(item: *Item)     -> ?*Item      { return some(item) }
+fn nested   (item: *mut Item) -> ??*mut Item { return some(some(item)) }
+
+fn save(dest: *mut State, item: *mut Item) {
+    set dest.selected = lookup(mut item, false)
+    assert(dest.selected == none)
+    if let mut editable = lookup(mut item, true) {
+        set dest.selected = some(editable)
+    }
+    set dest.readonly = read_only(item)
+    set dest.nested   = nested(mut item)
+}
+
+fn main() {
+    let mut item  = Item(count = 7)
+    let mut state = State(selected = none, readonly = none, nested = none)
+    save(&mut state, &mut item)
+    let mut selected = state.selected orelse { panic("missing mutable pointer") }
+    set selected.count = 8
+    let r              = state.readonly orelse { panic("missing read-only pointer") }
+    assert(r.count == 8)
+    let wrapped = state.nested orelse { panic("missing outer Maybe") }
+    let inner   = wrapped      orelse { panic("missing inner Maybe") }
+    assert(inner == selected)
+    println("optional pointers share the original item, without allocations")
+}

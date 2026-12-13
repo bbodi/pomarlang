@@ -1,0 +1,21 @@
+// [N]T: the length, the element count, own elements, writes, constant indexes.
+let ZERO              = 0
+#unsafe let mut LIMIT = 3
+let COUNT             = 3
+
+own struct File { fd: int }
+
+struct Holds { files: [2]own File }   // error: [2]own File can't hold own type File
+
+fn main() {
+    let a: [0]int     = [0]int(fill = 1)     // error: a fixed array needs a length greater than 0
+    let b: [ZERO]int  = [1]int(fill = 1)     // error: a fixed array needs a length greater than 0
+    let c: [3]int     = [1, 2]               // error: [3]int needs exactly 3 elements, got 2
+    let d             = [3]int[1, 2, 3, 4]   // error: [3]int needs exactly 3 elements, got 4
+    let e: [LIMIT]int = [1, 2, 3]            // error: LIMIT is not an integer constant
+    let f             = [COUNT]int(fill = 0)
+    let g             = [2]int[1, 2]
+    set g[0]          = 5                    // error: g is not let mut
+    println(g[2])                            // error: index 2 is out of range for [2]int
+    println(f[3])                            // error: index 3 is out of range for [3]int
+}

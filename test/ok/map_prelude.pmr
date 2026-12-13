@@ -1,0 +1,44 @@
+// Map[K, V] is declared in std/map.pmr, the prelude, with one private field: the constructor, the builtins,
+// loops and copies work as before, also for maps inside structs and generics.
+
+struct Counts { by_word: Map[Str, int], total: int }
+
+fn bump[K](allocator: *mut mem::Allocator, counts: *mut Map[K, int], key: K) {
+    let old = get(counts, key) orelse 0
+    put(mut counts, mut allocator, key, old + 1)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut counts = Map[Str, int].with_cap(&mut memory, 32)
+    println(put(&mut counts, &mut memory, "a", 1) orelse -1)
+    println(put(&mut counts, &mut memory, "a", 2) orelse -1)
+    put(&mut counts, &mut memory, "b", 5)
+    println(len(counts), " ", counts.len(), " ", get(counts, "b") orelse 0)
+    println(has(counts, "a"), " ", has(counts, "zz"))
+    if let mut entry = get_ptr(&mut counts, "a") {
+        set *entry += 10
+    }
+    println(get(counts, "a") orelse 0)
+    println(remove(&mut counts, "b") orelse -1)
+    println(len(counts))
+
+    let mut counted = Counts(by_word = Map[Str, int].with_cap(&mut memory, 8), total = 0)
+    for w in split_byte("x y x z x", c' ') {
+        bump(&mut memory, &mut counted.by_word, w)
+        set counted.total += 1
+    }
+    println(get(counted.by_word, "x") orelse 0, " ", len(counted.by_word), " ", counted.total)
+
+    let mut ids = Map[int, Str].with_cap(&mut memory, 4)
+    put(&mut ids, &mut memory, 7, "seven")
+    for k, value in ids { println(k, " ", value) }
+    let own before = mut memory_arena.temp_begin()
+    let tmp = clone(&mut memory, counts)
+    println(get(tmp, "a") orelse 0)
+    mem::temp_end(own before)
+    clear(&mut counts)
+    println(len(counts))
+}

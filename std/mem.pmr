@@ -1,0 +1,679 @@
+// Explicit, bounded memory: the Allocator interface, the arena, and the functions that allocate through any allocator.
+//
+// Every allocation names the allocator it comes from. Of the two kinds of allocator, the arena here and the
+// heap in std/heap.pmr, only the ones created by Arena.create and Heap.create ask the OS for memory.
+
+import "std/build"
+
+// Bytes per kibibyte.
+pub let KB = 1024
+// Bytes per mebibyte.
+pub let MB = 1024 * KB
+// Bytes per gibibyte.
+pub let GB = 1024 * MB
+
+// What an allocating call asks an allocator for. Only an allocator's handler sees a Request: callers use
+// alloc_bytes, resize_bytes, free_bytes and the other functions below.
+// rt/memory.h builds a Request too, for compiled containers, so keep the variants and their fields in this order.
+pub enum Request {
+    // Gives size zeroed bytes aligned to align, or none if there is no room.
+    Alloc { size: int, align: int },
+    // Keeps the old_size bytes at memory in room for new_size bytes, moving them if needed. Any new bytes are
+    // zero. The answer is none if there is no room. memory is none for an empty container's buffer.
+    // old_size is how many bytes to keep, and it also tells an arena whether memory is its last allocation.
+    Resize { memory: ?*mut u8, old_size: int, new_size: int, align: int },
+    // Free and FreeAll always answer none.
+    Free { memory: *mut u8 },
+    FreeAll,
+    // Answers memory itself if it came from this allocator, and none if it did not.
+    // An allocator that cannot tell answers memory.
+    IsOwner { memory: *mut u8 },
+}
+// An allocator: a handler function and the state it works on. Arena.allocator() and Heap.allocator() make them.
+// The handler receives the state, a Request, and loc, the source line that asked, which it uses for failure
+// messages and the debug checks.
+pub struct Allocator {
+    pub handler: *fn(*mut u8, Request, SourceCodeLocation) -> ?*mut u8,
+    pub state:   *mut u8,
+}
+
+// What only the runtime can do (rt/memory.h): address space from the OS, the list of reserved ranges
+// that the debug pointer checks and the failure messages look up, and moving bytes.
+#link("rt_memory_range") #alloc extern fn rt_memory_range(
+    cap:      int,
+    extra:    int,
+    name:     *u8,
+    name_len: int,
+    kind:     *u8,
+    file:     *u8,
+    line:     int,
+) -> *mut u8
+#link("rt_memory_commit")      extern fn rt_memory_commit(range: *u8, end: int) -> int
+#link("rt_memory_die")         extern fn rt_memory_die(lo: *u8, hi: *u8, file: *u8, line: int)
+#link("rt_memory_zero")        extern fn rt_memory_zero(p: *mut u8, n: int)
+#link("rt_memory_move")        extern fn rt_memory_move(dst: *mut u8, src: *u8, n: int)
+#link("rt_allocation_failed")  extern fn rt_allocation_failed(allocator: *Allocator, size: int, file: *u8, line: int)
+#link("rt_memory_count_all")   extern fn rt_memory_count_all()       -> int
+#link("rt_memory_name")        extern fn rt_memory_name     (i: int) -> *u8
+#link("rt_memory_head")        extern fn rt_memory_head     (i: int) -> ?*Usage
+#link("rt_memory_resident")    extern fn rt_memory_resident (i: int) -> int
+#link("rt_memory_report_mode") extern fn rt_memory_report_mode(mode: int)
+// The exit report's temp scopes: begin gives the scope's id, by its temp_begin line under parent, the
+// arena's open scope (0: none); end counts a run that held at most peak bytes. Debug builds only.
+#link("rt_memory_temp_begin") extern fn rt_memory_temp_begin(usage: *Usage, parent: int, file: *u8, line: int) -> int
+#link("rt_memory_temp_end")   extern fn rt_memory_temp_end(scope: int, peak: int, kept: int)
+// The --memtrace recorder (rt/memtrace.h): kind is an EVENT_* below, usage the range's record, addr the
+// result, old_addr the block resized, size as each kind says, file and line the allocating line.
+// Every call sits under `if build::MEMTRACE`, so it does not exist in other builds.
+#link("rt_memtrace_event") pub extern fn rt_memtrace_event(
+    kind:     int,
+    usage:    *Usage,
+    addr:     ?*u8,
+    old_addr: ?*u8,
+    size:     int,
+    file:     *u8,
+    file_len: int,
+    line:     int,
+)
+// The null address as a *u8, for code that has not yet moved to ?*T.
+pub fn no_addr() -> *u8 { return #cast(*u8, 0) }
+pub let EVENT_ALLOC      = 1
+pub let EVENT_RESIZE     = 2
+pub let EVENT_FREE       = 3
+pub let EVENT_FREE_ALL   = 4
+pub let EVENT_TEMP_BEGIN = 5
+pub let EVENT_TEMP_END   = 6
+pub let EVENT_TEMP_KEEP  = 7
+#link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
+
+// A record of what a range of memory has held. It sits at the start of the range, where print_usage,
+// web::run and the exit report read it.
+// rt/memory.h reads it as RtMemoryHead, so keep the fields in this order.
+pub struct Usage {
+    pub cap:         int,   // the cap as it was written in the create call
+    pub used:        int,   // bytes in use now
+    pub peak:        int,   // the most bytes in use at once
+    pub allocations: int,
+    // The furthest byte ever handed out, which is what the cap must cover. For an arena this equals peak.
+    // For a heap it is larger, by the holes between its blocks.
+    pub reach:     int,
+    pub limit:     int,     // the size at which allocating fails: the cap, or SOFT_CAP times the cap in a debug build
+    pub over_file: ?*u8,    // the file where reach first went past the cap; set in debug builds only
+    pub over_line: int,
+    pub resets:    int,     // free_all calls, including resets of an empty range
+}
+// The bytes the Usage record takes at the start of a range. The bytes after it keep a 64-byte alignment.
+pub let USAGE_BYTES = (#sizeof(Usage) + 63) & -64
+
+// How many times its cap an arena or a heap may grow in a debug build. A debug build warns once when an
+// allocator goes past its cap and reports tight or fragmented ranges at exit. Release, test and wasm builds
+// fail at the cap instead.
+pub let SOFT_CAP = 4
+let SOFT_CAPS    = build::DEBUG and (not build::TEST) and (not build::WASM)
+// past this, a debug build adds at most 48 GB: address space, not memory, but not without end
+let SOFT_EXTRA_MAX = 48 * GB
+// Build defaults for rt/memory.h. POMAR_MEMREPORT can override them at exit.
+enum ExitReport { Off, Anomalies, Active }
+let REPORT_MODE = if build::flag("no_memreport") {
+    ExitReport.Off
+} else if build::flag("memreport") {
+    ExitReport.Active
+} else {
+    ExitReport.Anomalies
+}
+
+// Reserves a range of cap bytes plus its Usage record. Debug messages name the range by name, or by the
+// line that reserved it if name is empty. A debug build reserves more, to leave room for its soft cap.
+// Arena.create and heap::Heap.create call it.
+// panics: no address space left, or too many arenas and heaps
+pub #alloc fn reserve_range(cap: int, kind: Str, name: Str, loc: SourceCodeLocation) -> *mut Usage {
+    let extra = if SOFT_CAPS and (cap > 0) then min(cap, SOFT_EXTRA_MAX / (SOFT_CAP - 1)) * (SOFT_CAP - 1) else 0
+    if SOFT_CAPS {
+        #unsafe rt_memory_report_mode(int(REPORT_MODE))
+    }
+    let range = #unsafe #alloc rt_memory_range(
+        cap + USAGE_BYTES,
+        extra,
+        name.ptr(),
+        name.len(),
+        kind.ptr(),
+        loc.file.ptr(),
+        loc.line,
+    )
+    #unsafe rt_memory_commit(range, USAGE_BYTES)
+    let mut usage = #cast(*mut Usage, range)
+    set usage.cap   = cap
+    set usage.limit = cap + extra
+    return usage
+}
+
+// Records that the first end bytes of usage's range are handed out, which moves its reach.
+// The first time the reach goes past the cap, a debug build notes where and prints a warning,
+// because a release build would fail there.
+pub fn reach_to(usage: *mut Usage, end: int, loc: SourceCodeLocation) {
+    if end <= usage.reach then return
+    set usage.reach = end
+    if (end <= usage.cap) or (usage.over_file != none) then return
+    set usage.over_file = loc.file.ptr()
+    set usage.over_line = loc.line
+    eprintln(
+        loc.file,
+        ":",
+        loc.line,
+        ": warning: ",
+        name_of(usage),
+        " went past its cap of ",
+        usage.cap,
+        " bytes; a --release build fails here",
+    )
+}
+
+// the name of the arena or heap whose Usage record is usage
+fn name_of(usage: *Usage) -> Str {
+    for i in 0..(#unsafe rt_memory_count_all()) {
+        let head = (#unsafe rt_memory_head(i)) orelse continue
+        if #cast(int, head) != #cast(int, usage) then continue
+        let name = #unsafe rt_memory_name(i)
+        return #unsafe Str.from_ptr(name, #unsafe rt_strlen(name))
+    }
+    return "an arena"
+}
+
+// The address of the first byte after the Usage record, which is where an arena's or a heap's bytes start.
+pub fn data_of(usage: *Usage) -> *mut u8 { return #unsafe mem::at(mut #cast(*mut u8, usage), USAGE_BYTES) }
+
+// Makes the first end bytes after the Usage record usable, and returns how many bytes are usable now.
+pub fn commit_range(usage: *Usage, end: int) -> int {
+    return (#unsafe rt_memory_commit(#cast(*u8, usage), USAGE_BYTES + end)) - USAGE_BYTES
+}
+
+// Declares the bytes lo..hi gone. A debug build poisons the pointers still stored into that range, so
+// reading one traps.
+pub fn release_bytes(lo: *u8, hi: *u8, loc: SourceCodeLocation) {
+    #unsafe rt_memory_die(lo, hi, loc.file.ptr(), loc.line)
+}
+
+// Sets size bytes at pointer to zero.
+pub #unsafe fn zero_bytes(pointer: *mut u8, size: int) { #unsafe rt_memory_zero(mut pointer, size) }
+
+// Copies size bytes from src to dst, overlapping or not.
+pub #unsafe fn move_bytes(dst: *mut u8, src: *u8, size: int) { #unsafe rt_memory_move(mut dst, src, size) }
+
+// ---- Arena
+
+// A bump allocator over one reserved range. Each allocation takes the next free
+// bytes, and free_all or temp_end releases many at once.
+// Do not move an Arena while an Allocator made by allocator() is in use, because that Allocator points at it.
+// An Arena keeps no pointer into its own bytes, because free_all would invalidate them and the debug checks
+// would poison it.
+pub struct Arena {
+    usage:     *mut Usage,   // first: rt/memory.h finds the range of a full allocator through it
+    cap:       int,          // where allocating fails: usage.limit
+    offset:    int,          // bytes in use
+    committed: int,          // bytes the OS has made usable
+    high:      int,          // the furthest offset since the open temp scope began: debug builds only
+    scope:     int,          // the open temp scope's id for the exit report, else 0: debug builds only
+}
+
+// Creates an arena of cap bytes. Call it during setup, because it asks the OS for the address space.
+// Debug messages refer to the arena by name, or by the source line that created it if name is empty.
+// With commit_now every page is made usable at once, so running out of memory can only happen here.
+pub #alloc fn Arena.create(
+    cap: int,
+    commit_now: bool               = false,
+    name:       Str                = "",
+    loc:        SourceCodeLocation = #caller_location,
+) -> Arena {
+    let mut usage = #alloc reserve_range(cap, "arena", name, loc)
+    if commit_now {
+        commit_range(usage, cap)
+        #unsafe rt_memory_zero(mut data_of(usage), cap)   // touches every page
+    }
+    return Arena(usage = usage, cap = usage.limit, offset = 0, committed = 0, high = 0, scope = 0)
+}
+
+// The Allocator that allocates from a. Pass it by mut to the functions that take an allocator.
+pub fn allocator(a: *mut Arena) -> Allocator {
+    return Allocator(handler = arena_request, state = #cast(*mut u8, a))
+}
+
+// A snapshot of a's use: its cap, the bytes in use now, the most bytes it has held, and how many allocations it has made.
+pub fn usage(a: *Arena) -> Usage { return *a.usage }
+
+// size zeroed bytes aligned to align, or none when a is full
+fn bump(a: *mut Arena, size: int, align: int, loc: SourceCodeLocation) -> ?*mut u8 {
+    if (size < 0) or (align < 1) then return none
+    // an empty buffer still gets a byte of its own, so IsOwner and grow know it
+    let size    = max(size, 1)
+    let address = #cast(int, data_of(a.usage))
+    let start   = ((address + a.offset + align - 1) & -align) - address
+    if start > a.cap - size then return none
+    let mut memory = #unsafe mem::at(mut data_of(a.usage), start)
+    zero_used(mut a, start, start + size)
+    grow_to(mut a, start + size, loc)
+    set a.usage.allocations += 1
+    return memory
+}
+
+// Zeroes start..end, but only below the peak: past it nothing was ever written, and pages come
+// zeroed from the OS. So a big with_cap costs no page until it is used. Call it before grow_to moves the peak.
+fn zero_used(a: *mut Arena, start: int, end: int) {
+    let used_end = min(end, a.usage.peak)
+    if used_end > start {
+        #unsafe rt_memory_zero(mut #unsafe mem::at(mut data_of(a.usage), start), used_end - start)
+    }
+}
+
+// moves the end of a's used bytes to end, committing pages on the way
+fn grow_to(a: *mut Arena, end: int, loc: SourceCodeLocation) {
+    if end > a.committed {
+        set a.committed = commit_range(a.usage, end)
+    }
+    set a.offset     = end
+    set a.usage.used = end
+    set a.usage.peak = max(a.usage.peak, end)
+    if SOFT_CAPS {
+        set a.high = max(a.high, end)
+    }
+    reach_to(mut a.usage, end, loc)
+}
+
+// Frees every allocation in a at once. The cap stays the same.
+pub fn free_all(a: *mut Arena, loc: SourceCodeLocation = #caller_location) {
+    if build::MEMTRACE {
+        #unsafe rt_memtrace_event(
+            EVENT_FREE_ALL,
+            a.usage,
+            none,
+            none,
+            a.offset,
+            loc.file.ptr(),
+            loc.file.len(),
+            loc.line,
+        )
+    }
+    release_bytes(data_of(a.usage), #unsafe mem::at(data_of(a.usage), a.offset), loc)
+    set a.offset     = 0
+    set a.usage.used = 0
+    set a.usage.resets += 1
+}
+
+// A position in an arena. temp_end frees everything allocated after it.
+// Temp is own, so every path must end it with temp_end or temp_keep.
+pub own struct Temp { arena: *mut Arena, offset: int, scope: TempScope }
+// A debug build's exit report: the arena's high and scope before temp_begin, and this scope's id.
+struct TempScope { outer_high: int, outer_id: int, id: int }
+
+// Marks the arena's current position for temporary memory. Later end the scope with temp_end to free what was
+// allocated since, or with temp_keep to keep it.
+pub fn temp_begin(a: *mut Arena, loc: SourceCodeLocation = #caller_location) -> own Temp {
+    if build::MEMTRACE {
+        #unsafe rt_memtrace_event(
+            EVENT_TEMP_BEGIN,
+            a.usage,
+            none,
+            none,
+            a.offset,
+            loc.file.ptr(),
+            loc.file.len(),
+            loc.line,
+        )
+    }
+    let scope  = if SOFT_CAPS then #unsafe rt_memory_temp_begin(a.usage, a.scope, loc.file.ptr(), loc.line) else 0
+    let around = TempScope(outer_high = a.high, outer_id = a.scope, id = scope)
+    let own temp = Temp(arena = a, offset = a.offset, scope = around)
+    set a.high  = a.offset
+    set a.scope = scope
+    return own temp
+}
+
+// t's scope ends: the exit report counts the run and the most it held, which also counts for the scope around it.
+fn end_scope(a: *mut Arena, offset: int, scope: TempScope, kept: bool) {
+    if not SOFT_CAPS then return
+    #unsafe rt_memory_temp_end(scope.id, a.high - offset, if kept then 1 else 0)
+    set a.high  = max(a.high, scope.outer_high)
+    set a.scope = scope.outer_id
+}
+
+// Frees everything allocated in the arena since temp_begin made temp.
+// panics: temporary memory ended out of order
+pub fn temp_end(temp: own Temp, loc: SourceCodeLocation = #caller_location) {
+    let mut a = temp.arena
+    if temp.offset > a.offset {
+        fail("temporary memory ended out of order", loc)
+    }
+    if build::MEMTRACE {
+        #unsafe rt_memtrace_event(
+            EVENT_TEMP_END,
+            a.usage,
+            none,
+            none,
+            a.offset - temp.offset,
+            loc.file.ptr(),
+            loc.file.len(),
+            loc.line,
+        )
+    }
+    release_bytes(#unsafe mem::at(data_of(a.usage), temp.offset), #unsafe mem::at(data_of(a.usage), a.offset), loc)
+    set a.offset     = temp.offset
+    set a.usage.used = temp.offset
+    end_scope(mut a, temp.offset, temp.scope, kept = false)
+    #unsafe forget(own temp)
+}
+
+// Ends temp without freeing anything, so what was allocated since temp_begin stays.
+pub fn temp_keep(temp: own Temp, loc: SourceCodeLocation = #caller_location) {
+    if build::MEMTRACE {
+        #unsafe rt_memtrace_event(
+            EVENT_TEMP_KEEP,
+            temp.arena.usage,
+            none,
+            none,
+            temp.arena.offset - temp.offset,
+            loc.file.ptr(),
+            loc.file.len(),
+            loc.line,
+        )
+    }
+    end_scope(mut temp.arena, temp.offset, temp.scope, kept = true)
+    #unsafe forget(own temp)
+}
+
+// What the Allocator interface asks of an arena.
+fn arena_request(state: *mut u8, request: Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut a = #cast(*mut Arena, state)
+    if request as Request.{
+        Alloc => {
+            let mut memory = bump(mut a, request.size, request.align, loc)
+            if build::MEMTRACE {
+                #unsafe rt_memtrace_event(
+                    EVENT_ALLOC,
+                    a.usage,
+                    memory,
+                    none,
+                    request.size,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+            return memory
+        }
+        Resize => {
+            // request arrives by value, so its pointer reads as *u8: the memory it names is this arena's
+            let mut old: ?*mut u8 = if let given = request.memory {
+                some(#cast(*mut u8, given))
+            } else {
+                none
+            }
+            // the last allocation grows or shrinks in place; any other moves
+            if let mut memory = old {
+                let start = #cast(int, memory) - #cast(int, data_of(a.usage))
+                if (start + request.old_size == a.offset) and (request.new_size <= a.cap - start) {
+                    zero_used(mut a, start + request.old_size, start + request.new_size)
+                    grow_to(mut a, start + request.new_size, loc)
+                    if build::MEMTRACE {
+                        #unsafe rt_memtrace_event(
+                            EVENT_RESIZE,
+                            a.usage,
+                            memory,
+                            memory,
+                            request.new_size,
+                            loc.file.ptr(),
+                            loc.file.len(),
+                            loc.line,
+                        )
+                    }
+                    return memory
+                }
+            }
+            let mut moved = bump(mut a, request.new_size, request.align, loc)
+            if let mut target = moved {
+                if let memory = old {
+                    #unsafe rt_memory_move(mut target, memory, min(request.new_size, request.old_size))
+                }
+            }
+            if build::MEMTRACE {
+                #unsafe rt_memtrace_event(
+                    EVENT_RESIZE,
+                    a.usage,
+                    moved,
+                    old,
+                    request.new_size,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+            return moved
+        }
+        Free => {
+            // an arena frees everything at once
+            if build::MEMTRACE {
+                #unsafe rt_memtrace_event(
+                    EVENT_FREE,
+                    a.usage,
+                    request.memory,
+                    none,
+                    0,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+            return none
+        }
+        FreeAll => {
+            mut a.free_all(loc = loc)
+            return none
+        }
+        IsOwner => {
+            let offset = #cast(int, request.memory) - #cast(int, data_of(a.usage))
+            return if (offset >= 0) and (offset < a.offset) then #cast(*mut u8, request.memory) else none
+        }
+    }
+}
+
+// ---- Through any Allocator
+
+// panics at loc with message
+fn fail(message: Str, loc: SourceCodeLocation) -> Never {
+    #unsafe rt_panic(message.ptr(), message.len(), loc.file.ptr(), loc.line)
+    panic("rt_panic returned")
+}
+#link("rt_panic") extern fn rt_panic(message: *u8, n: int, file: *u8, line: int)
+
+// T's alignment, from its size: a size is a multiple of the alignment, up to 16
+fn align_of(size: int) -> int { return if size <= 0 then 1 else min(size & -size, 16) }
+
+fn ask(allocator: *mut Allocator, request: Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    return allocator.handler(mut allocator.state, request, loc)
+}
+
+// size zeroed bytes aligned to align, or none if the allocator has no room.
+// panics: size is negative
+pub fn try_alloc_bytes(
+    allocator: *mut Allocator,
+    size:      int,
+    align: int                = 16,
+    loc:   SourceCodeLocation = #caller_location,
+) -> ?*mut u8 {
+    if size < 0 {
+        fail("alloc_bytes: negative size", loc)
+    }
+    return ask(mut allocator, Request.Alloc(size = size, align = align), loc)
+}
+
+// size zeroed bytes aligned to align, as a pointer.
+// panics: size is negative, or the allocator is full
+pub fn alloc_bytes(
+    allocator: *mut Allocator,
+    size:      int,
+    align: int                = 16,
+    loc:   SourceCodeLocation = #caller_location,
+) -> *mut u8 {
+    let mut memory = try_alloc_bytes(mut allocator, size, align = align, loc = loc) orelse full(allocator, size, loc)
+    return memory
+}
+
+// Keeps the old_size bytes at pointer and gives them room for new_size bytes, in place if possible, else moved.
+// Any new bytes are zero. Returns the (possibly new) address.
+// panics: pointer is not the allocator's, or the allocator is full
+pub fn resize_bytes(
+    allocator: *mut Allocator,
+    pointer:   ?*mut u8,
+    old_size:  int,
+    new_size:  int,
+    align: int                = 16,
+    loc:   SourceCodeLocation = #caller_location,
+) -> *mut u8 {
+    if let owned = pointer {
+        if not owns(mut allocator, owned, loc = loc) {
+            fail("the buffer does not belong to this allocator", loc)
+        }
+    }
+    return ask(
+        mut allocator,
+        Request.Resize(memory = pointer, old_size = old_size, new_size = new_size, align = align),
+        loc,
+    ) orelse full(allocator, new_size, loc)
+}
+
+// Gives pointer back to the allocator. An arena ignores it, and a heap reuses the bytes. A none pointer does nothing.
+// panics: pointer is not the allocator's
+pub fn free_bytes(allocator: *mut Allocator, pointer: ?*mut u8, loc: SourceCodeLocation = #caller_location) {
+    let mut pointer = pointer orelse return   // an empty container's buffer
+    if not owns(mut allocator, pointer, loc = loc) {
+        fail("the buffer does not belong to this allocator", loc)
+    }
+    ask(mut allocator, Request.Free(memory = pointer), loc)
+}
+
+// Frees everything the allocator has handed out.
+pub fn free_everything(allocator: *mut Allocator, loc: SourceCodeLocation = #caller_location) {
+    ask(mut allocator, Request.FreeAll, loc)
+}
+
+// Whether pointer came from the allocator. An allocator that cannot tell answers yes.
+pub fn owns(allocator: *mut Allocator, pointer: *u8, loc: SourceCodeLocation = #caller_location) -> bool {
+    return ask(mut allocator, Request.IsOwner(memory = #cast(*mut u8, pointer)), loc) != none
+}
+
+// panics at loc: the allocator has no room for size bytes, naming it when it is an arena or a heap
+fn full(allocator: *Allocator, size: int, loc: SourceCodeLocation) -> Never {
+    #unsafe rt_allocation_failed(allocator, size, loc.file.ptr(), loc.line)
+    panic("rt_allocation_failed returned")
+}
+
+// Room for count zeroed values of T. Write the type out: mem::alloc[T](mut allocator, count).
+// panics: count is negative, or the allocator is full
+// cost: count values of T in allocator
+pub #unsafe fn alloc[T](allocator: *mut Allocator, count: int, loc: SourceCodeLocation = #caller_location) -> *mut T {
+    if count < 0 {
+        fail("alloc: negative count", loc)
+    }
+    return #cast(*mut T, alloc_bytes(mut allocator, count * #sizeof(T), align = align_of(#sizeof(T)), loc = loc))
+}
+
+// The same as alloc, whose memory is already zero. The name makes that promise visible at the call.
+// panics: count is negative, or the allocator is full
+pub #unsafe fn alloc_zeroed[T](
+    allocator: *mut Allocator,
+    count:     int,
+    loc: SourceCodeLocation = #caller_location,
+) -> *mut T {
+    return #unsafe alloc[T](mut allocator, count, loc = loc)
+}
+
+// Room for count zeroed values of T, or none if the allocator has no room.
+// panics: count is negative
+pub #unsafe fn try_alloc[T](
+    allocator: *mut Allocator,
+    count:     int,
+    loc: SourceCodeLocation = #caller_location,
+) -> ?*mut T {
+    if count < 0 {
+        fail("try_alloc: negative count", loc)
+    }
+    let memory = try_alloc_bytes(
+        mut allocator,
+        count * #sizeof(T),
+        align = align_of(#sizeof(T)),
+        loc   = loc,
+    ) orelse return
+    return some(#cast(*mut T, memory))
+}
+
+// Allocates one slot in allocator, moves value into it, and returns the slot's address.
+// cost: one value of T in allocator
+pub #unsafe fn new[T](allocator: *mut Allocator, mut value: T, loc: SourceCodeLocation = #caller_location) -> *mut T {
+    let mut slot = #unsafe alloc[T](mut allocator, 1, loc = loc)
+    #unsafe mem::write(slot, own value)
+    return slot
+}
+
+// Copies count values from src to dst, overlapping or not.
+// It works for plain values only: move own values one by one with move_out and write.
+// panics: count is negative
+// cost: O(count), no allocation
+pub #unsafe fn copy[T](dst: *mut T, src: *T, count: int, loc: SourceCodeLocation = #caller_location) {
+    if count < 0 {
+        fail("copy: negative count", loc)
+    }
+    #unsafe rt_memory_move(mut #cast(*mut u8, dst), #cast(*u8, src), count * #sizeof(T))
+}
+
+// Whether pointer is the null pointer. Nothing is read through it.
+pub fn is_null[T](pointer: *T) -> bool { return #cast(int, pointer) == 0 }
+// The null pointer, for a C parameter that takes none. It can be passed where a *T is expected too.
+pub fn null[T]() -> *mut T { return #cast(*mut T, 0) }
+
+// Prints to stderr, for each arena and heap, its name, cap and peak. It adds the reach where that is larger
+// than the peak (a heap), and the resident bytes, meaning the bytes that hold real memory now.
+// The cap is only reserved address space: just what was touched is resident.
+// Windows and wasm cannot tell what is resident, so there the resident part is left out.
+pub fn print_usage() {
+    for i in 0..(#unsafe rt_memory_count_all()) {
+        let usage    = (#unsafe rt_memory_head(i)) orelse continue
+        let name     = #unsafe rt_memory_name(i)
+        let label    = #unsafe Str.from_ptr(name, #unsafe rt_strlen(name))
+        let resident = #unsafe rt_memory_resident(i)
+        if (usage.reach > usage.peak) and (resident >= 0) {
+            eprintln(
+                label,
+                ": cap ",
+                usage.cap,
+                ", peak ",
+                usage.peak,
+                ", reach ",
+                usage.reach,
+                ", resident ",
+                resident,
+                " bytes",
+            )
+        } else if usage.reach > usage.peak {
+            eprintln(label, ": cap ", usage.cap, ", peak ", usage.peak, ", reach ", usage.reach, " bytes")
+        } else if resident >= 0 {
+            eprintln(label, ": cap ", usage.cap, ", peak ", usage.peak, ", resident ", resident, " bytes")
+        } else {
+            eprintln(label, ": cap ", usage.cap, ", peak ", usage.peak, " bytes")
+        }
+    }
+}
+
+// The address of element index counted from pointer, in elements of T.
+// The result is writable only if the call is marked mut: mem::at(mut pointer, index) is a *mut T, and
+// mem::at(pointer, index) is a *T. Nothing is checked.
+// cost: O(1), no allocation
+pub #unsafe #builtin fn at[T, m](pointer: *m T, index: int) -> *m T
+
+// Moves x into the memory at pointer. Whatever was there is neither read nor ended.
+pub #unsafe #builtin fn write[T](pointer: *mut T, x: T)
+
+// Moves the T at pointer out, bit for bit, as a new value that owns what the old one held.
+// The memory at pointer is left unchanged.
+pub #unsafe #builtin fn move_out[T](pointer: *mut T) -> T
+
+// Puts x at pointer and returns what was there. It is the way an own value leaves a place reached through *mut.
+// Call it as mem::replace(&mut place, own x). It is checked, so it needs no #unsafe.
+pub #builtin fn replace[T](pointer: *mut T, x: T) -> T

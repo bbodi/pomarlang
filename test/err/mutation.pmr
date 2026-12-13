@@ -1,0 +1,47 @@
+struct Point { x: int, y: int }
+struct Node { value: int, next: ?*mut Node }
+
+fn bump(p: *mut Point) { set p.x += 1 }
+fn show(p: *Point) -> int { return p.x }
+
+fn param_ro(p: Point) {
+    set p.x = 1   // error: p is a parameter; parameters are read-only
+}
+
+fn let_ro() {
+    let p   = Point(x = 1, y = 2)
+    set p.x = 3   // error: p is not let mut
+}
+
+fn marks() {
+    let mut p = Point(x = 1, y = 2)
+    bump(p)        // error: bump takes *mut Point, write bump(&mut p)
+    show(&mut p)   // error: show takes *Point, not *mut: write &p
+    let q = &mut p
+    bump(q)        // error: q is read-only; declare it let mut to write through it
+    let mut r = &mut p
+    bump(r)        // error: bump takes *mut Point, write bump(mut r)
+    bump(mut r)
+}
+
+fn deep(p: *Node) {
+    set p.value = 1   // error: read-only
+}
+
+fn pattern(xs: *mut Array[int]) {
+    for p in xs { set p = 0 }   // error: p is not let mut
+}
+
+fn iter_forms(xs: *mut Array[int]) {
+    let fixed = [1, 2]
+    for mut p in &mut fixed { set *p = 0 }   // error: for mut writes into fixed: it must be let mut
+    let mut ys = [1, 2]
+    for mut p in ys { set *p = 0 }           // error: for mut needs &mut a
+    for mut p in xs { set *p = 0 }           // error: for mut needs mut a
+    for p in &mut ys { set *p = 0 }          // error: write for mut p in &mut a
+    for mut p in &ys { set *p = 0 }          // error: &a is read-only: write &mut a
+    for mut p in &mut xs { set *p = 0 }      // error: a is a pointer: write for mut p in mut a
+    for mut p in mut ys { set *p = 0 }       // error: mut a needs a *mut pointer: write &mut a
+}
+
+fn main() {}

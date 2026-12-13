@@ -1,0 +1,33 @@
+// Pointers to locals that never outlive the function, and pointers that are not to locals.
+struct Ship { hit_points: int, name: Str }
+struct Ref { ship: *mut Ship }
+
+fn bump(ship: *mut Ship) { set ship.hit_points += 1 }
+fn name_of(ship: *Ship)                     -> Str       { return ship.name }              // a Str, not a pointer into p
+fn hp_ptr (ship: *mut Ship)                 -> *mut int  { return &mut ship.hit_points }   // into the caller's memory
+fn pick   (a: *Ship, b: *Ship, first: bool) -> *Ship     { return if first then a else b }
+fn elem   (a: *mut Array[Ship], index: int) -> *mut Ship { return &mut a[index] }          // arena memory
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut kestrel = Ship(hit_points = 1, name = "kestrel")
+    bump(&mut kestrel)
+    let mut r = Ref(ship = &mut kestrel)   // a local holding a pointer to a local
+    bump(mut r.ship)
+    let mut h = hp_ptr(&mut kestrel)
+    set *h += 10
+    let osprey = Ship(hit_points = 100, name = "osprey")
+    let picked = pick(&kestrel, &osprey, false)
+    println(kestrel.hit_points, " ", name_of(&kestrel), " ", picked.name)
+
+    let mut fleet = Array[Ship].with_cap(&mut memory, 2)
+    push(&mut fleet, &mut memory, Ship(hit_points = 5, name = "tern"))
+    let mut first_ship = elem(&mut fleet, 0)
+    set first_ship.hit_points = 6
+    let mut grid = [2]int(fill = 0)
+    let mut g    = &mut grid[1]
+    set *g = 7
+    println(fleet[0].hit_points, " ", fleet[0].name, " ", grid[1])
+}

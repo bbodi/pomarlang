@@ -1,0 +1,57 @@
+// Constants the compiler sets to describe this build.
+//
+// An if whose condition is made only of these (combined with not, and, or) compiles just the arm that the
+// build takes. The other arm is still checked, so it cannot rot, but no code is made for it, and the
+// functions that only it calls are not compiled. Because if is an expression, a constant can also pick a
+// value:
+//
+//     import "std/build"
+//     if build::DEBUG { println("frame ${n} took ${ms}ms") }   // nothing in a --release build
+//     let VERBOSE = build::DEBUG and build::flag("verbose")   // a top-level constant of your own
+//     let BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
+//
+// Code that compiles on only one OS goes in that OS's own file (sys_windows.pmr), not under an if.
+
+// Whether this is a debug build, which means a build without --release.
+pub let DEBUG = #build("debug")
+
+// Whether this is a --release build.
+pub let RELEASE = #build("release")
+
+// Whether this is a pomar test build.
+pub let TEST = #build("test")
+
+// Whether the build is --memtrace, which logs every allocation, free and reset with its call chain.
+pub let MEMTRACE = #build("memtrace")
+
+// Whether the OS is Linux, Android, macOS or Windows. It is the --target's OS, or this machine's when
+// there is no --target. pomar check --os sets them too.
+// Android counts as Linux, so both LINUX and ANDROID are true there.
+pub let LINUX   = #build("linux")
+pub let ANDROID = #build("android")
+pub let MACOS   = #build("macos")
+pub let WINDOWS = #build("windows")
+
+// Whether the build is --target wasm or --target web.
+pub let WASM = #build("wasm")
+
+// Whether the OS is Linux, Android or macOS.
+pub let UNIX = #build("unix")
+
+// Whether the processor is x64 or arm64.
+// Both are false on wasm.
+pub let CPU_X64   = #build("x64")
+pub let CPU_ARM64 = #build("arm64")
+
+// The OS name for printing: "linux", "android", "macos", "windows" or "wasm".
+pub let OS = #build("os")
+
+// The processor name for printing: "x64", "arm64" or "wasm32".
+pub let ARCH = #build("arch")
+
+// Whether the build was given --flag name. The name must be a string literal.
+// A flag is either on or off; a value belongs in the program's arguments instead. A --flag that no
+// build::flag asks for gives a warning, which catches typos.
+//
+//     if build::flag("profile") { set stats.frames += 1 }   // pomar build . --flag profile
+pub #builtin fn flag(name: Str) -> bool

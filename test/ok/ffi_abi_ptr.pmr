@@ -1,0 +1,95 @@
+// Structs holding pointers cross by value too (native only: under --target wasm they are refused).
+#c_source("c/abi_ptr.c")
+
+struct Span    { p: *u8, n: i64 }
+struct OnlyPtr { p: *i32 }
+struct TagPtr  { tag: i32, p: *f64 }
+struct Mid     { w: f64, p: *u8, f: f32 }
+struct Nested  { s: Span, o: OnlyPtr, k: i64 }
+struct Two     { a: *u8, b: *u8 }
+
+#link("c_slice_make")   extern fn slice_make (p: *u8, n: i64)                  -> Span
+#link("c_slice_sum")    extern fn slice_sum  (s: Span)                         -> i64
+#link("c_slice_tail")   extern fn slice_tail (s: Span, k: i64)                 -> Span
+#link("c_only_make")    extern fn only_make  (p: *i32)                         -> OnlyPtr
+#link("c_only_get")     extern fn only_get   (o: OnlyPtr, i: i64)              -> i32
+#link("c_only_next")    extern fn only_next  (o: OnlyPtr)                      -> OnlyPtr
+#link("c_tag_make")     extern fn tag_make   (t: i32, p: *f64)                 -> TagPtr
+#link("c_tag_get")      extern fn tag_get    (r: TagPtr)                       -> f64
+#link("c_mid_bump")     extern fn mid_bump   (m: Mid)                          -> Mid
+#link("c_nested_make")  extern fn nested_make(p: *u8, n: i64, q: *i32, k: i64) -> Nested
+#link("c_nested_sum")   extern fn nested_sum (r: Nested)                       -> i64
+#link("c_two_swap")     extern fn two_swap   (t: Two)                          -> Two
+#link("c_ptr_pressure") extern fn ptr_pressure(
+    a:  i64,
+    s1: Span,
+    b:  i64,
+    s2: Span,
+    t:  Two,
+    c:  i64,
+    d:  i64,
+    e:  i64,
+    s3: Span,
+    f:  f64,
+    m:  Mid,
+    o:  OnlyPtr,
+) -> i64
+#link("c_ret_ptr_pressure") extern fn ret_ptr_pressure(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, t: Two) -> Two
+
+fn main() {
+    let bytes = [8]u8(fill = 0)
+    let buf   = {
+        let mut buf = bytes
+        for i in 0..8 { set buf[i] = #cast(u8, (i * 3) + 1) }
+        buf
+    }
+    let ints       = [4]i32(fill = 0)
+    let int_values = {
+        let mut int_values = ints
+        for i in 0..4 { set int_values[i] = #cast(i32, -1000 * (i + 1)) }
+        int_values
+    }
+    let double_values = {
+        let mut double_values = [2]f64(fill = 0.0)
+        set double_values[0] = 0.5
+        set double_values[1] = 8.25
+        double_values
+    }
+
+    let byte_slice = #unsafe slice_make(&buf[0], 8)
+    println(byte_slice.n, " ", #unsafe slice_sum(byte_slice))
+    let tail = #unsafe slice_tail(byte_slice, 3)
+    println(tail.n, " ", #unsafe slice_sum(tail))
+    let only_ptr = #unsafe only_make(&int_values[0])
+    println(#unsafe only_get(only_ptr, 2), " ", #unsafe only_get(#unsafe only_next(only_ptr), 2))
+    let g = #unsafe tag_make(-7, &double_values[1])
+    println(g.tag, " ", #unsafe tag_get(g))
+    let bumped_mid = #unsafe mid_bump(Mid(w = 2.5, p = &buf[0], f = -4.0))
+    println(bumped_mid.w, " ", bumped_mid.f, " ", #unsafe slice_sum(Span(p = bumped_mid.p, n = 2)))
+    let r = #unsafe nested_make(&buf[0], 4, &int_values[0], 1000)
+    println(r.s.n, " ", #unsafe nested_sum(r))
+    let swapped = #unsafe two_swap(Two(a = &buf[0], b = &buf[5]))
+    println((#cast(i64, swapped.a) - #cast(i64, swapped.b)) == 5)
+    println(
+        #unsafe ptr_pressure(
+            1,
+            byte_slice,
+            2,
+            tail,
+            Two(a = &buf[0], b = &buf[0]),
+            3,
+            4,
+            5,
+            Span(p = &buf[2], n = 3),
+            6.5,
+            bumped_mid,
+            only_ptr,
+        ),
+    )
+    let pressure_result = #unsafe ret_ptr_pressure(1, 2, 3, 4, 5, 6, Two(a = &buf[0], b = &buf[0]))
+    println(
+        #cast(i64, pressure_result.a) - #cast(i64, pressure_result.b),
+        " ",
+        #cast(i64, pressure_result.b) == #cast(i64, &buf[0]),
+    )
+}

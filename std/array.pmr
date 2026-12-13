@@ -1,0 +1,539 @@
+// Array, the growable buffer, and Slice, a view into one, with the functions the compiler supplies for them.
+//
+// This module is part of the prelude, like std/str.pmr, so every program has it with no import. An Array[X] is
+// the compiler's builtin array type of X. Its layout (a pointer, a length and a capacity) is private to the
+// compiler. Nothing here is compiled from source: each #builtin fn is code the compiler supplies at the call,
+// so these declarations are the reference. Call a function as a(...) or a.f(...), and the compiler checks it as
+// the declaration says. Indexing a[i] and for loops over an Array are part of the language, not functions.
+//
+// Slice[T] is declared here too. It is a view of n elements, { ptr, len }, that shares someone else's buffer.
+// The parameter type says what a function does with its elements:
+// - A function that only reads elements takes []T, another spelling of Slice[T]. An Array, a [N]T and a Slice
+//   all pass to it, and so do Str and String when T is u8.
+// - A function that writes elements without changing the length takes []mut T.
+// - A function that changes len or cap takes *mut Array[T].
+
+import "std/iterator"
+
+// A buffer that holds up to cap elements of T, of which len are in use. The pointer, length and capacity are private.
+pub #builtin struct Array[T]
+
+// A view of len elements starting at ptr. It owns nothing and has no capacity.
+// Slice[T] has read-only elements and its ptr is a *T. Slice[T, mut] can write its elements, through a let mut,
+// a mut parameter or a *mut, and its ptr is a *mut T. a.slice(i, j) gives the first kind and
+// mut a.slice(i, j) the second. []T and []mut T are other spellings of the two, and a Slice[T, mut] converts
+// to a Slice[T].
+// ptr and len are public fields that read and write like any struct's. Writing len can break the bounds checks
+// of that Slice header, and nothing else. clone(mut allocator, s) gives an Array that owns a copy.
+pub #builtin struct Slice[T, m]
+
+// An empty Array with room for cap elements, allocated from allocator.
+// Call it as Array[T].with_cap(mut allocator, n).
+// panics: cap is negative
+// cost: one buffer of cap elements in allocator
+pub #builtin fn Array.with_cap[T](allocator: *mut mem::Allocator, cap: int) -> Array[T]
+
+// An Array of count elements, all zero, so len and cap are both count.
+// It works for plain element types only: own elements must be pushed one by one.
+// Call it as Array[T].with_len(mut allocator, count).
+// panics: count is negative
+// cost: one buffer of count elements in allocator
+pub #builtin fn Array.with_len[T](allocator: *mut mem::Allocator, count: int) -> Array[T]
+
+// A new Array holding a copy of every element of items, so len and cap are both items.len().
+// Call it as Array.from(mut allocator, [a, b, c]), or Array.from(mut allocator, mut docs) when the elements hold a *mut.
+// cost: O(n); one buffer of items.len() elements in allocator
+pub fn Array.from[T, m](allocator: *mut mem::Allocator, mut items: []m T) -> Array[T] {
+    let mut out = Array[T].with_cap(mut allocator, items.len())
+    for i in 0..items.len() { mut out.push(mut allocator, items[i]) }   // by index: a for binding would read a *mut element as a *T
+    return out
+}
+
+// An Array over the count elements at pointer, with len and cap both count.
+// Nothing is copied or checked, so pointer must stay valid for as long as the Array is used.
+// Call it as #unsafe Array[T].from_ptr(pointer, count).
+// cost: O(1), no allocation
+pub #unsafe #builtin fn Array.from_ptr[T](pointer: *T, count: int) -> Array[T]
+
+// An Array of count zero elements, or none if allocator has no room for them or count is negative.
+// Use it for a size that comes from input, where with_len would panic. It works for plain element types only.
+// Call it as Array[T].try_with_len(mut allocator, count).
+// cost: one buffer of count elements in allocator
+pub fn Array.try_with_len[T](allocator: *mut mem::Allocator, count: int) -> ?Array[T] {
+    if (count < 0) or (count > (9223372036854775807 / max(1, #sizeof(T)))) then return none
+    if count == 0 then return some(Array[T].with_cap(mut allocator, 0))
+    let memory = #unsafe mem::try_alloc[T](mut allocator, count) orelse return
+    return some(#unsafe Array[T].from_ptr(memory, count))
+}
+
+// An empty Array with room for cap elements, or none if allocator has no room for them or cap is negative.
+// It works for plain element types only. Call it as Array[T].try_with_cap(mut allocator, cap).
+// cost: one buffer of cap elements in allocator
+pub fn Array.try_with_cap[T](allocator: *mut mem::Allocator, cap: int) -> ?Array[T] {
+    let mut out = Array[T].try_with_len(mut allocator, cap) orelse return
+    mut out.clear()
+    return some(out)
+}
+
+// The address of the first element, read-only. It also works on an empty Array.
+// To let C write into the buffer, pass &mut a[0] instead.
+pub #builtin fn ptr[T](a: []T) -> *T
+
+// The number of elements. It works on an Array, a Slice and a [N]T.
+pub #builtin fn len[T](a: []T) -> int
+
+// Whether there are no elements.
+pub fn is_empty[T](a: []T) -> bool { return a.len() == 0 }
+
+// The number of elements the buffer can hold before it must grow. Only an Array has a capacity, not a Slice.
+// It takes *Array[T] because an Array[T] with own elements would be consumed if passed by value.
+pub #builtin fn cap[T](a: *Array[T]) -> int
+
+// Adds x at the end. When the Array is full it first grows through allocator, to twice its capacity (8 at least).
+// If the buffer is the last allocation of an arena, it grows in place. Use try_push to add without ever allocating.
+// cost: O(1) amortized; a replacement buffer in allocator when it grows
+pub #builtin fn push[T](a: *mut Array[T], allocator: *mut mem::Allocator, x: T)
+
+// Removes the last element and returns it, or returns none if the Array is empty.
+// cost: O(1)
+pub #builtin fn pop[T](a: *mut Array[T]) -> ?T
+
+// A copy of the last element, or none if there are no elements.
+// It works for plain elements. For own elements use &a[a.len() - 1].
+// cost: O(1)
+pub #builtin fn last[T](a: []T) -> ?T
+
+// A copy of the element at index. It works for plain elements.
+// panics: index is out of range
+// cost: O(1)
+pub #builtin fn get[T](a: []T, index: int) -> T
+
+// Sets len to 0. It works for plain elements only: own elements must go out through drain.
+// cost: O(1)
+pub #builtin fn clear[T](a: *mut Array[T])
+
+// Removes the element at index and returns it, moving the last element into its place. The order changes.
+// panics: index is out of range
+// cost: O(1)
+pub #builtin fn swap_remove[T](a: *mut Array[T], index: int) -> T
+
+// Removes the element at index and returns it, moving the later elements down by one. The order is kept.
+// panics: index is out of range
+// cost: O(n)
+pub #builtin fn remove_at[T](a: *mut Array[T], index: int) -> T
+
+// Inserts x at index and moves the elements from index on up by one.
+// When the Array is full it first grows through allocator, as push does.
+// panics: index is negative or past len
+// cost: O(n); a replacement buffer in allocator when it grows
+pub #builtin fn insert_at[T](a: *mut Array[T], allocator: *mut mem::Allocator, index: int, x: T)
+
+// Like insert_at, but it never allocates. It works for plain elements only. It returns true on success, and false with nothing changed if the Array is full.
+// panics: index is negative or past len
+// cost: O(n)
+pub #builtin fn try_insert_at[T](a: *mut Array[T], index: int, x: T) -> bool
+
+// Sets len to new_len and fills any new elements with zeros. If new_len is beyond cap, the Array first grows
+// through allocator, to new_len or twice its capacity, whichever is more. It works for plain elements only.
+// panics: new_len is negative
+pub #builtin fn resize[T](a: *mut Array[T], allocator: *mut mem::Allocator, new_len: int)
+
+// Like resize, but it never allocates. It returns true on success, and false with nothing changed if new_len is beyond cap.
+// panics: new_len is negative
+pub #builtin fn try_resize[T](a: *mut Array[T], new_len: int) -> bool
+
+// Gives the Array room for cap elements, allocated from allocator. The length is unchanged.
+// cost: O(len); a replacement buffer in allocator when cap increases
+pub #builtin fn grow[T](a: *mut Array[T], allocator: *mut mem::Allocator, cap: int)
+
+// Gives a's buffer back to allocator, which must be the one that made it.
+// Only the buffer is freed, not whatever the elements point to.
+pub #builtin fn free[plain T](a: Array[T], allocator: *mut mem::Allocator)
+
+// Hands out every own element of a, then gives its buffer back to allocator.
+// Write `for x in free(own a, mut allocator) { }`. Only for loops can call it.
+pub #builtin fn free[own T](a: Array[T], allocator: *mut mem::Allocator, body: #block(x: T))
+
+// Adds x at the end and returns true if there is room. If the Array is full it returns false and changes nothing.
+// It never allocates. It works for plain elements only: the compiler rejects own elements, so use push for those.
+pub #builtin fn try_push[T](a: *mut Array[T], x: T) -> bool
+
+// Sorts in place, ascending. Elements may be numbers, Str, or structs and enums with an
+// op::cmp(a: T, b: T) -> Ordering, which orders them as a < b does. Elements must be plain.
+// It is a heapsort, so it is not stable: equal elements may change places.
+// cost: O(n log n), no allocation
+pub #builtin fn sort[T](a: []mut T)
+
+// Sorts in place, ascending by the comparator block: sort_by(&mut xs, { a, b => a.key < b.key }).
+// Elements must be plain. It is a heapsort, so it is not stable: equal elements may change places.
+// Use stable_sort to keep equal elements in their order.
+// cost: O(n log n), no allocation
+pub #builtin fn sort_by[T](a: []mut T, less: #block(a: T, b: T) -> bool)
+
+// The bytes of an Array[u8] or a Slice[u8] as a Str that shares the same buffer.
+// cost: O(1), no allocation
+pub #builtin fn as_str(a: []u8) -> Str
+
+// The elements from..end as a Slice that shares a's buffer, without copying.
+// It works on an Array, a [N]T and a Slice, with plain elements only. The view is writable only if the source
+// was marked mut: a.slice(i, j) is a Slice[T], while mut a.slice(i, j) and mut p.slice(i, j) are Slice[T, mut].
+// To get an Array that owns a copy, use clone(mut allocator, s).
+// panics: from > end, or from or end is outside 0..len
+// cost: O(1), no allocation
+pub #builtin fn slice[T, m](a: []m T, from: int, end: int) -> Slice[T, m]
+
+// A for-loop source that hands out every own element and ends the Array, taken by value.
+// Write `for x in consume(own a) { }`. Only for loops can call it.
+pub #builtin fn consume[T](a: Array[T], body: #block(x: T))
+
+// A for-loop source that hands out every own element and leaves the Array empty, taken by *mut.
+// Write `for x in drain(&mut a) { }`. Only for loops can call it.
+pub #builtin fn drain[T](a: *mut Array[T], body: #block(x: T))
+
+// The long forms of `for x in a` and `for i, x in a`, which the for loop runs.
+// They take any container a for loop accepts: an Array, a Map, a Str, a [N]T.
+pub #builtin fn each[T](a: []T, body: #block(x: T))
+pub #builtin fn each_indexed[T](a: []T, body: #block(index: int, x: T))
+
+// The buffer's address as read-only bytes, for C calls that take any kind of data, such as GL buffers and textures.
+// Pass byte_size() along with it.
+pub #builtin fn as_bytes[T](a: []T) -> *u8
+
+// The buffer's address as writable bytes, for C code that fills the Array, such as glReadPixels.
+pub #builtin fn as_bytes_mut[T](a: []mut T) -> *mut u8
+
+// The total size of the elements in bytes: len times the size of one element.
+pub #builtin fn byte_size[T](a: []T) -> int
+
+// Helpers over Array[T], [N]T and slices. Each is checked for the element type it is called with. The ones that
+// use `==` or `<` work for numbers and bools but not for Str or structs: for those, use the `_where` variants,
+// which take a block ({ x => ... }, { x, y => ... }) instead. Elements are plain values: they are copied, never owned.
+
+// A cursor over the elements of an Array, a [N]T or a Slice (see std/iterator). It is a view of the container's elements.
+pub struct Elems[T] { items: []T }
+
+// Calls body with a copy of each element. A for loop and the std/iterator functions run this.
+pub #impl(op::each) fn visit[T](cursor: *Elems[T], body: #block(x: T)) { for x in cursor.items { body(x) } }
+
+// The elements as an iterator that copies them out one by one: for x in xs.iter() { }, xs.iter().skip(1).take(3).
+// The iterator points at the container, so do not move or free the container while the iterator is in use.
+// T must be plain.
+pub #impl(iterator::iter) fn iter[T](a: []T) -> iterator::Iter[Elems[T], T] {
+    return iterator::Iter.from(Elems(items = a))
+}
+
+// The index of the first element equal to x, or none if there is none.
+// cost: O(n)
+pub fn index_of[T](a: []T, x: T) -> ?int {
+    for i in 0..a.len() { if a[i] == x then return i }
+    return none
+}
+
+// Whether some element equals x.
+pub fn contains[T](a: []T, x: T) -> bool {
+    for i in 0..a.len() { if a[i] == x then return true }
+    return false
+}
+
+// The index of the first element the block is true for, or none if there is none.
+pub fn index_of_where[T](a: []T, pred: #block(x: T) -> bool) -> ?int {
+    for i in 0..a.len() { if pred(a[i]) then return i }
+    return none
+}
+
+// Whether the block is true for at least one element.
+pub fn contains_where[T](a: []T, pred: #block(x: T) -> bool) -> bool {
+    for i in 0..a.len() { if pred(a[i]) then return true }
+    return false
+}
+
+// The number of elements the block is true for.
+pub fn count_where[T](a: []T, pred: #block(x: T) -> bool) -> int {
+    let mut matches = 0
+    for i in 0..a.len() {
+        if pred(a[i]) {
+            set matches += 1
+        }
+    }
+    return matches
+}
+
+// Reverses the elements in place.
+pub fn reverse[T](mut a: []mut T) {
+    let mut front = 0
+    let mut back  = a.len() - 1
+    while front < back {
+        let held     = a[front]
+        set a[front] = a[back]
+        set a[back]  = held
+        set front += 1
+        set back -= 1
+    }
+}
+
+// Whether a and b have the same length and equal elements, in order.
+pub fn equal[T](a: []T, b: []T) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() { if a[i] != b[i] then return false }
+    return true
+}
+
+// Like equal, but the block decides whether two elements match (for Str: { x, y => x == y }).
+pub fn equal_where[T](a: []T, b: []T, same: #block(x: T, y: T) -> bool) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() { if not same(a[i], b[i]) then return false }
+    return true
+}
+
+// Sets every element, up to len, to x.
+pub fn fill[T](mut a: []mut T, x: T) {
+    for i in 0..a.len() { set a[i] = x }
+}
+
+// Adds every element of src at the end of dst, growing dst through allocator as push does.
+// src is an iterator such as m.values(), or anything that has an iterator::iter, which is called for it.
+// That covers an Array, a [N]T or a Slice (mut dst.extend(mut allocator, xs)) and a type of your own.
+// cost: O(n); a replacement buffer in allocator when it grows
+pub fn extend[S, T](dst: *mut Array[T], allocator: *mut mem::Allocator, src: iterator::Iter[S, T]) {
+    for x in src { mut dst.push(mut allocator, x) }
+}
+
+// Like extend, but it adds make(x) for each element x of src:
+// mut jobs.extend_as(mut allocator, paths, { path => Job(path = path) }).
+// cost: O(n); a replacement buffer in allocator when it grows
+pub fn extend_as[S, T, U](
+    dst:       *mut Array[U],
+    allocator: *mut mem::Allocator,
+    src:       iterator::Iter[S, T],
+    make:      #block(x: T) -> U,
+) {
+    for x in src { mut dst.push(mut allocator, make(x)) }
+}
+
+// Removes, in place, every element that equals the one before it, so a sorted Array loses its duplicates.
+// panics: never in practice; the call only shrinks the Array, so it cannot run out of room
+pub fn compact[T](a: *mut Array[T]) {
+    if a.len() < 2 then return
+    let mut w = 1
+    for read in 1..a.len() {
+        if a[read] != a[w - 1] {
+            set a[w] = a[read]
+            set w += 1
+        }
+    }
+    if not mut a.try_resize(w) then panic("a full")
+}
+
+// Like compact, but the block says whether two neighbouring elements count as the same.
+// panics: never in practice; the call only shrinks the Array, so it cannot run out of room
+pub fn compact_where[T](a: *mut Array[T], same: #block(x: T, y: T) -> bool) {
+    if a.len() < 2 then return
+    let mut w = 1
+    for read in 1..a.len() {
+        if not same(a[w - 1], a[read]) {
+            set a[w] = a[read]
+            set w += 1
+        }
+    }
+    if not mut a.try_resize(w) then panic("a full")
+}
+
+// Keeps only the first new_len elements. It works for plain elements only: own elements must go out through drain.
+// panics: new_len is outside 0..len
+// cost: O(1), no allocation
+pub fn truncate[plain T](a: *mut Array[T], new_len: int) {
+    if new_len < 0 or new_len > a.len() then panic("length ${new_len} out of range for length ${a.len()}")
+    assert(mut a.try_resize(new_len))
+}
+
+// Takes out the elements from..end and moves the later elements down. The order is kept.
+// It works for plain elements only.
+// panics: from > end, or from or end is outside 0..len
+// cost: O(len - end), no allocation
+pub fn remove_range[plain T](a: *mut Array[T], from: int, end: int) {
+    if from < 0 or from > end or end > a.len() then panic("range ${from}..${end} out of range for length ${a.len()}")
+    let gap = end - from
+    if gap == 0 then return
+    for i in end..a.len() { set a[i - gap] = a[i] }
+    mut a.truncate(a.len() - gap)
+}
+
+// Removes, in place, every element equal to x and returns how many it removed. The order of the rest is kept.
+// It works for plain elements only. To remove only the first one, use index_of and remove_at.
+// cost: O(n), no allocation
+pub fn remove_all[plain T](a: *mut Array[T], x: T) -> int {
+    let first = a.index_of(x) orelse return 0
+    let mut kept = first
+    for read in first + 1..a.len() {
+        if a[read] != x {
+            set a[kept] = a[read]
+            set kept += 1
+        }
+    }
+    let removed = a.len() - kept
+    mut a.truncate(kept)
+    return removed
+}
+
+// Like remove_all, but it removes every element the block is true for.
+// panics: the block changes the length of a
+// cost: O(n), no allocation
+pub fn remove_where[plain T](a: *mut Array[T], pred: #block(x: T) -> bool) -> int {
+    let orig_len = a.len()
+    let first    = a.index_of_where(pred) orelse return 0
+    if a.len() != orig_len then panic("remove_where: the block changed the length of the Array")
+    let mut kept = first
+    for read in first + 1..orig_len {
+        let drop = pred(a[read])
+        if a.len() != orig_len then panic("remove_where: the block changed the length of the Array")
+        if not drop {
+            set a[kept] = a[read]
+            set kept += 1
+        }
+    }
+    let removed = a.len() - kept
+    mut a.truncate(kept)
+    return removed
+}
+
+// The smallest element by <, or none if there are no elements. If a float Array holds NaNs, the result is unspecified.
+pub fn min_of[T](a: []T) -> ?T {
+    if a.len() == 0 then return none
+    let mut smallest = a[0]
+    for i in 1..a.len() {
+        if a[i] < smallest {
+            set smallest = a[i]
+        }
+    }
+    return some(smallest)
+}
+
+// The largest element by <, or none if there are no elements. If a float Array holds NaNs, the result is unspecified.
+pub fn max_of[T](a: []T) -> ?T {
+    if a.len() == 0 then return none
+    let mut largest = a[0]
+    for i in 1..a.len() {
+        if largest < a[i] {
+            set largest = a[i]
+        }
+    }
+    return some(largest)
+}
+
+// The first smallest element, ordered by the block { x, y => x < y }, or none if there are no elements.
+pub fn min_by[T](a: []T, less: #block(x: T, y: T) -> bool) -> ?T {
+    if a.len() == 0 then return none
+    let mut smallest = a[0]
+    for i in 1..a.len() {
+        if less(a[i], smallest) {
+            set smallest = a[i]
+        }
+    }
+    return some(smallest)
+}
+
+// The first largest element, ordered by the block { x, y => x < y }, or none if there are no elements.
+pub fn max_by[T](a: []T, less: #block(x: T, y: T) -> bool) -> ?T {
+    if a.len() == 0 then return none
+    let mut largest = a[0]
+    for i in 1..a.len() {
+        if less(largest, a[i]) {
+            set largest = a[i]
+        }
+    }
+    return some(largest)
+}
+
+// The index of the first element equal to x, or none if there is none. The Array must be sorted ascending.
+// cost: O(log n)
+pub fn binary_search[T](a: []T, x: T) -> ?int {
+    let position = core::binary_search(a.len(), { k => not (a[k] < x) })
+    if (position < a.len()) and (a[position] == x) then return some(position)
+    return none
+}
+
+// Whether the elements are in ascending order by <. Equal neighbours are fine, and so are zero or one elements.
+pub fn is_sorted[T](a: []T) -> bool {
+    for i in 1..a.len() { if a[i] < a[i - 1] then return false }
+    return true
+}
+
+// Like is_sorted, but the order is given by the block { x, y => x < y }.
+pub fn is_sorted_by[T](a: []T, less: #block(x: T, y: T) -> bool) -> bool {
+    for i in 1..a.len() { if less(a[i], a[i - 1]) then return false }
+    return true
+}
+
+// Sorts in place, ascending by the block { x, y => x < y }, keeping equal elements in their original order.
+// It merge-sorts an Array of indexes, then moves the elements into place along the permutation cycles.
+// cost: O(n log n); two scratch Arrays of n ints in allocator, freed at the end on a heap but kept by an arena
+pub fn stable_sort[T](mut a: []mut T, allocator: *mut mem::Allocator, less: #block(x: T, y: T) -> bool) {
+    let count = a.len()
+    if count < 2 then return
+    let mut tmp = Array[int].with_len(mut allocator, count)
+    let idx = {
+        let mut idx = Array[int].with_len(mut allocator, count)   // idx[k]: where the element for position k comes from
+        for i in 0..count { set idx[i] = i }
+        let mut w = 1
+        while w < count {
+            let mut run_start = 0
+            while run_start < count {
+                let mid     = min(run_start + w, count)
+                let run_end = min(run_start + (2 * w), count)
+                let mut left  = run_start
+                let mut right = mid
+                let mut out   = run_start
+                while (left < mid) and (right < run_end) {
+                    // take from the right run only when it is strictly smaller: that keeps it stable
+                    if less(a[idx[right]], a[idx[left]]) {
+                        set tmp[out] = idx[right]
+                        set right += 1
+                    } else {
+                        set tmp[out] = idx[left]
+                        set left += 1
+                    }
+                    set out += 1
+                }
+                while left < mid {
+                    set tmp[out] = idx[left]
+                    set left += 1
+                    set out  += 1
+                }
+                while right < run_end {
+                    set tmp[out] = idx[right]
+                    set right += 1
+                    set out   += 1
+                }
+                set run_start += 2 * w
+            }
+            for slot in 0..count { set idx[slot] = tmp[slot] }
+            set w *= 2
+        }
+        idx
+    }
+    // Apply the permutation: for each cycle, hold its first element and shift the others back.
+    for slot in 0..count { set tmp[slot] = 0 }   // tmp[q] = 1 once position q is placed
+    for start in 0..count {
+        if (tmp[start] == 1) or (idx[start] == start) then continue
+        let first = a[start]
+        let mut cursor = start
+        while idx[cursor] != start {
+            set a[cursor]   = a[idx[cursor]]
+            set tmp[cursor] = 1
+            set cursor      = idx[cursor]
+        }
+        set a[cursor]   = first
+        set tmp[cursor] = 1
+    }
+    idx.free(mut allocator)
+    tmp.free(mut allocator)
+}
+
+// The sum of the elements, or 0 for an empty Array.
+// panics: integer overflow, as `+` does
+// cost: O(n)
+pub fn sum[T](a: []T) -> T {
+    let mut total: T = 0
+    for i in 0..a.len() { set total += a[i] }
+    return total
+}

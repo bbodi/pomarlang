@@ -1,0 +1,46 @@
+// orelse through a *?T or a *mut ?T gives a pointer to the payload, as if let does: *T or *mut T
+struct Slot { name: Str, hits: int }
+
+fn bump(slot: *mut ?Slot) {
+    let mut held = slot orelse return   // -> Nothing: leaves early on none
+    set held.hits = held.hits + 1
+}
+
+fn hits_of(slot: *?Slot) -> int {
+    let held = slot orelse return -1
+    return held.hits
+}
+
+fn find(slot: *mut ?Slot) -> ?*mut Slot {
+    let mut held = slot orelse return   // -> ?U: returns none
+    return held
+}
+
+fn lifted(slot: *?Slot) -> *Slot | NoSlot {
+    return slot orelse NoSlot()
+}
+
+error NoSlot {}
+
+fn main() {
+    let mut full: ?Slot  = some(Slot(name = "a", hits = 1))
+    let mut empty: ?Slot = none
+    bump(&mut full)
+    bump(&mut empty)
+    println(hits_of(&full), " ", hits_of(&empty))
+    let mut inside = &mut full orelse panic("none")
+    set inside.hits = 10
+    println(hits_of(&full))
+    println(find(&mut empty) == none, " ", find(&mut full) == none)
+    let mut count: ?int = some(4)
+    let mut at          = &mut count orelse return
+    set *at = 5
+    println(count orelse 0)
+    let shown = lifted(&full) orelse panic("missing")
+    println(shown.name, " ", shown.hits)
+    if let _ = lifted(&empty) {
+        println("found")
+    } else _ {
+        println("no slot")
+    }
+}

@@ -1,0 +1,30 @@
+// the forms the own-element loop advice gives compile and walk the elements by pointer
+own struct Conn { fd: int }
+own struct Pool { conns: Array[own Conn] }
+
+fn total(conns: *Array[own Conn]) -> int {
+    let mut sum = 0
+    for conn in &*conns { set sum = sum + conn.fd }
+    return sum
+}
+
+fn bump(conns: *mut Array[own Conn]) {
+    for mut conn in &mut *conns { set conn.fd = conn.fd + 10 }
+}
+
+fn pool_total(pool: *Pool) -> int {
+    let mut sum = 0
+    for conn in &pool.conns { set sum = sum + conn.fd }
+    return sum
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(4096, name = "main")
+    let mut allocator = mut arena.allocator()
+    let own pool      = Pool(conns = Array[own Conn].with_cap(&mut allocator, 2))
+    mut pool.conns.push(&mut allocator, own Conn(fd = 1))
+    mut pool.conns.push(&mut allocator, own Conn(fd = 2))
+    bump(&mut pool.conns)
+    println(total(&pool.conns), " ", pool_total(&pool))
+    for conn in consume(own pool.conns) { #unsafe forget(own conn) }
+}

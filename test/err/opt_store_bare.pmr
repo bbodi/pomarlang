@@ -1,0 +1,19 @@
+// a literal stored into a ?T: after an int becomes ?int, an old row = -1 would compile and be a value, not none
+struct Cursor {
+    row: ?int,
+    name: ?Str,
+}
+
+fn find(found: bool) -> ?int {
+    if found then return some(3)
+    return -1   // error: a bare -1 does not convert to ?int: write some(-1), or none when it means no value
+}
+
+fn main() {
+    let mut c = Cursor(row = -1, name = none)   // error: a bare -1 does not convert to ?int: write some(-1), or none when it means no value
+    set c.name = ""   // error: a bare "" does not convert to ?Str: write some(""), or none when it means no value
+    let n = 5
+    set c.row = n
+    let flag: ?bool = true   // error: a bare true does not convert to ?bool: write some(true), or none when it means no value
+    println(c.row == find(true) and flag != none)
+}

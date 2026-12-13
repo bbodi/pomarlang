@@ -1,0 +1,27 @@
+// What test/ok/use.pmr brings in with use.
+pub struct Cell { pub value: int }
+pub enum Shape {
+    Dot,
+    Square: int,
+}
+pub struct Box[T] { pub item: T }
+pub let SIZE             = 3
+pub #unsafe let mut hits = 0
+
+pub fn double   (x: int)    -> int { return x * 2 }
+pub fn first [T](b: Box[T]) -> T   { return b.item }
+pub fn each_up(count: int, body: #block(index: int)) {
+    for i in 0..count { body(i) }
+}
+pub fn area(shape: Shape) -> int {
+    if shape as Shape.Square { return shape.value * shape.value }
+    return 0
+}
+pub fn evens(allocator: *mut mem::Allocator, count: int) -> Array[int] {
+    let mut a = Array[int].with_cap(mut allocator, count)
+    for i in 0..count { push(&mut a, mut allocator, i * 2) }
+    return a
+}
+// named like a builtin: bare abs stays the builtin, use_lib::abs reaches this one
+pub fn abs(x: int) -> int { return 99 }
+fn hidden() -> int { return 7 }

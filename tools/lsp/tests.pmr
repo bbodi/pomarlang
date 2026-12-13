@@ -1,0 +1,199 @@
+// Running a _test file's tests: its code lenses, and the run a lens asks for, after the message that asked.
+import "../pomarc/pomarc"
+import "std/json"
+import "std/os"
+import "std/slashpath"
+import "std/process"
+
+// The protocol's MessageTypes the server sends; json::to_json writes each one's number.
+enum MessageType { Error, Info, Log }
+
+#impl(json::to_json) fn write_json(kind: MessageType, w: *mut json::Writer) {
+    json::write(mut w, if kind as MessageType.{
+        Error => 1
+        Info  => 3
+        Log   => 4
+    })
+}
+
+// In a _test file: run all of them at the top, run this one at each test_ function.
+fn code_lens(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    let file = h.file.path()
+    json::array(mut w, {
+        if slashpath::stem(file).ends_with("_test") {
+            let text = h.file.text()
+            put_lens(mut w, h, 0, file, "", "run the tests")
+            for x in pomarc::outline(mut allocator, text) {
+                let name = text.slice(x.off, x.off + x.len)
+                if (x.kind == pomarc::DeclKind.Fn) and name.starts_with("test_") {
+                    put_lens(mut w, h, x.off, file, name, "run test")
+                }
+            }
+        }
+    })
+}
+
+fn put_lens(w: *mut json::Writer, h: *Here, off: int, file: Str, name: Str, title: Str) {
+    json::object(mut w, {
+        json::key(mut w, "range")
+        put_range(mut w, &h.lines, off, 0)
+        json::key(mut w, "command")
+        json::object(mut w, {
+            json::field(mut w, "title", title)
+            json::field(mut w, "command", "pomar.runTest")
+            json::key(mut w, "arguments")
+            json::array(mut w, {
+                json::write(mut w, file)
+                json::write(mut w, name)
+            })
+        })
+    })
+}
+
+// A caller that drives the handler directly can run one test to completion.
+pub fn run_pending(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    server:           *mut Server,
+) -> Array[Str] {
+    let test            = server.test_run orelse return []
+    set server.test_run = none
+    return run_test(mut allocator, mut stderr_allocator, pomar_exe(mut allocator, server), test, { true })
+}
+
+// Drain each pipe and give the transport a turn between reads. It returns false on shutdown.
+fn run_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    program:          Str,
+    test:             TestRun,
+    pump:             #block() -> bool,
+) -> Array[Str] {
+    let mut answers = Array[Str].with_cap(mut allocator, 3)
+    let file    = test.file
+    let name    = test.name
+    let command = {
+        let mut command = process::Cmd(mut allocator, program, ["test", file, "--quiet"])
+        if name.len() > 0 {
+            process::arg(&mut command, mut allocator, "--run")
+            process::arg(&mut command, mut allocator, name)
+        }
+        set command.stdin  = process::Stdio.Null   // stdin is the editor's
+        set command.stdout = process::Stdio.Pipe
+        set command.stderr = process::Stdio.Pipe
+        set command.group  = true
+        command
+    }
+    let outcome = if let child = process::Child.spawn(mut allocator, &command) {
+        let own stdout = process::take_stdout(&mut child)
+        let own stderr = process::take_stderr(&mut child)
+        let captured = {
+            let mut out    = String.with_cap(mut allocator, 4096)
+            let mut errors = String.with_cap(mut stderr_allocator, 4096)
+            let failure = drain_test(
+                mut allocator,
+                mut stderr_allocator,
+                &mut child,
+                &mut stdout,
+                &mut stderr,
+                &mut out,
+                &mut errors,
+                { pump() },
+            )
+            mut out.push_str(mut allocator, errors)
+            struct(log = out.as_str(), failure = failure)
+        }
+        if captured.failure != none {
+            process::kill(&mut child)
+        }
+        os::close(own stdout)
+        os::close(own stderr)
+        let status = process::wait(own child)
+        let mut summary: Str = "no output"
+        for line in captured.log.lines() {
+            if line.trim().len() > 0 {
+                set summary = line.trim()
+            }
+        }
+        TestOutcome(
+            kind = if status.success() and (captured.failure == none) then MessageType.Info else MessageType.Error,
+            log  = captured.log,
+            msg  = captured.failure orelse summary,
+        )
+    } else {
+        TestOutcome(kind = MessageType.Error, log = "", msg = fmt(mut allocator, "cannot run ", program).as_str())
+    }
+    notify(mut allocator, &mut answers, "window/logMessage", { mut w =>
+        json::object(mut w, {
+            json::field(mut w, "type", MessageType.Log)
+            json::field(mut w, "message", outcome.log)
+        })
+    })
+    notify(mut allocator, &mut answers, "window/showMessage", { mut w =>
+        json::object(mut w, {
+            json::field(mut w, "type", outcome.kind)
+            json::field(
+                mut w,
+                "message",
+                fmt(mut allocator, if name.len() > 0 then name else slashpath::base(file), ": ", outcome.msg),
+            )
+        })
+    })
+    reply(mut allocator, &mut answers, test.id, { mut w => json::null(mut w) })
+    return answers
+}
+
+struct TestOutcome { kind: MessageType, log: Str, msg: Str }
+
+fn drain_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    child:            *mut process::Child,
+    stdout:           *mut os::File,
+    stderr:           *mut os::File,
+    out:              *mut String,
+    errors:           *mut String,
+    pump:             #block() -> bool,
+) -> ?Str {
+    let mut out_done = false
+    let mut err_done = false
+    loop {
+        if not pump() then return some("test cancelled")
+        let out_read = read_output(mut allocator, mut stdout, mut out, &mut out_done) orelse return some(
+            "cannot read test stdout",
+        )
+        let err_read = read_output(mut stderr_allocator, mut stderr, mut errors, &mut err_done) orelse return some(
+            "cannot read test stderr",
+        )
+        if out_done and err_done and (process::poll(mut child) != none) then return none
+        if not out_read and not err_read {
+            os::sleep(0.005)
+        }
+    }
+}
+
+fn read_output(
+    allocator: *mut mem::Allocator,
+    stream:    *mut os::File,
+    text:      *mut String,
+    done:      *mut bool,
+) -> bool | os::OpFailed {
+    if *done or not os::readable(stream) then return false
+    let mut buffer = [8192]u8(fill = 0)
+    let got   = os::read(mut stream, &mut buffer) orelse return
+    set *done = got == 0
+    mut text.push_str(mut allocator, Str.from_bytes(buffer.slice(0, got)))
+    return got > 0
+}
+
+// The pomar beside std: in the build folder of a checkout, or bin; else the one on PATH.
+fn pomar_exe(allocator: *mut mem::Allocator, server: *Server) -> Str {
+    if server.std.len() == 0 then return "pomar"
+    let top          = slashpath::dir(mut allocator, server.std)
+    let names: []Str = if build::WINDOWS then ["build/pomar.exe", "bin/pomar.exe"] else ["build/pomar", "bin/pomar"]
+    for x in names {
+        let candidate = slashpath::join(mut allocator, top, x)
+        if os::is_file(candidate) then return candidate
+    }
+    return "pomar"
+}

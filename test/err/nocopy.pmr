@@ -1,0 +1,46 @@
+// NoCopy values cannot be copied by value from places, dereferenced, or iterated by value.
+import "std/thread"
+
+struct Wrap { mutex: thread::Mutex }
+
+fn take_mutex(mutex: thread::Mutex) {
+    let own guard = mutex.lock()
+    thread::unlock(own guard)
+}
+
+fn return_local() -> thread::Mutex {
+    let local = thread::Mutex()
+    return local   // error: Mutex cannot be copied
+}
+
+fn copy_from_ptr(pointer: *thread::Mutex) -> thread::Mutex {
+    return *pointer   // error: Mutex cannot be copied
+}
+
+fn main() {
+    let first = thread::Mutex()
+    let copy  = first   // error: Mutex cannot be copied
+
+    let mut second = thread::Mutex()
+    set second = first   // error: Mutex cannot be copied
+
+    take_mutex(first)   // error: Mutex cannot be copied
+    let wrap = Wrap(mutex = first)   // error: Mutex cannot be copied
+
+    let maybe_mutex: ?thread::Mutex = some(thread::Mutex())
+    if let taken = maybe_mutex {   // error: Mutex cannot be copied
+        let own guard = taken.lock()
+        thread::unlock(own guard)
+    }
+    let fallback = maybe_mutex orelse thread::Mutex()   // error: ?Mutex cannot be copied
+
+    let locks = [2]thread::Mutex[thread::Mutex(), thread::Mutex()]
+    for lock in locks {   // error: Mutex cannot be copied
+        let own guard = lock.lock()
+        thread::unlock(own guard)
+    }
+
+    let _ = &copy
+    let _ = &wrap
+    let _ = &fallback
+}

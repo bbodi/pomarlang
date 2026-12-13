@@ -1,0 +1,23 @@
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a = os::args()
+    println("args ", a.len())
+    let path = fmt(&mut memory, "${os::temp_dir(&mut memory)}/pomar_os_test.txt")
+    os::write_file(path, "hello file\n")        orelse println("write failed")
+    let data = os::read_file(&mut memory, path) orelse err { panic("cannot read ", path) }
+    print(as_str(data))
+    if let y = os::read_file(&mut memory, "/nonexistent/x") {
+        println("unexpected")
+    } else failure {
+        if failure as os::IoError.{
+            NotFound    => println("not found ", failure.path)
+            WriteFailed => println("??")
+        }
+    }
+    let start = os::now()
+    println("time ok ", os::now() >= start)
+}

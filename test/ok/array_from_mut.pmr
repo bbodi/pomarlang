@@ -1,0 +1,34 @@
+// Array.from follows the mark on its source: mut docs copies the *mut elements as they are, and a
+// struct that holds a *mut too. An unmarked source of plain elements copies as before.
+struct Doc   { count: int }
+struct Entry { doc: *mut Doc }
+
+fn bump(doc: *mut Doc) { set doc.count += 1 }
+
+fn gather(docs: *mut Array[*mut Doc], memory: *mut mem::Allocator, first: *mut Doc, second: *mut Doc) {
+    mut docs.push(mut memory, first)
+    mut docs.push(mut memory, second)
+    let mut copies = Array.from(mut memory, mut docs)
+    for mut slot in &mut copies { bump(mut *slot) }
+    println(copies.len(), " ", copies.cap(), " ", docs.len())
+    let mut entries = Array[Entry].with_cap(mut memory, 1)
+    mut entries.push(mut memory, Entry(doc = first))
+    let mut held = Array.from(mut memory, &mut entries)
+    bump(mut held[0].doc)
+    let mut rest = mut docs.slice(1, 2)
+    let mut tail = Array.from(mut memory, mut rest)
+    bump(mut tail[0])
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut first        = Doc(count = 1)
+    let mut second       = Doc(count = 5)
+    let mut docs         = Array[*mut Doc].with_cap(&mut memory, 2)
+    gather(&mut docs, &mut memory, &mut first, &mut second)
+    println(first.count, " ", second.count)
+    let mut numbers = Array.from(&mut memory, [1, 2, 3])
+    let again = Array.from(&mut memory, &mut numbers)
+    println(again)
+}

@@ -1,0 +1,78 @@
+// #typeid(T): an int unique to the type T in this program, numbered from 0 in order of first use. Equal for the
+// same type wherever it is written, different for every other type, and per instance inside a generic.
+
+struct Point { x: int, y: int }
+struct Pair[A, B] { first: A, second: B }
+own struct File { fd: int }
+enum Shape { Circle: f64, Square: f64 }
+
+// a generic's #typeid follows its instance
+fn id_of    [T](x: T)        -> int { return #typeid(T) }
+fn id_of_ptr[T](pointer: *T) -> int { return #typeid(*T) }
+struct Boxed[T] { value: T }
+fn boxed_id[T]() -> int { return #typeid(Boxed[T]) }
+
+// a type-keyed table: an Array indexed by #typeid, as an ECS keeps its component ids
+struct Registry { names: Array[Str] }
+fn register[T](allocator: *mut mem::Allocator, r: *mut Registry, name: Str) {
+    let type_id = #typeid(T)
+    while r.names.len() <= type_id { mut r.names.push(mut allocator, "") }
+    set r.names[type_id] = name
+}
+fn name_of[T](r: *Registry) -> Str { return if #typeid(T) < r.names.len() then r.names[#typeid(T)] else "?" }
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(mem::MB)
+    let mut arena_allocator = mut arena.allocator()
+    let a = #typeid(int)
+    println(a == #typeid(int), " ", a == #typeid(i64), " ", a != #typeid(i32), " ", a != #typeid(f64))
+    println(#typeid(Point) == #typeid(Point), " ", #typeid(Point) != #typeid(Str), " ", #typeid(Str) != #typeid(String))
+    println(#typeid(Pair[int, Str]) != #typeid(Pair[Str, int]), " ", #typeid(Pair[int, Str]) == #typeid(Pair[int, Str]))
+    println(#typeid(*Point) != #typeid(*mut Point), " ", #typeid(*Point) != #typeid(Point))
+    println(#typeid(Slice[int]) != #typeid(Slice[int, mut]), " ", #typeid([]int) == #typeid(Slice[int]))
+    println(
+        #typeid(Array[int]) != #typeid(Array[i32]),
+        " ",
+        #typeid(?int) != #typeid(int),
+        " ",
+        #typeid(Map[Str, int]) != #typeid(Map[Str, i32]),
+    )
+    println(
+        #typeid(own File) != #typeid(Point),
+        " ",
+        #typeid(Shape) != #typeid(Point),
+        " ",
+        #typeid(*fn(int) -> int) != #typeid(*fn(int) -> i32),
+    )
+    println(
+        id_of(1) == #typeid(int),
+        " ",
+        id_of("s") == #typeid(Str),
+        " ",
+        id_of(Point(x = 1, y = 2)) == #typeid(Point),
+    )
+    let point = Point(x = 1, y = 2)
+    println(
+        id_of_ptr(&point) == #typeid(*Point),
+        " ",
+        boxed_id[int]() == #typeid(Boxed[int]),
+        " ",
+        boxed_id[int]() != boxed_id[Str](),
+    )
+    // dense: a handful of types gives small numbers, all different
+    let ids = [5]int[#typeid(u8), #typeid(u16), #typeid(u32), #typeid(u64), #typeid(bool)]
+    let mut distinct = true
+    for i in 0..5 {
+        for j in 0..5 {
+            if (i != j) and (ids[i] == ids[j]) {
+                set distinct = false
+            }
+        }
+    }
+    println(distinct, " ", (max_of(ids) orelse 0) < 64)
+    let mut r = Registry(names = Array[Str].with_cap(&mut arena_allocator, 64))
+    register[Point](&mut arena_allocator, &mut r, "Point")
+    register[Pair[int, Str]](&mut arena_allocator, &mut r, "Pair[int, Str]")
+    register[f32](&mut arena_allocator, &mut r, "f32")
+    println(name_of[Point](&r), " ", name_of[Pair[int, Str]](&r), " ", name_of[f32](&r), " ", name_of[u8](&r))
+}

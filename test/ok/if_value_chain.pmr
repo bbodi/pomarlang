@@ -1,0 +1,197 @@
+// An if let or an if x as V that is the else of a value if, the fallback of an orelse or the arm of a match
+// is a value too: each arm of the chain gives the result.
+enum Shape    { Empty, Circle { radius: int }, Rect { width: int } }
+error Missing { key: Str }
+error Closed
+
+own struct Handle { id: int }
+fn Handle.open(id: int) -> own Handle | Closed {
+    if id == 0 then return Closed
+    return Handle(id = id)
+}
+fn close(handle: own Handle) -> int {
+    let id = handle.id
+    #unsafe forget(own handle)
+    return id
+}
+
+fn lookup(key: Str) -> Str | Missing {
+    if key == "known" then return "value"
+    return Missing(key = key)
+}
+
+fn let_after_let(first: ?Str, second: ?Str) -> Str {
+    let text = if let found = first {
+        found
+    } else if let other = second {
+        other
+    } else {
+        "neither"
+    }
+    return text
+}
+
+// with the type asked for, as a return value has it
+fn let_after_let_then(first: ?Str, second: ?Str) -> Str {
+    return if let found = first then found else if let other = second then other else "neither"
+}
+
+fn let_after_plain(flag: bool, second: ?Str) -> Str {
+    let text: Str = if flag {
+        "flag"
+    } else if let other = second {
+        other
+    } else {
+        "neither"
+    }
+    return text
+}
+
+fn let_after_as(shape: Shape, second: ?Str) -> Str {
+    let text: Str = if shape as Shape.Empty {
+        "empty"
+    } else if let other = second {
+        other
+    } else {
+        "neither"
+    }
+    return text
+}
+
+fn as_after_let(first: ?Str, shape: Shape) -> Str {
+    let text = if let found = first {
+        found
+    } else if shape as Shape.Circle {
+        "circle"
+    } else {
+        "no circle"
+    }
+    return text
+}
+
+fn as_after_plain(flag: bool, shape: Shape) -> int {
+    return if flag then -1 else if shape as Shape.Circle then shape.radius else 0
+}
+
+fn as_after_as(shape: Shape) -> int {
+    return if shape as Shape.Empty then 0 else if shape as Shape.Circle then shape.radius else -1
+}
+
+fn three_deep(first: ?Str, flag: bool, second: ?Str) -> Str {
+    let text: Str = if let found = first {
+        found
+    } else if flag {
+        "flag"
+    } else if let other = second {
+        other
+    } else {
+        "neither"
+    }
+    return text
+}
+
+// the last else binds the error of the if let it belongs to
+fn error_bound(first: ?Str, key: Str) -> Str {
+    let text = if let found = first {
+        found
+    } else if let value = lookup(key) {
+        value
+    } else failure {
+        failure.key
+    }
+    return text
+}
+
+// an own value is consumed in the arm that has it
+fn own_in_chain(flag: bool, id: int) -> int {
+    let number = if flag {
+        -1
+    } else if let handle = Handle.open(id) {
+        close(own handle)
+    } else {
+        0
+    }
+    return number
+}
+
+fn optional_result(first: ?Str, shape: Shape) -> ?Str {
+    return if let found = first then some(found) else if shape as Shape.Circle then some("circle") else none
+}
+
+fn in_match(flag: bool, second: ?Str) -> Str {
+    return if flag == {
+        true  => "flag"
+        false => if let other = second then other else "neither"
+    }
+}
+
+fn let_after_orelse(first: ?Str, second: ?Str) -> Str {
+    return first orelse if let other = second then other else "neither"
+}
+
+fn as_after_orelse(first: ?Str, shape: Shape) -> Str {
+    return first orelse if shape as Shape.Circle then "circle" else "no circle"
+}
+
+// an arm that leaves gives no value, as in any if
+fn leaving(flag: bool, second: ?Str) -> Str {
+    let text: Str = if flag {
+        "flag"
+    } else if let other = second {
+        return "left"
+    } else {
+        "neither"
+    }
+    return text
+}
+
+fn main() {
+    let circle = Shape.Circle(radius = 4)
+    let rect   = Shape.Rect(width = 2)
+    println("let_after_let: ",      let_after_let(some("a"), some("b")))
+    println("let_after_let: ",      let_after_let(none, some("b")))
+    println("let_after_let: ",      let_after_let(none, none))
+    println("let_after_let_then: ", let_after_let_then(some("a"), some("b")))
+    println("let_after_let_then: ", let_after_let_then(none, some("b")))
+    println("let_after_let_then: ", let_after_let_then(none, none))
+    println("let_after_plain: ",    let_after_plain(flag = true, second = some("b")))
+    println("let_after_plain: ",    let_after_plain(flag = false, second = some("b")))
+    println("let_after_plain: ",    let_after_plain(flag = false, second = none))
+    println("let_after_as: ",       let_after_as(Shape.Empty, some("b")))
+    println("let_after_as: ",       let_after_as(rect, some("b")))
+    println("let_after_as: ",       let_after_as(rect, none))
+    println("as_after_let: ",       as_after_let(some("a"), circle))
+    println("as_after_let: ",       as_after_let(none, circle))
+    println("as_after_let: ",       as_after_let(none, rect))
+    println("as_after_plain: ",     as_after_plain(flag = true, shape = circle))
+    println("as_after_plain: ",     as_after_plain(flag = false, shape = circle))
+    println("as_after_plain: ",     as_after_plain(flag = false, shape = rect))
+    println("as_after_as: ",        as_after_as(Shape.Empty))
+    println("as_after_as: ",        as_after_as(circle))
+    println("as_after_as: ",        as_after_as(rect))
+    println("three_deep: ",         three_deep(some("a"), flag = true, second = some("b")))
+    println("three_deep: ",         three_deep(none, flag = true, second = some("b")))
+    println("three_deep: ",         three_deep(none, flag = false, second = some("b")))
+    println("three_deep: ",         three_deep(none, flag = false, second = none))
+    println("error_bound: ",        error_bound(some("a"), "known"))
+    println("error_bound: ",        error_bound(none, "known"))
+    println("error_bound: ",        error_bound(none, "lost"))
+    println("own_in_chain: ",       own_in_chain(flag = true, id = 3))
+    println("own_in_chain: ",       own_in_chain(flag = false, id = 3))
+    println("own_in_chain: ",       own_in_chain(flag = false, id = 0))
+    println("optional_result: ",    optional_result(some("a"), rect) orelse "none")
+    println("optional_result: ",    optional_result(none, circle) orelse "none")
+    println("optional_result: ",    optional_result(none, rect) orelse "none")
+    println("in_match: ",           in_match(flag = true, second = none))
+    println("in_match: ",           in_match(flag = false, second = some("b")))
+    println("in_match: ",           in_match(flag = false, second = none))
+    println("let_after_orelse: ",   let_after_orelse(some("a"), some("b")))
+    println("let_after_orelse: ",   let_after_orelse(none, some("b")))
+    println("let_after_orelse: ",   let_after_orelse(none, none))
+    println("as_after_orelse: ",    as_after_orelse(some("a"), circle))
+    println("as_after_orelse: ",    as_after_orelse(none, circle))
+    println("as_after_orelse: ",    as_after_orelse(none, rect))
+    println("leaving: ",            leaving(flag = true, second = none))
+    println("leaving: ",            leaving(flag = false, second = some("b")))
+    println("leaving: ",            leaving(flag = false, second = none))
+}

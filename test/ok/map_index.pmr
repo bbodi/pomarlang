@@ -1,0 +1,24 @@
+// m[k] reads a value that must be there; set m[k] = v puts it, new or not; every other write through m[k] needs the key.
+struct S { names: Map[int, Str] }
+fn name(holder: *S, key: int) -> Str { return holder.names[key] }
+fn rename(holder: *mut S, key: int, value: Str) { set holder.names[key] = value }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut counts = Map[Str, int].with_cap(&mut memory, 8)
+    set counts["a"] = 1
+    set counts["a"] += 2
+    set counts["b"] = 5
+    println(counts["a"], " ", counts["b"], " ", len(counts))
+    let mut entry = &mut counts["b"]
+    set *entry = 7
+    let r      = &counts
+    println(r["b"], " ", counts.has("c"))
+    set counts["b"] = 8
+    println(counts["b"], " ", len(counts))
+    let mut holder = S(names = Map[int, Str].with_cap(&mut memory, 2))
+    set holder.names[1] = "one"
+    rename(&mut holder, 2, "two")
+    println(name(&holder, 1), " ", name(&holder, 2), " ", holder.names[2])
+}

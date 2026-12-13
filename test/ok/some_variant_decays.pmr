@@ -1,0 +1,38 @@
+// with no type expected, some(Verb.Any) is a ?Verb, as let verb = Verb.Any is a Verb
+enum Verb  { Any, Get, Put }
+enum Shape { Dot, Circle { radius: int } }
+
+fn Verb.parse(word: Str) -> ?Verb {
+    if word == {
+        "get" => return Verb.Get
+        "put" => return Verb.Put
+        else  => return none
+    }
+}
+
+fn main() {
+    for word in ["get", "x"] {
+        let first   = if word == "x"   then some(Verb.Any)   else Verb.parse(word)
+        let second  = if word == "get" then Verb.parse(word) else some(Verb.Any)
+        let matched = if word == {
+            "x"  => some(Verb.Any)
+            else => Verb.parse(word)
+        }
+        let both        = if word == "x" then some(Verb.Any) else some(Verb.Put)
+        let maybe       = if word == "x" then some(Verb.Any) else none
+        let any_first   = first == some(Verb.Any)
+        let got_second  = second == some(Verb.Get)
+        let any_matched = matched == some(Verb.Any)
+        let put_both    = both == some(Verb.Put)
+        let any_maybe   = maybe == some(Verb.Any)
+        println("${any_first} ${got_second} ${any_matched} ${put_both} ${any_maybe}")
+    }
+    let verbs = [some(Verb.Any), Verb.parse("put")]
+    let pair  = [some(Verb.Any), some(Verb.Get)]
+    println(verbs[1] == some(Verb.Put), " ", pair[1] == some(Verb.Get))
+    let mut current = some(Verb.Any)
+    set current = Verb.parse("get")
+    println(current == some(Verb.Get))
+    let shape = if verbs.len() == 2 then some(Shape.Dot) else some(Shape.Circle(radius = 1))
+    println(shape == some(Shape.Dot))
+}

@@ -1,0 +1,83 @@
+import "lib/hidden"
+
+own struct File { fd: int }
+own struct Wrap { file: own File }
+own enum Msg { Data: own File, Ping }
+error Bad
+fn open() -> own File { return File(fd = 1) }
+fn close(f: own File) { #unsafe forget(own f) }
+fn may_fail() -> int | Bad { return 1 }
+
+fn private_use() -> int {
+    return hidden::secret()   // error: secret is private to module hidden
+}
+
+fn no_return(x: int) -> int {   // error: missing return at the end of no_return
+    if x > 0 then return 1
+}
+
+fn ignored() {
+    may_fail()   // error: a value that may be an error must be handled: orelse, if let, or return it
+}
+
+fn arms(m: own Msg) {
+    if own m as Msg.{
+        Data => close(own m.value)
+        Ping => {}
+    }
+}
+
+fn arms_bad(m: own Msg) {
+    if own m as Msg.{
+        Data => {}   // error: m.value not consumed at end of scope
+        Ping => {}
+    }
+}
+
+fn arms_borrow_consume(m: own Msg) {
+    if m as Msg.{
+        Data => close(own m.value)   // error: cannot consume m.value in a borrowing match, write if own m as
+        Ping => {}
+    }
+    arms(own m)
+}
+
+fn arms_borrow_return(m: own Msg) -> own File {
+    if m as Msg.Data {
+        let own f = open()
+        close(own f)
+        return m.value   // error: cannot consume m.value in a borrowing match, write if own m as
+    }
+    arms(own m)
+    return open()
+}
+
+fn if_let_borrow_field(maybe: ?own Wrap) {
+    if let w = maybe {
+        close(own w.file)   // error: w is borrowed here and cannot be consumed; match with own
+    }
+    if let w = own maybe {
+        close(own w.file)
+    }
+}
+
+fn while_body() {
+    let own f = open()
+    let mut i = 0
+    while i < 3 {
+        if i == 1 {
+            close(own f)   // error: f consumed in the then-branch but not in the missing else
+        }
+        set i += 1
+    }
+    close(own f)
+}
+
+fn ret_strand(fs: Array[own File]) -> int {
+    for f in consume(own fs) {
+        return 1   // error: return would leave the remaining own values unconsumed
+    }
+    return 0
+}
+
+fn main() {}

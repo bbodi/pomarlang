@@ -1,0 +1,37 @@
+// A module's own get, push and clear do not hide the prelude's: a bare call picks by the first argument's
+// type. A Bag goes to this module's, a Map, an Array or a String to the prelude's, push inside push too.
+// The prelude's max counts as taking numbers here, so this module's max for Bags does not clash with it.
+struct Bag { items: Array[int] }
+
+fn get(b: *Bag, index: int) -> int { return b.items[index] }
+
+fn push(b: *mut Bag, allocator: *mut mem::Allocator, value: int) { push(&mut b.items, mut allocator, value) }
+
+fn clear(b: *mut Bag) { clear(&mut b.items) }
+
+fn max(a: *Bag, b: *Bag) -> int {
+    let first_len = a.items.len()
+    return max(first_len, b.items.len())
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut b = Bag(items = Array[int].with_cap(&mut memory, 4))
+    push(&mut b, &mut memory, 5)
+    push(&mut b, &mut memory, 6)
+    let mut counts = Map[Str, int].with_cap(&mut memory, 4)
+    set counts["a"] = 1
+    let mut numbers = Array[int].with_cap(&mut memory, 4)
+    push(&mut numbers, &mut memory, 7)
+    let mut text = String.with_cap(&mut memory, 4)
+    push(&mut text, &mut memory, c'h')
+    println(get(&b, 1), " ", get(&counts, "a"), " ", get(&numbers, 0), " ", counts.get("a"), " ", b.get(0), " ", text)
+    let limit = 4
+    println(max(&b, &b), " ", max(limit, 9))
+    clear(&mut b)
+    clear(&mut numbers)
+    clear(&mut counts)
+    println(b.items.len(), " ", numbers.len(), " ", counts.len())
+}

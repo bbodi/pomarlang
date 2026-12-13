@@ -1,0 +1,12 @@
+// A panic in a thread ends the program, with the thread's own call chain.
+import "std/thread"
+fn inner(x: int) -> int {
+    if x > 3 then panic("worker ", x, " gave up")
+    return x
+}
+fn work(x: int) -> int { return inner(x) * 2 }
+#alloc fn main() {
+    println("before")
+    let own worker = #alloc thread::spawn(work, 7)
+    println("joined ", thread::join(own worker))
+}

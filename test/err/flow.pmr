@@ -1,0 +1,34 @@
+// Misplaced control flow and result handling.
+error Bad
+
+fn may_fail() -> int | Bad { return 1 }
+
+fn stray_break() {
+    break   // error: nothing to break
+}
+
+fn stray_continue() {
+    continue   // error: nothing to continue
+}
+
+fn dropped() {
+    may_fail()   // error: a value that may be an error must be handled: orelse, if let, or return it
+}
+
+fn dropped_in_loop() {
+    for i in 0..3 {
+        may_fail()   // error: a value that may be an error must be handled: orelse, if let, or return it
+    }
+}
+
+fn wrong_type() -> int {
+    return "text"   // error: expected int, found Str
+}
+
+fn missing_return(x: int) -> int {   // error: missing return at the end of missing_return
+    while x > 0 {
+        return 1
+    }
+}
+
+fn main() {}

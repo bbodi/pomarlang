@@ -1,0 +1,53 @@
+struct Point { x: int, y: int }
+enum Dir { North, South }
+error NotFound
+error Other
+error IoError = NotFound
+
+fn wide(a: f64) -> int {
+    return a   // error: f64 to int loses precision: write int(a)
+}
+
+fn fits() -> u8 {
+    return 300   // error: 300 does not fit u8
+}
+
+fn literal() -> Point {
+    return Point(x = 1)   // error: Point literal is missing y
+}
+
+fn strs(a: Str, b: Str) -> bool {
+    return a < b   // bytewise ordering is valid
+}
+
+fn exhaust(d: Dir) -> int {
+    return if d as Dir.{   // error: Dir.South not handled
+        North => 1
+    }
+}
+
+fn notin() -> int | IoError {
+    return Other   // error: Other is not in IoError
+}
+
+fn defaults(a: int, b: int = 2) -> int { return a + b }
+
+fn use_defaults() -> int {
+    return defaults(1, 3)   // error: b has a default, pass it by name
+}
+
+extern fn c_fn(x: int) -> int
+
+fn needs_unsafe() -> int {
+    return c_fn(1)   // error: c_fn is extern, write #unsafe c_fn(...)
+}
+
+fn bare() -> Dir {
+    return North   // error: North is not a type, write Dir.North
+}
+
+fn main() {}
+
+fn not_an_error() -> int | int { return 1 }   // error: int is not an error; use an enum for general unions
+
+fn conv_struct(p: Point) -> int { return int(p) }   // error: int(x) converts numbers, not Point; use #cast for other conversions

@@ -1,0 +1,158 @@
+// a long #block function pasted many times gets a warning at its declaration; test/run.sh compares with block_paste.expected
+fn show(value: int) { println(value) }
+
+// long: 2 copies per twice; twice once in main, once in each's block, twice per four, and four 6 times: 28 copies, warned
+fn mix(seed: int, body: #block(value: int)) {
+    let mut low  = seed
+    let mut mid  = seed + 1
+    let mut high = seed + 2
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    if low > mid {
+        set low = low - mid
+    } else {
+        set mid = mid - low
+    }
+    if mid > high {
+        set mid = mid - high
+    } else {
+        set high = high - mid
+    }
+    if high > low {
+        set high = high - low
+    } else {
+        set low = low - high
+    }
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    if low > mid {
+        set low = low - mid
+    } else {
+        set mid = mid - low
+    }
+    if mid > high {
+        set mid = mid - high
+    } else {
+        set high = high - mid
+    }
+    if high > low {
+        set high = high - low
+    } else {
+        set low = low - high
+    }
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    body(low + mid + high)
+}
+
+// short: hands its block on to mix twice
+fn twice(seed: int, body: #block(value: int)) {
+    mix(seed, body)
+    mix(seed + 1, body)
+}
+
+// short: twice twice
+fn four(seed: int, body: #block(value: int)) {
+    twice(seed, body)
+    twice(seed + 2, body)
+}
+
+// short, used often: quiet however many times
+fn each(count: int, body: #block(index: int)) {
+    let mut index = 0
+    while index < count {
+        body(index)
+        set index += 1
+    }
+}
+
+// long, pasted twice: quiet
+fn rare(seed: int, body: #block(value: int)) {
+    let mut low  = seed
+    let mut mid  = seed + 1
+    let mut high = seed + 2
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    if low > mid {
+        set low = low - mid
+    } else {
+        set mid = mid - low
+    }
+    if mid > high {
+        set mid = mid - high
+    } else {
+        set high = high - mid
+    }
+    if high > low {
+        set high = high - low
+    } else {
+        set low = low - high
+    }
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    if low > mid {
+        set low = low - mid
+    } else {
+        set mid = mid - low
+    }
+    if mid > high {
+        set mid = mid - high
+    } else {
+        set high = high - mid
+    }
+    if high > low {
+        set high = high - low
+    } else {
+        set low = low - high
+    }
+    set low  = (low * 31) + (mid * 17) + (high * 13) + 7
+    set mid  = (mid * 29) + (high * 11) + (low * 5) + 3
+    set high = (high * 23) + (low * 19) + (mid * 2) + 1
+    set low  = (low % 1000) + (mid % 100) + (high % 10)
+    set mid  = (mid % 1000) + (high % 100) + (low % 10)
+    set high = (high % 1000) + (low % 100) + (mid % 10)
+    body(low + mid + high)
+}
+
+fn main() {
+    four(1, { value => show(value) })
+    four(2, { value => show(value) })
+    four(3, { value => show(value) })
+    four(4, { value => show(value) })
+    four(5, { value => show(value) })
+    four(6, { value => show(value) })
+    twice(5, { value => show(value) })
+    rare(1, { value => show(value) })
+    rare(2, { value => show(value) })
+    each(2, { index => twice(index, { value => show(value) }) })
+    each( 1, { index => show(index) })
+    each( 2, { index => show(index) })
+    each( 3, { index => show(index) })
+    each( 4, { index => show(index) })
+    each( 5, { index => show(index) })
+    each( 6, { index => show(index) })
+    each( 7, { index => show(index) })
+    each( 8, { index => show(index) })
+    each( 9, { index => show(index) })
+    each(10, { index => show(index) })
+}

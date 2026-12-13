@@ -1,0 +1,80 @@
+// A parameter nothing reads is a warning; _ and _name, hooks, #export, callbacks and thread workers keep theirs.
+// test/run.sh compares with unused_param.expected
+import "std/build"
+import "std/thread"
+
+struct Point { x: int }
+
+fn plain  (used: int, unused: int) -> int { return used }
+fn pointer(point: *Point)          -> int { return 1 }
+fn with_block(count: int, body: #block(n: int)) { println(count) }
+fn with_text(count: int, message: #text) { println(count) }
+fn generic_unused[T](value: T, extra: int) -> T { return value }
+// a unit test that calls it keeps no parameter: unused_param_test.pmr
+fn tested(used: int, spare: int) -> int { return used }
+// a generic's ordinary call: the arguments' types come from no type parameter
+fn render(count: int, width: int) -> int { return count }
+fn labelled[T](value: T) -> T {
+    println(render(1, 2))
+    return value
+}
+
+fn blank(_: int, _: int, _ignored: int) -> int { return 1 }
+#impl(core::fmt) fn format(point: Point, w: *mut Writer) { mut w.write("P") }
+#export fn exported(code: i32) -> i32 { return 0 }
+
+// a callback taken as a *fn, named above or below the function that takes its address
+fn callback     (n: int, tag: int)        -> int { return n }
+fn apply        (f: *fn(int, int) -> int) -> int { return f(1, 2) }
+fn worker       (job: int)                -> int { return 7 }
+fn late_callback(n: int, tag: int)        -> int { return n }
+
+fn flagged(n: int) -> int {
+    if build::flag("loud") {
+        println(n)
+    }
+    return 0
+}
+// a generic's parameters, read in each of its instances
+fn per_type[T](value: T, other: int) -> int {
+    println(value)
+    return other
+}
+// an interface: a generic calls line_to on each sink type, so each keeps the shape
+struct Counter { lines: int }
+struct Tracer  { last_x: f32 }
+fn line_to(counter: *mut Counter, x: f32, y: f32) { set counter.lines += 1 }
+fn line_to(tracer: *mut Tracer, x: f32, y: f32) { set tracer.last_x = x }
+fn trace_box[S](sink: *mut S) { mut sink.line_to(1.0, 2.0) }
+// a callback named only in a generic nobody instantiates, whose body is never checked
+fn frame_step (state: int, seconds: f64)    -> bool { return state > 0 }
+fn apply_frame(step: *fn(int, f64) -> bool) -> int  { return if step(1, 0.5) then 1 else 0 }
+pub fn run_later[S](state: S) -> int { return apply_frame(frame_step) }
+// the same, a method named as Type.name
+struct Clock { ticks: int }
+fn Clock.at(ticks: int, spare: int) -> Clock { return Clock(ticks = ticks) }
+fn apply_clock(make: *fn(int, int) -> Clock) -> int { return make(1, 2).ticks }
+pub fn run_clock[S](state: S) -> int { return apply_clock(Clock.at) }
+// run_later's parameter list names state: no function of that name
+fn state(level: int, spare: int) -> int { return level }
+fn called_block(body: #block(n: int)) { body(1) }
+fn forwarded_block(body: #block(n: int)) { called_block(body) }
+fn text_read(message: #text) { println(message) }
+
+#alloc fn main() {
+    println(plain(1, 2), pointer(&Point(x = 1)), generic_unused(1, 2), generic_unused("a", 2))
+    with_block(1, { n => println(n) })
+    with_text(1, "hi")
+    println(blank(1, 2, 3), Point(x = 1), apply(callback), apply(late_callback), flagged(1))
+    println(per_type(1, 2), per_type("a", 2))
+    forwarded_block({ n => println(n) })
+    text_read("x")
+    println(tested(1, 2), labelled("a"), state(1, 2))
+    let mut counter = Counter(lines = 0)
+    let mut tracer  = Tracer(last_x = 0.0)
+    trace_box(&mut counter)
+    trace_box(&mut tracer)
+    println(counter.lines, tracer.last_x)
+    let own job = #alloc thread::spawn(worker, 3)
+    println(thread::join(own job))
+}

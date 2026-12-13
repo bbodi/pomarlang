@@ -1,0 +1,23 @@
+struct Row { id: int }
+
+fn change(row: *mut Row) -> bool {
+    set row.id = 1
+    return true
+}
+
+fn read(rows: *Array[*mut Row]) -> bool {
+    return rows.contains_where({ row => change(row) })   // error: *Row is read-only; this argument requires *mut Row
+}
+
+fn replace_first(mut rows: []mut *Row, row: *Row) { set rows[0] = row }
+
+fn writable_stays_exact(rows: *mut Array[*mut Row], row: *Row) {
+    replace_first(mut rows, row)   // error: expected Slice[*Row, mut], found *mut Array[*mut Row]
+}
+
+fn explicit_predicate(rows: *Array[*mut Row]) -> bool {
+    return contains_where[*mut Row](rows, { row => row.id == 1 })   // error: *Row is read-only; this argument requires *mut Row
+}
+
+// no error: declare it let mut to write through it
+fn main() {}

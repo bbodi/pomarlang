@@ -1,0 +1,40 @@
+// Each error names the fix on the code as written, and one slip is one error.
+import "std/json"
+fn workers(v: *json::Value) -> int {
+    let n    = v.get("workers").as_int() orelse 0   // error: as_int takes *Value, but v.get("workers") is ?Value: unwrap it first, (x orelse ...).as_int()
+    let name = v.get("name").as_str() orelse ""     // error: as_str takes *Value, but v.get("name") is ?Value: unwrap it first, (x orelse ...).as_str()
+    let k    = v.get("k").as_intt()                 // error: no as_intt for ?Value in this module or ?Value's module, did you mean as_int?
+    return n + len(name)                            // no error: did you mean asin
+}                                         // no error: orelse needs an optional
+own struct Conn { fd: int }
+fn close(c: own Conn) {}                  // error: nothing takes Conn as own: end it with #unsafe forget(own x) where it is released
+fn add(a: int, b: int) -> int { a + b }   // error: missing return at the end of add: the last expression is not returned, write return a + b
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let xs = [3, 1, 2]
+    let n  = xs.len                   // error: len is a function: write xs.len() or len(xs)
+    let ys = sort(xs)                 // error: sort takes []mut int, write sort(&mut xs)
+    println(ys[0])                    // no error: Nothing cannot be indexed
+    let mut s = String.with_cap(&mut memory, 8)
+    set s += "ab"                     // error: a String has no +=: write mut s.push_str(mut allocator, "ab")
+    let b            = s.bytes()      // error: no bytes for String in this module or String's module, did you mean as_bytes?
+    let t: Str       = s.as_bytes()   // error: expected Str, found Slice[u8]: write Str.from_bytes(s.as_bytes())
+    let u: Array[u8] = t              // error: expected Array[u8], found Str: write clone(mut allocator, t.as_bytes())
+    let mut es = [1, 2, 3]
+    set es = es.slice(0, 1)           // error: expected Array[int], found Slice[int]: clone(mut allocator, es.slice(0, 1)) makes an Array, resize(&mut a, n) shortens one
+    // no error: read-only value cannot be stored
+    let m = Map[Str, int].with_cap(&mut memory, 4)
+    let v = m[3]                      // error: expected Str, found int
+    return 0                          // error: main returns nothing
+    // no error: expected Nothing, found int
+}
+fn parse(s: Str) -> int | Str {   // error: Str is not an error; use an enum for general unions
+    if len(s) == 0 then return "empty"   // no error: expected int or Str
+    return len(s)
+}
+struct Pair { a: int, b: int }
+fn sort_pairs(mut ps: []mut Pair) {
+    sort(mut ps)   // error: sort orders numbers, Str and types with an op::cmp, not Pair: add #impl(op::cmp) fn compare(a: Pair, b: Pair) -> Ordering, or mut arr.sort_by({ a, b => ... })
+}

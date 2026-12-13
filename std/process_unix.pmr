@@ -1,0 +1,224 @@
+// std/process on linux and macos: starts programs through the C helper c/process.c, which uses vfork and
+// execve. make_pipe and errno are in process_linux.pmr and process_macos.pmr.
+
+#c_source("c/process.c")
+#link("pmr_spawn") extern fn c_spawn(
+    path:  *u8,
+    argv:  *?*u8,   // C strings up to a none
+    envp:  *?*u8,
+    fds:   *int,
+    dir:   ?*u8,
+    group: int,
+    pid:   *mut int,
+) -> int
+#link("pmr_poll2")         extern fn c_poll2(a: int, b: int) -> int
+#link("rt_ignore_sigpipe") extern fn rt_ignore_sigpipe()
+#link("rt_waitpid")        extern fn rt_waitpid(pid: int, status: *mut i32, options: int) -> int
+#link("kill")              extern fn c_kill    (pid: i32, sig: i32)   -> i32
+#link("close")             extern fn c_close   (fd: i32)              -> i32
+#link("access")            extern fn c_access  (path: *u8, mode: i32) -> i32
+#link("strerror")          extern fn c_strerror(e: i32)               -> *u8
+#link("rt_environ")        extern fn rt_environ()                     -> *?*u8
+#link("rt_strlen")         extern fn rt_strlen (p: *u8)               -> int
+
+let SIGKILL: i32 = 9
+let SIGTERM: i32 = 15
+let WNOHANG: i32 = 1
+let ENOENT       = 2
+let FD_INHERIT   = -1
+let FD_NULL      = -2
+let FD_STDOUT    = -3
+let EINTR        = 4
+let X_OK: i32    = 1
+
+let PATH_SEP: u8 = c':'   // ':'
+
+// text with a nul after it, for C
+
+// the part of a NAME=value entry before '='
+fn env_name(entry: Str) -> Str {
+    for i in 0..entry.len() {
+        if entry.as_bytes()[i] == c'=' then return entry.slice(0, i)
+    }
+    return entry
+}
+
+// Starts cmd without allocating outside allocator: a bare program name is looked up on PATH here, and
+// c/process.c starts it with vfork and execve.
+fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnError {
+    let mut path = cmd.program
+    if not cmd.program.contains_byte(c'/') {
+        set path = which(mut allocator, cmd.program) orelse return NoProgram(program = cmd.program)
+    }
+    // the strings C reads: kept alive in bufs until c_spawn returns
+    let mut bufs = Array[Array[u8]].with_cap(mut allocator, cmd.args.len() + cmd.env.len() + 3)
+    let spawn_args = {
+        let mut argv = Array[?*u8].with_cap(mut allocator, cmd.args.len() + 2)
+        mut bufs.push(mut allocator, path.to_cstr(mut allocator))
+        let file = bufs[0].ptr()
+        mut bufs.push(mut allocator, cmd.program.to_cstr(mut allocator))
+        mut argv.push(mut allocator, bufs[1].ptr())
+        for arg in cmd.args {
+            mut bufs.push(mut allocator, arg.to_cstr(mut allocator))
+            mut argv.push(mut allocator, bufs[bufs.len() - 1].ptr())
+        }
+        mut argv.push(mut allocator, none)
+        struct(file = file, argv = argv)
+    }
+
+    let custom = cmd.clear_env or (cmd.env.len() > 0)
+    let base   = #unsafe rt_environ()
+    let nbase  = {
+        let mut nbase = 0
+        if custom and (not cmd.clear_env) {
+            while *(#unsafe mem::at(base, nbase)) != none { set nbase += 1 }
+        }
+        nbase
+    }
+    let envp = {
+        let mut envp = Array[?*u8].with_cap(mut allocator, nbase + cmd.env.len() + 1)
+        if custom {
+            if not cmd.clear_env {
+                // this program's entries, without the names cmd.env sets
+                for i in 0..nbase {
+                    let raw   = *(#unsafe mem::at(base, i)) orelse break   // counted above: every one of the nbase is there
+                    let entry = #unsafe Str.from_ptr(raw, #unsafe rt_strlen(raw))
+                    let mut kept = true
+                    for setting in cmd.env {
+                        if env_name(setting) == env_name(entry) {
+                            set kept = false
+                        }
+                    }
+                    if kept {
+                        mut envp.push(mut allocator, raw)
+                    }
+                }
+            }
+            for setting in cmd.env {
+                mut bufs.push(mut allocator, setting.to_cstr(mut allocator))
+                mut envp.push(mut allocator, bufs[bufs.len() - 1].ptr())
+            }
+            mut envp.push(mut allocator, none)
+        }
+        envp
+    }
+
+    let pipes = {
+        let mut mine   = [3]int(fill = -1)   // this program's end of each pipe
+        let mut theirs = [3]int(fill = -1)   // the child's end, closed here once it has started
+        let mut child  = [3]int(fill = FD_INHERIT)
+        let modes = [3]Stdio[cmd.stdin, cmd.stdout, cmd.stderr]
+        let mut piped  = false
+        let mut failed = 0
+        for i in 0..3 {
+            if modes[i] as Stdio.{
+                Inherit => {}
+                Null    => set child[i] = FD_NULL
+                Stdout  => {
+                    if i == 2 {
+                        set child[i] = FD_STDOUT
+                    }
+                }   // stdout is set up by now: fds are set in order
+                Pipe => {
+                    let mut fds = [2]i32(fill = -1)
+                    if not make_pipe(&mut fds) {
+                        set failed = errno()
+                        break
+                    }
+                    // stdin: the child reads fds[0]; stdout and stderr: the child writes fds[1]
+                    let child_end = if i == 0 then fds[0] else fds[1]
+                    set theirs[i] = int(child_end)
+                    set mine[i]   = int(if i == 0 then fds[1] else fds[0])
+                    set child[i]  = int(child_end)
+                    set piped     = true
+                }
+            }
+        }
+        struct(piped = piped, child = child, theirs = theirs, mine = mine, failed = failed)
+    }
+    let dir = {
+        let mut dir: ?*u8 = none
+        if let folder = cmd.dir {
+            mut bufs.push(mut allocator, folder.to_cstr(mut allocator))
+            set dir = bufs[bufs.len() - 1].ptr()
+        }
+        dir
+    }
+    if pipes.piped {
+        #unsafe rt_ignore_sigpipe()
+    }
+
+    let spawned = {
+        let mut pid    = 0
+        let mut failed = pipes.failed
+        if failed == 0 {
+            let envs   = if custom then envp.ptr() else #unsafe rt_environ()
+            set failed = #unsafe c_spawn(
+                spawn_args.file,
+                spawn_args.argv.ptr(),
+                envs,
+                &pipes.child[0],
+                dir,
+                if cmd.group then 1 else 0,
+                &mut pid,
+            )
+        }
+        struct(pid = pid, failed = failed)
+    }
+    for i in 0..3 {
+        if pipes.theirs[i] >= 0 {
+            #unsafe c_close(i32(pipes.theirs[i]))
+        }
+    }
+    if spawned.failed != 0 {
+        for i in 0..3 {
+            if pipes.mine[i] >= 0 {
+                #unsafe c_close(i32(pipes.mine[i]))
+            }
+        }
+        if spawned.failed == ENOENT then return NoProgram(program = cmd.program)
+        let message = #unsafe c_strerror(i32(spawned.failed))
+        return SpawnFailed(
+            program = cmd.program,
+            reason  = fmt(mut allocator, #unsafe Str.from_ptr(message, #unsafe rt_strlen(message))),
+        )
+    }
+    return Started(pid = spawned.pid, handle = 0, group = if cmd.group then spawned.pid else 0, fds = pipes.mine)
+}
+
+fn ready_pipes(out: *os::File, errs: *os::File, stdout_open: bool, stderr_open: bool) -> int {
+    return #unsafe c_poll2(if stdout_open then os::handle(out) else -1, if stderr_open then os::handle(errs) else -1)
+}
+
+// the Status once pid has ended; block: wait for it, else none while it runs
+fn Status.reap(pid: int, handle: int, block: bool) -> ?Status {
+    let mut raw: i32 = 0
+    loop {
+        let r = #unsafe rt_waitpid(pid, &mut raw, if block then 0 else int(WNOHANG))
+        if r == 0 then return none
+        if r > 0 then break
+        if errno() != EINTR then return none
+    }
+    // the bits of wait(2): exited when the low 7 are 0, its code in the next 8; else the signal
+    let w   = int(raw)
+    let sig = w & 127
+    if sig == 0 then return some(Status(code = (w >> 8) & 255, signal = 0))
+    return some(Status(code = -1, signal = sig))
+}
+
+// SIGTERM or SIGKILL to the child, or to its group when it leads one (its id is the pid)
+fn stop(pid: int, handle: int, group: int, hard: bool) {
+    let target = if group != 0 then 0 - pid else pid
+    #unsafe c_kill(i32(target), if hard then SIGKILL else SIGTERM)
+}
+
+fn release(handle: int, group: int) {}
+
+// dir/name when it is a file this program may run; dir "" is name as it is
+fn find_exe(allocator: *mut mem::Allocator, dir: Str, name: Str) -> ?Str {
+    let candidate = if dir.len() == 0 then name else fmt(mut allocator, dir, "/", name)
+    if not os::is_file(candidate) then return none
+    let b = candidate.to_cstr(mut allocator)
+    if (#unsafe c_access(b.ptr(), X_OK)) != 0 then return none
+    return some(candidate)
+}

@@ -1,0 +1,224 @@
+// A calculator: reads lines from stdin, tokenizes each one, parses it by
+// recursive descent straight to a value, and prints the result. Variables
+// live in a map, so `x = 3 * (2 + y)` works. The parser state is a struct
+// passed as a `*mut` pointer. Errors are the interesting part: a bad token,
+// a missing parenthesis or a division by zero can happen deep inside the
+// recursion, and each one is an error value that every parse function hands
+// up with `orelse return` until it lands where it is reported.
+//
+// Run:  cd examples && pomar run 17_calc.pmr < data/calc.stdin
+import "std/os"
+
+error CalcError { msg: Str }
+
+enum Token { Num: f64, Name { start: int, length: int }, Op: u8, End }
+
+struct Parser { line: Str, tokens: Array[Token], pos: int, vars: *Map[Str, f64] }
+
+fn fail(msg: Str) -> CalcError { return CalcError(msg = msg) }
+
+fn is_num_char(byte: u8) -> bool { return ((byte >= c'0') and (byte <= c'9')) or (byte == c'.') }
+
+fn is_letter(byte: u8) -> bool {
+    return ((byte >= c'a') and (byte <= c'z')) or ((byte >= c'A') and (byte <= c'Z'))
+}
+
+fn tokenize(allocator: *mut mem::Allocator, parser: *mut Parser) -> Nothing | CalcError {
+    let line = parser.line
+    let mut cursor = 0
+    while cursor < line.len() {
+        let byte = line.as_bytes()[cursor]
+        if (byte == c' ') or (byte == c'\t') {
+            set cursor += 1
+            continue
+        }
+        if is_num_char(byte) {
+            let start = cursor
+            while (cursor < line.len()) and is_num_char(line.as_bytes()[cursor]) { set cursor += 1 }
+            let text  = line.slice(start, cursor)
+            let value = text.parse_float() orelse {
+                return fail(fmt(mut allocator, "bad number '", text, "'"))
+            }
+            mut parser.tokens.push(mut allocator, Token.Num(value))
+            continue
+        }
+        if is_letter(byte) {
+            let start = cursor
+            while (cursor < line.len()) and is_letter(line.as_bytes()[cursor]) { set cursor += 1 }
+            if (cursor - start) > 16 then return fail("name too long")
+            mut parser.tokens.push(mut allocator, Token.Name(start = start, length = cursor - start))
+            continue
+        }
+        if ("+-*/()=^".index_of(line.slice(cursor, cursor + 1)) orelse -1) < 0 {
+            return fail(fmt(mut allocator, "unexpected character '", line.slice(cursor, cursor + 1), "'"))
+        }
+        mut parser.tokens.push(mut allocator, Token.Op(byte))
+        set cursor += 1
+    }
+    mut parser.tokens.push(mut allocator, Token.End)
+}
+
+// Tests on the token under the cursor, or at position i.
+fn op_at(parser: *Parser, index: int, byte: u8) -> bool {
+    let token = parser.tokens[index]
+    if token as Token.Op { return token.value == byte }
+    return false
+}
+
+fn peek_op(parser: *Parser, byte: u8) -> bool { return op_at(parser, parser.pos, byte) }
+
+fn peek_end(parser: *Parser) -> bool {
+    let token = parser.tokens[parser.pos]
+    if token as Token.End { return true }
+    return false
+}
+
+fn name_of(parser: *Parser, name_token: Token.Name) -> Str {
+    return parser.line.slice(name_token.start, name_token.start + name_token.length)
+}
+
+// expr := term (('+' | '-') term)*
+fn parse_expr(allocator: *mut mem::Allocator, parser: *mut Parser) -> f64 | CalcError {
+    let mut value = parse_term(mut allocator, mut parser) orelse return
+    loop {
+        if peek_op(parser, c'+') {
+            set parser.pos += 1
+            let operand = parse_term(mut allocator, mut parser) orelse return
+            set value += operand
+        } else if peek_op(parser, c'-') {
+            set parser.pos += 1
+            let operand = parse_term(mut allocator, mut parser) orelse return
+            set value -= operand
+        } else {
+            break
+        }
+    }
+    return value
+}
+
+// term := power (('*' | '/') power)*
+fn parse_term(allocator: *mut mem::Allocator, parser: *mut Parser) -> f64 | CalcError {
+    let mut value = parse_power(mut allocator, mut parser) orelse return
+    loop {
+        if peek_op(parser, c'*') {
+            set parser.pos += 1
+            let operand = parse_power(mut allocator, mut parser) orelse return
+            set value *= operand
+        } else if peek_op(parser, c'/') {
+            set parser.pos += 1
+            let divisor = parse_power(mut allocator, mut parser) orelse return
+            if divisor == 0.0 then return fail("division by zero")
+            set value /= divisor
+        } else {
+            break
+        }
+    }
+    return value
+}
+
+// power := unary ('^' power)?     (right associative)
+fn parse_power(allocator: *mut mem::Allocator, parser: *mut Parser) -> f64 | CalcError {
+    let base = parse_unary(mut allocator, mut parser) orelse return
+    if peek_op(parser, c'^') {
+        set parser.pos += 1
+        let exponent = parse_power(mut allocator, mut parser) orelse return
+        return pow(base, exponent)
+    }
+    return base
+}
+
+// unary := '-' unary | '(' expr ')' | number | name
+fn parse_unary(allocator: *mut mem::Allocator, parser: *mut Parser) -> f64 | CalcError {
+    if peek_op(parser, c'-') {
+        set parser.pos += 1
+        let value = parse_unary(mut allocator, mut parser) orelse return
+        return 0.0 - value
+    }
+    if peek_op(parser, c'(') {
+        set parser.pos += 1
+        let value = parse_expr(mut allocator, mut parser) orelse return
+        if not peek_op(parser, c')') then return fail("expected ')'")
+        set parser.pos += 1
+        return value
+    }
+    let token = parser.tokens[parser.pos]
+    set parser.pos += 1
+    if token as Token.{
+        Num  => return token.value
+        Name => {
+            let key   = name_of(parser, token)
+            let value = get(parser.vars, key) orelse {
+                return fail(fmt(mut allocator, "unknown variable '", key, "'"))
+            }
+            return value
+        }
+        Op => {
+            let mut text = String.with_cap(mut allocator, 8)
+            mut text.push(mut allocator, token.value)
+            return fail(fmt(mut allocator, "unexpected '", text, "'"))
+        }
+        End => return fail("unexpected end of input")
+    }
+}
+
+// One line: `name = expr` or `expr`. Every deep failure comes back here.
+fn evaluate(allocator: *mut mem::Allocator, vars: *mut Map[Str, f64], line: Str) -> f64 | CalcError {
+    let mut parser = Parser(
+        line   = line,
+        tokens = Array[Token].with_cap(mut allocator, line.len() + 2),
+        pos    = 0,
+        vars   = vars,
+    )
+    tokenize(mut allocator, &mut parser) orelse return
+    // An assignment is a name followed by '='.
+    if parser.tokens.len() > 2 {
+        let first_token = parser.tokens[0]
+        if first_token as Token.Name {
+            if op_at(&parser, 1, c'=') {
+                set parser.pos = 2
+                let value      = parse_expr(mut allocator, &mut parser) orelse return
+                if not peek_end(&parser) then return fail("trailing input")
+                // the name is a view of line, which the caller keeps as long as vars
+                mut vars.put(
+                    mut allocator,
+                    line.slice(first_token.start, first_token.start + first_token.length),
+                    value,
+                )
+                return value
+            }
+        }
+    }
+    let value = parse_expr(mut allocator, &mut parser) orelse return
+    if not peek_end(&parser) then return fail("trailing input")
+    return value
+}
+
+#alloc fn main() {
+    let mut input_memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "input_memory")
+    let mut input_memory       = mut input_memory_arena.allocator()
+
+    let mut vars = Map[Str, f64].with_cap(&mut input_memory, 64)
+    mut vars.put(&mut input_memory, "pi", 3.141592653589793)
+    mut vars.put(&mut input_memory, "e", 2.718281828459045)
+    println("calc: expressions, `name = expr`, `quit`")
+    let input = os::read_stdin(&mut input_memory)
+    for line in split_byte(input, c'\n') {
+        print("> ")
+        let trimmed = line.trim()
+        if trimmed.len() == 0 then continue
+        if trimmed == "quit" then break
+        if let value = evaluate(&mut input_memory, &mut vars, line) {
+            // Trim trailing zeros and a dangling point, so 3 prints as 3.
+            let shown = fmt(&mut input_memory, Fixed.from(value, 6))
+            let mut end = shown.len()
+            while (end > 1) and (shown.as_bytes()[end - 1] == c'0') { set end -= 1 }
+            if shown.as_bytes()[end - 1] == c'.' {
+                set end -= 1
+            }
+            println(shown.slice(0, end))
+        } else failure {
+            println("error: ", failure.msg)
+        }
+    }
+    println("bye")
+}

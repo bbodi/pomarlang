@@ -1,0 +1,51 @@
+// ?(T | E): an optional whose value is a T or an error, for an answer that may not have come yet. The
+// parentheses group it; ?T | E is the other one, an optional T, or an error. *(T | E) points at one.
+error Late { minutes: int }
+
+fn take(turn: int) -> ?(int | Late) {
+    if turn == 0 then return none
+    if turn == 2 then return Late(minutes = turn)
+    return turn * 10
+}
+fn other_way(turn: int) -> ?int | Late {
+    if turn == 0 then return none
+    if turn == 2 then return Late(minutes = turn)
+    return turn * 10
+}
+fn read(answer: *(int | Late)) -> int {
+    return *answer orelse err { return -err.minutes }
+}
+
+fn main() {
+    for turn in 0..4 {
+        let got = take(turn) orelse {
+            println(turn, ": nothing yet")
+            continue
+        }
+        let value = got orelse err {
+            println(turn, ": late by ", err.minutes)
+            continue
+        }
+        println(turn, ": ", value)
+    }
+    for turn in 0..3 {
+        let maybe = other_way(turn) orelse err {
+            println(turn, ": late by ", err.minutes)
+            continue
+        }
+        println(turn, ": ", maybe orelse -1)
+    }
+    if let got = take(1) {
+        if let value = got {
+            println("value ", value)
+        } else err {
+            println("late ", err.minutes)
+        }
+    }
+    println(take(0) == none, " ", take(1) == none)
+    let held: ?(int | Late) = take(3)
+    let answer              = held orelse { return }
+    println(read(&answer))
+    let late = take(2) orelse { return }
+    println(read(&late))
+}

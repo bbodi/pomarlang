@@ -1,0 +1,38 @@
+import "lib/shared_lib" as sl
+// Functions of one module share a name when their first parameters are of different named types.
+struct Ctx    { count: int }
+struct App    { count: int }
+struct Box[T] { value: T }
+fn destroy(ctx: *mut Ctx) { set ctx.count = 1 }
+fn destroy(a: *mut App) { set a.count = 2 }
+fn show   (ctx: Ctx)    -> int { return ctx.count }
+fn show   (a: App)      -> int { return a.count * 10 }
+fn show[T](b: Box[T])   -> T   { return b.value }
+fn show   (number: int) -> int { return number + 100 }
+fn show   (text: Str)   -> int { return text.len() }
+fn run(callback: *fn(*mut App), a: *mut App) { callback(mut a) }
+fn main() {
+    let mut ctx = Ctx(count = 0)
+    let mut a   = App(count = 0)
+    mut ctx.destroy()
+    mut a.destroy()
+    println(ctx.count, " ", a.count)
+    set ctx.count = 5
+    destroy(&mut a)
+    destroy(&mut ctx)
+    println(ctx.count, " ", a.count, " ", show(ctx), " ", a.show())
+    println(show(Box(value = 7)), " ", Box(value = "x").show(), " ", show(1), " ", show("four"))
+    let destroyer = App.destroy
+    set a.count   = 7
+    destroyer(&mut a)
+    run(App.destroy, &mut a)
+    println(a.count)
+    let mut door = sl::Door(open = false)
+    let mut lamp = sl::Lamp(lit = false)
+    mut door.toggle()
+    sl::toggle(&mut lamp)
+    println(door.label(), ", ", sl::label(lamp))
+    let g = sl::Lamp.toggle
+    g(&mut lamp)
+    println(lamp.label())
+}

@@ -1,0 +1,65 @@
+// Slice[T] and Slice[T, mut]: the view's type says whether its elements can be written, so a read-only view may
+// sit in a let mut, a field or a return, and a writable one reads as a read-only one wherever a []T is wanted.
+
+struct Window { cells: Slice[int, mut], name: Str }
+struct Report { cells: Slice[int] }
+
+fn total(numbers: []int) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+fn bump(mut numbers: []mut int) { for mut item in mut numbers { set *item += 1 } }
+fn head    (numbers: Slice[int])          -> Slice[int]      { return numbers.slice(0, 2) }
+fn tail_mut(mut numbers: Slice[int, mut]) -> Slice[int, mut] { return mut numbers.slice(1, numbers.len) }
+
+// generic over the slice's own mutability, and over a []m T
+fn first_of[T, m](mut view: Slice[T, m])        -> *m T { return &m view[0] }
+fn at2     [T, m](mut items: []m T, index: int) -> *m T { return &m items[index] }
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(mem::MB)
+    let mut arena_allocator = mut arena.allocator()
+    let mut a               = Array[int].with_cap(&mut arena_allocator, 8)
+    for i in 0..6 { mut a.push(&mut arena_allocator, i) }
+    let mut w = mut a.slice(1, 4)   // Slice[int, mut]
+    set w[0] = 10
+    let r    = {
+        let mut r = a.slice(2, 5)   // Slice[int]: a let mut holds it, its elements stay read-only
+        set r.len = 2               // the header is r's own
+        r
+    }
+    println(total(w), " ", total(r), " ", r.len)
+    bump(&mut w)
+    println(a[1], " ", a[2], " ", a[3])
+    let read_only: Slice[int] = w     // a writable view converts to a read-only one
+    println(read_only[0], " ", total(read_only))
+    let mut win = Window(cells = mut a.slice(0, 2), name = "w")
+    set win.cells[1] = 99
+    let rep          = Report(cells = a.slice(0, 3))
+    println(a[1], " ", rep.cells.len, " ", rep.cells[1])
+    let h = head(a)
+    let mut tail_part = tail_mut(mut a.slice(0, len(a)))
+    set tail_part[0] = -1
+    println(h.len, " ", h[0], " ", a[1])
+    sort(&mut w)
+    println(a[1], " ", a[2], " ", a[3])
+    for mut item in &mut w { set *item *= 2 }
+    println(total(a))
+    let read_ptr: *int = r.ptr
+    let mut write_ptr: *mut int = w.ptr
+    set *write_ptr = 7
+    println(*read_ptr, " ", a[1])
+    // the generics: first_of[int, mut] from w, first_of[int, ro] from r; at2 by the mark
+    let mut first = first_of(mut w)
+    set *first = 8
+    let g      = first_of(r)
+    println(a[1], " ", *g)
+    let mut array_elem_mut = at2(&mut a, 5)
+    set *array_elem_mut = 50
+    let array_elem      = at2(a, 5)
+    let slice_elem      = at2(w, 1)   // a Slice[int, mut] with no mark: a read-only instance
+    let mut slice_elem_mut = at2(&mut w, 1)
+    set *slice_elem_mut = 11
+    println(*array_elem, " ", *slice_elem, " ", a[2])
+}

@@ -1,0 +1,704 @@
+// The operating system: arguments, files and folders, streaming files, environment, time and exit.
+//
+// Paths are Str. Write them with '/' on every OS, because Windows accepts it too. std/path works on paths
+// written the way the OS writes them, and std/slashpath on '/' paths only.
+//
+// The parts that differ by OS are in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
+// of them declares the same private functions, which this file builds on:
+//
+// - arg_count, arg, file_bytes, file_len, file_time, file_info, bytes_at, put_file, delete_file, new_dir, stdin_bytes, pause
+// - path_kind, dir_bytes, move_path, delete_dir, set_cwd, get_cwd, env_get, env_set, tmp_dir, fd_is_tty
+// - fs_mode, fs_chmod, fs_is_link, fs_read_link, fs_symlink
+// - fh_open, fh_create_new, fh_read, fh_write, fh_seek, fh_sync, fh_close, for File
+// - fh_pipe, fh_readable, process_id
+//
+// Time and exit are not per OS. They stay in the runtime, which needs them itself.
+
+import "std/path"
+import "std/thread"
+
+#link("rt_now")          extern fn rt_now() -> f64
+#link("rt_exit")         extern fn rt_exit(code: int)
+#link("rt_args_storage") extern fn rt_args_storage(cap: int) -> *mut u8
+
+// The error for nothing being at path, or for a file there that could not be read.
+pub error NotFound { path: Str }
+// The error for a file at path that could not be written.
+pub error WriteFailed { path: Str }
+// The error for a folder at path that could not be made.
+pub error DirFailed { path: Str }
+// The error for the OS refusing the operation op on path.
+pub error OpFailed { op: Str, path: Str }
+// The errors the whole-file functions give.
+pub error IoError = NotFound | WriteFailed
+// The errors the folder and File functions give: those of IoError, plus the failures of other calls.
+// IoError and DirFailed (from make_dir) widen to it.
+pub error FsError = NotFound | WriteFailed | OpFailed | DirFailed
+// The error for something already being at path, so create_new made nothing.
+pub error Exists { path: Str }
+// The errors create_new gives.
+pub error CreateError = FsError | Exists
+
+// One entry of a folder. A link is never reported as a folder, so a link to a folder has is_dir false.
+pub struct DirEntry { pub name: Str, pub is_dir: bool }
+
+// Size in bytes, modification time in seconds since 1970 UTC, and whether the path is a folder.
+pub struct FileInfo { pub size: int, pub mtime: f64, pub is_dir: bool }
+
+// Where seek counts from.
+pub enum Whence { Start, Current, End }
+
+// Permission bits for a newly created file or folder.
+// On Unix, the process umask masks these bits. On Windows, only the owner's write bit counts
+// (without it, a new file is created read-only; folders ignore it). Ignored on wasm.
+// Opening an existing file does not change its permissions.
+pub enum Mode {
+    Default,      // 0o644 for files, 0o755 for folders
+    Private,      // 0o600 for files, 0o700 for folders (owner only)
+    Executable,   // 0o755
+    ReadOnly,     // 0o444 for files, 0o555 for folders
+    Bits: int,    // explicit POSIX bits, e.g. Mode.Bits(0o660) or Mode.Bits(old_mode)
+}
+
+// An open file. It is own, so close it on every path.
+pub own struct File { h: int, path: Str }
+
+// The two ends of a pipe: what goes into write comes out of read.
+// Pipe is own, and each end is an own File, so close both ends on every path.
+pub own struct Pipe { pub read: own File, pub write: own File }
+
+// The program's arguments, without the program name. They are read on the first call of args, into memory
+// the runtime keeps for the whole run, so nothing runs at startup.
+let ARGS_CAP  = 1 * mem::MB
+let ARGS_LOCK = thread::Mutex()
+let ARGS_DONE = thread::AtomicBool(false)
+// written once, under ARGS_LOCK, before ARGS_DONE is set: a reader that saw ARGS_DONE never sees it change
+#unsafe let mut ARGS_LIST: Array[Str] = []
+
+// The arguments' memory: allocations go one after the other and are never taken back.
+struct ArgsBuf { base: *mut u8, used: int, cap: int }
+
+// The arguments the program was started with, without its own name.
+pub fn args() -> Array[Str] {
+    if ARGS_DONE.load() then return ARGS_LIST
+    let own guard = ARGS_LOCK.lock()
+    if not ARGS_DONE.load() {
+        let count = arg_count()
+        if count > 1 {
+            let mut storage   = ArgsBuf(base = #unsafe rt_args_storage(ARGS_CAP), used = 0, cap = ARGS_CAP)
+            let mut allocator = mem::Allocator(handler = args_buf_alloc, state = #cast(*mut u8, &mut storage))
+            let mut out       = Array[Str].with_cap(&mut allocator, count - 1)
+            for i in 1..count { mut out.push(&mut allocator, arg(&mut allocator, i)) }
+            #unsafe set ARGS_LIST = out
+        }
+        ARGS_DONE.store(true)
+    }
+    thread::unlock(own guard)
+    return ARGS_LIST
+}
+
+// the storage is zero and no byte is handed out twice, so what take gives is zeroed
+fn args_buf_alloc(state: *mut u8, request: mem::Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut buf = #cast(*mut ArgsBuf, state)
+    if request as mem::Request.{
+        Alloc  => return take(mut buf, request.size, request.align)
+        Resize => {
+            let mut fresh = take(mut buf, request.new_size, request.align) orelse return none
+            if let old = request.memory {
+                #unsafe mem::copy(mut fresh, old, min(request.old_size, request.new_size))
+            }
+            return some(fresh)
+        }
+        Free    => return none
+        FreeAll => return none
+        IsOwner => return some(#cast(*mut u8, request.memory))
+    }
+}
+
+fn take(buf: *mut ArgsBuf, size: int, align: int) -> ?*mut u8 {
+    let step  = max(align, 8)
+    let start = ((buf.used + step - 1) / step) * step
+    if start + size > buf.cap then return none
+    set buf.used = start + size
+    return some(#cast(*mut u8, #cast(int, buf.base) + start))
+}
+
+// Reads the whole file as bytes.
+// cost: allocates one Array in allocator; scratch remains until the allocator is reset or freed
+pub fn read_file(allocator: *mut mem::Allocator, path: Str) -> Array[u8] | IoError {
+    if let b = file_bytes(mut allocator, path) { return b }
+    return NotFound(path = path)
+}
+
+// Reads file or folder metadata, following links. A dangling link gives NotFound.
+// Native targets query ordinary paths in one call. Wasm queries the host separately.
+// A wasm host without folder size or modification time reports zero for the missing field.
+pub fn stat(path: Str) -> FileInfo | IoError {
+    if let info = file_info(path) { return info }
+    return NotFound(path = path)
+}
+
+// The size of the file at path in bytes.
+pub fn file_size(path: Str) -> int | IoError {
+    let size = file_len(path)
+    if size < 0 then return NotFound(path = path)
+    return size
+}
+
+// When the file at path last changed, in seconds since 1970 UTC.
+pub fn file_mtime(path: Str) -> f64 | IoError {
+    if let modified = file_time(path) { return modified }
+    return NotFound(path = path)
+}
+
+// Reads the whole file as text. The text shares the bytes that read_file would give, and they are not
+// checked to be UTF-8.
+// cost: allocates one Array in allocator; scratch remains until the allocator is reset or freed
+pub fn read_text(allocator: *mut mem::Allocator, path: Str) -> Str | IoError {
+    let b = read_file(mut allocator, path) orelse return
+    return Str.from_bytes(b)
+}
+
+// Reads up to length bytes of the file, starting at byte offset. Near the end of the file it gives fewer.
+// panics: offset or length is negative
+// cost: allocates one Array in allocator; scratch remains until the allocator is reset or freed
+pub fn read_file_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int) -> Array[u8] | IoError {
+    if (offset < 0) or (length < 0) then panic("read_file_at: negative offset or length")
+    if let b = bytes_at(mut allocator, path, offset, length) { return b }
+    return NotFound(path = path)
+}
+
+// Makes one folder. Its parent must already exist. A folder already at path is fine.
+pub fn make_dir(path: Str, mode: Mode = Mode.Default) -> Nothing | DirFailed {
+    if not new_dir(path, mode_bits(mode, for_dir = true)) then return DirFailed(path = path)
+}
+
+// The POSIX bits of mode for a new file, or a new folder when for_dir.
+fn mode_bits(mode: Mode, for_dir: bool) -> int {
+    if mode as Mode.{
+        Default    => return if for_dir then 0o755 else 0o644
+        Private    => return if for_dir then 0o700 else 0o600
+        Executable => return 0o755
+        ReadOnly   => return if for_dir then 0o555 else 0o444
+        Bits       => return mode.value & 0o7777
+    }
+}
+
+// Writes data to the file at path. It makes the file, or replaces what was there.
+// mode applies only when the file is made: a file already there keeps its permissions.
+pub fn write_file(path: Str, data: []u8, mode: Mode = Mode.Default) -> Nothing | IoError {
+    if not put_file(path, data, mode_bits(mode, for_dir = false)) then return WriteFailed(path = path)
+}
+
+// Deletes a file. The error is NotFound when there is no such file, and OpFailed when the OS refused.
+pub fn remove_file(path: Str) -> Nothing | FsError {
+    if not delete_file(path) then return fail("remove_file", path)
+}
+
+// Appends data to the file at path. The file is made when it is missing.
+pub fn append_file(path: Str, data: []u8, mode: Mode = Mode.Default) -> Nothing | FsError {
+    let own file = File.open_append(path, mode = mode) orelse return
+    let r = write(&mut file, data)
+    close(own file)
+    return r
+}
+
+// Copies the bytes of src to dst, replacing dst if it exists.
+// The new file gets the default permissions, not those of src.
+// cost: allocates a 64 KiB buffer in allocator; scratch remains until the allocator is reset or freed
+pub fn copy_file(allocator: *mut mem::Allocator, src: Str, dst: Str) -> Nothing | FsError {
+    let own a = File.open(src) orelse return
+    let own b = File.create(dst) orelse err {
+        close(own a)
+        return err
+    }
+    let mut buf = Array[u8].with_len(mut allocator, 65536)
+    let mut bad = 0   // 1: read failed, 2: write failed
+    loop {
+        let count = read(&mut a, &mut buf) orelse err {
+            set bad = 1
+            break
+        }
+        if count == 0 then break
+        write(&mut b, buf.slice(0, count)) orelse {
+            set bad = 2
+            break
+        }
+    }
+    close(own a)
+    let closed = close(own b)
+    if bad == 1 then return OpFailed(op = "copy_file", path = src)
+    if (bad == 2) or (not closed) then return WriteFailed(path = dst)
+}
+
+// Reads all of standard input.
+// cost: allocates one Str in allocator; scratch remains until the allocator is reset or freed
+pub fn read_stdin(allocator: *mut mem::Allocator) -> Str { return stdin_bytes(mut allocator) }
+
+// Seconds on a monotonic clock, as an f64.
+// To measure time, std/time reads the same clock in whole nanoseconds: time::Instant.now(), with a Duration
+// that prints itself.
+pub fn now() -> f64 { return #unsafe rt_now() }
+
+// Waits for the given number of seconds. A wasm build cannot block, so there it returns at once.
+pub fn sleep(seconds: f64) { pause(seconds) }
+
+// Ends the program with code as its exit status, after writing out buffered output.
+pub fn exit(code: int) -> Never {
+    #unsafe rt_exit(code)
+    panic("exit returned")
+}
+
+// ---- folders and paths ----
+
+// NotFound when nothing is at path, else OpFailed for op.
+fn fail(operation: Str, path: Str) -> FsError {
+    if path_kind(path, follow = true) == 0 then return NotFound(path = path)
+    return OpFailed(op = operation, path = path)
+}
+
+// Whether something is at path. A link is followed, so a dangling link counts as not there.
+pub fn exists(path: Str) -> bool { return path_kind(path, follow = true) != 0 }
+
+// Whether path is a folder. A link to a folder counts.
+pub fn is_dir(path: Str) -> bool { return path_kind(path, follow = true) == 2 }
+
+// Whether path is an ordinary file. A link to a file counts.
+pub fn is_file(path: Str) -> bool { return path_kind(path, follow = true) == 1 }
+
+// a before b, byte by byte
+fn name_less(a: Str, b: Str) -> bool {
+    let common = min(a.len(), b.len())
+    for i in 0..common {
+        if a.as_bytes()[i] != b.as_bytes()[i] then return a.as_bytes()[i] < b.as_bytes()[i]
+    }
+    return a.len() < b.len()
+}
+
+// The entries of the folder at path, sorted by name.
+// The entries . and .. are left out.
+// cost: allocates one Array and the names in allocator; scratch remains until the allocator is reset or freed
+pub fn read_dir(allocator: *mut mem::Allocator, path: Str) -> Array[DirEntry] | FsError {
+    let raw = dir_bytes(mut allocator, path) orelse return fail("read_dir", path)
+    // the bytes are repeated: 'd' or 'f', the name, a nul
+    let mut count = 0
+    for byte in raw {
+        if byte == 0 {
+            set count += 1
+        }
+    }
+    let mut out         = Array[DirEntry].with_cap(mut allocator, count)
+    let mut entry_start = 0
+    while entry_start < raw.len() {
+        let name_end = {
+            let mut end = entry_start + 1
+            while raw[end] != 0 { set end += 1 }
+            end
+        }
+        mut out.push(mut allocator, DirEntry(
+            name   = Str.from_bytes(raw.slice(entry_start + 1, name_end)),
+            is_dir = raw[entry_start] == c'd',
+        ))
+        set entry_start = name_end + 1
+    }
+    mut out.sort_by({ left, right => name_less(left.name, right.name) })
+    return out
+}
+
+// ---- permissions and links ----
+
+// The permission bits of path, which is its mode & 0o7777. A link is followed.
+// Windows knows only read-only, so the bits are 0o444 or 0o666, plus 0o111 for a folder. wasm has no
+// permissions, so it always gives 0o644.
+pub fn file_mode(path: Str) -> int | FsError {
+    let mode = fs_mode(path)
+    if mode < 0 then return fail("file_mode", path)
+    return mode
+}
+
+// Sets the permission bits of path, like chmod(2): os::chmod(path, 0o755).
+// On Windows only the owner's write bit counts, and without it the file is read-only. It fails on wasm.
+pub fn chmod(path: Str, mode: int) -> Nothing | FsError {
+    if not fs_chmod(path, mode) then return fail("chmod", path)
+}
+
+// Whether path is itself a symbolic link, not what it points to. On Windows any reparse point counts,
+// junctions included.
+pub fn is_symlink(path: Str) -> bool { return fs_is_link(path) }
+
+// Where the link at path points, exactly as written in the link. On Windows this works for a junction too.
+// It fails on wasm.
+// cost: allocates one Str in allocator; scratch remains until the allocator is reset or freed
+pub fn read_link(allocator: *mut mem::Allocator, path: Str) -> Str | FsError {
+    let target = fs_read_link(mut allocator, path) orelse {
+        if path_kind(path, follow = false) == 0 then return NotFound(path = path)
+        return OpFailed(op = "read_link", path = path)
+    }
+    return target
+}
+
+// Makes a symbolic link at link that points to target. The target need not exist.
+// A relative target is taken from the link's folder. Windows needs developer mode or the right to make
+// links. It fails on wasm.
+pub fn symlink(target: Str, link: Str) -> Nothing | FsError {
+    if not fs_symlink(target, link) then return OpFailed(op = "symlink", path = link)
+}
+
+// Renames or moves a file or folder. A file already at destination is replaced where the OS allows it.
+pub fn rename(from: Str, destination: Str) -> Nothing | FsError {
+    if not move_path(from, destination) then return fail("rename", from)
+}
+
+// Deletes the folder at path, which must be empty.
+pub fn remove_dir(path: Str) -> Nothing | FsError {
+    if not delete_dir(path) then return fail("remove_dir", path)
+}
+
+// Deletes path and everything under it.
+// Nothing at path is fine. Links are removed, not followed.
+pub fn remove_all(allocator: *mut mem::Allocator, path: Str) -> Nothing | FsError {
+    let kind = path_kind(path, follow = false)
+    if kind == 0 then return
+    if kind != 2 {
+        // a file, or a link; Windows removes a link to a folder as a folder
+        if delete_file(path) or delete_dir(path) then return
+        return OpFailed(op = "remove_all", path = path)
+    }
+    let entries = read_dir(mut allocator, path) orelse return
+    for entry in entries {
+        remove_all(mut allocator, fmt(mut allocator, path, "/", entry.name)) orelse return
+    }
+    if not delete_dir(path) then return OpFailed(op = "remove_all", path = path)
+}
+
+// A path's separator: '/', and '\' too on Windows.
+fn is_separator(b: u8) -> bool { return (b == c'/') or (#build("windows") and (b == c'\\')) }
+
+// Makes a folder and any missing folders above it. A folder already at path is fine.
+// mode applies to every folder made; those already there are left as they are.
+pub fn make_dir_all(path: Str, mode: Mode = Mode.Default) -> Nothing | DirFailed {
+    if is_dir(path) then return
+    let bits = mode_bits(mode, for_dir = true)
+    for i in 1..path.len() {
+        if is_separator(path.as_bytes()[i]) {
+            let parent = path.slice(0, i)
+            if (not is_separator(path.as_bytes()[i - 1])) and (not is_dir(parent)) {
+                new_dir(parent, bits)   // a failure shows in the last step
+            }
+        }
+    }
+    if not new_dir(path, bits) then return DirFailed(path = path)
+}
+
+// The working folder.
+pub fn cwd(allocator: *mut mem::Allocator) -> Str | FsError {
+    let folder = get_cwd(mut allocator) orelse return OpFailed(op = "cwd", path = "")
+    return folder
+}
+
+// file_path as a cleaned absolute path: file_path itself when it is already absolute, otherwise the working
+// folder followed by file_path. Go's filepath.Abs.
+// Under windows a drive-relative "C:x" is also joined to the working folder, whichever drive that is on.
+// cost: allocates the result, the working folder and the intermediate paths, all in allocator
+pub fn abs_path(allocator: *mut mem::Allocator, file_path: Str) -> Str | FsError {
+    if path::is_abs(file_path) then return path::clean(mut allocator, file_path)
+    let workdir = cwd(mut allocator) orelse return
+    return path::join(mut allocator, workdir, file_path)
+}
+
+// The running program's own file, as an absolute path with links resolved.
+// It fails on wasm.
+// cost: allocates one Str in allocator; scratch remains until the allocator is reset or freed
+pub fn executable(allocator: *mut mem::Allocator) -> Str | FsError {
+    let program = exe_path(mut allocator) orelse return OpFailed(op = "executable", path = "")
+    return program
+}
+
+// Makes path the working folder, so relative paths start there from now on.
+pub fn chdir(path: Str) -> Nothing | FsError {
+    if not set_cwd(path) then return fail("chdir", path)
+}
+
+// The folder for scratch files, without a trailing slash.
+// It is $TMPDIR or else /tmp on unix, the user's temp folder on Windows, and /tmp under wasm.
+pub fn temp_dir(allocator: *mut mem::Allocator) -> Str { return tmp_dir(mut allocator) }
+
+// The value of an environment variable, or none when it is not set.
+// A browser has no environment, so there it holds only what setenv put there.
+// cost: allocates a copy in allocator; scratch remains until the allocator is reset or freed
+pub fn getenv(allocator: *mut mem::Allocator, name: Str) -> ?Str { return env_get(mut allocator, name) }
+
+// The user's home folder, after Go's os.UserHomeDir: $HOME, else on Windows %USERPROFILE%; none when unset or empty.
+// cost: a copy in allocator
+pub fn home_dir(allocator: *mut mem::Allocator) -> ?Str {
+    if let home = env_get(mut allocator, "HOME") {
+        if home != "" then return home
+    }
+    if not #build("windows") then return none
+    let profile = env_get(mut allocator, "USERPROFILE") orelse return none
+    if profile == "" then return none
+    return profile
+}
+
+// Whether the descriptor fd (0 is stdin, 1 is stdout, 2 is stderr) is a terminal.
+// On Windows, when it is a console, this call also makes the console understand ANSI color codes.
+// It is never a terminal under a browser or node.
+pub fn is_terminal(fd: int) -> bool { return fd_is_tty(fd) }
+
+// Sets an environment variable for this program and the programs it starts.
+// The error is OpFailed when the OS refuses.
+pub #alloc fn setenv(name: Str, value: Str) -> Nothing | FsError {
+    if not #alloc env_set(name, value) then return OpFailed(op = "setenv", path = name)
+}
+
+// ---- streaming files ----
+
+// Opens a file for reading, at its start.
+// The error is NotFound when there is no such file.
+pub fn File.open(path: Str) -> own File | FsError {
+    let h = fh_open(path, 0, 0)
+    if h < 0 then return fail("open", path)
+    return File(h = h, path = path)
+}
+
+// A File over a handle this program got some other way. std/process makes its pipes with it.
+// h is a file descriptor on linux, macos and windows (on windows, the C library's), or a handle of the wasm
+// host. The File owns the handle from now on, so close closes it. name is what the File's errors give as
+// the path.
+pub #unsafe fn File.from_handle(h: int, name: Str) -> own File { return File(h = h, path = name) }
+
+// Opens a file for writing. It makes the file, or empties the one already there.
+// mode applies only when the file is made: a file already there keeps its permissions.
+pub fn File.create(path: Str, mode: Mode = Mode.Default) -> own File | FsError {
+    let h = fh_open(path, 1, mode_bits(mode, for_dir = false))
+    if h < 0 then return WriteFailed(path = path)
+    return File(h = h, path = path)
+}
+
+// Opens a file for writing at its end. The file is made when it is missing.
+pub fn File.open_append(path: Str, mode: Mode = Mode.Default) -> own File | FsError {
+    let h = fh_open(path, 2, mode_bits(mode, for_dir = false))
+    if h < 0 then return WriteFailed(path = path)
+    return File(h = h, path = path)
+}
+
+// Makes a file for writing, but only when nothing is at path. Otherwise the error is Exists, and a dangling
+// link counts as something being there.
+// The check and the making are one step, so two programs racing for the same path never both get it.
+pub fn File.create_new(path: Str, mode: Mode = Mode.Default) -> own File | CreateError {
+    let h = fh_create_new(path, mode_bits(mode, for_dir = false))
+    if h == -2 then return Exists(path = path)
+    if h < 0 then return WriteFailed(path = path)
+    return File(h = h, path = path)
+}
+
+// The OS handle under file, for calls that std/os lacks. file still owns the handle, so do not close it.
+// It is a file descriptor on linux and macos, a C runtime descriptor on windows, and a host handle on wasm.
+pub fn handle(file: *File) -> int { return file.h }
+
+// Waits until what was written to file is on the disk, like fsync(2).
+// On wasm the bytes reach the host only at close.
+pub fn sync(file: *mut File) -> Nothing | FsError {
+    if not fh_sync(file.h) then return OpFailed(op = "sync", path = file.path)
+}
+
+// Reads up to len(buf) bytes into buf from the current position, and gives how many it read.
+// The count is 0 at the end of the file, and also for an empty buf. It may be below len(buf) before the end.
+// Nothing grows: buf is an Array, a [N]u8 or a slice, written through &mut buf, and its length does not
+// change. Use buf.slice(0, n) to see only the bytes read.
+// cost: no allocation
+pub fn read(file: *mut File, mut buf: []mut u8) -> int | OpFailed {
+    if buf.len() == 0 then return 0
+    let count = fh_read(file.h, &mut buf[0], buf.len())
+    if count < 0 then return OpFailed(op = "read", path = file.path)
+    return count
+}
+
+// Reads the rest of the file, from the current position to the end.
+// cost: allocates one Array in allocator; scratch remains until the allocator is reset or freed
+pub fn read_all(file: *mut File, allocator: *mut mem::Allocator) -> Array[u8] | OpFailed {
+    // one byte beyond the bytes left, so the read that finds the end does not need to grow
+    let left = (size(file) orelse 0) - (tell(file) orelse 0)
+    let want = if left > 0 then left + 1 else 8192
+    let mut buf = Array[u8].try_with_len(mut allocator, want) orelse return OpFailed(
+        op   = "read_all: memory full",
+        path = file.path,
+    )
+    let mut filled = 0
+    loop {
+        if filled == buf.len() {
+            if filled > 0x3FFFFFFFFFFFFFFF {
+                buf.free(mut allocator)
+                return OpFailed(op = "read_all: too large", path = file.path)
+            }
+            let mut bigger = Array[u8].try_with_len(mut allocator, 2 * filled) orelse {
+                buf.free(mut allocator)
+                return OpFailed(op = "read_all: memory full", path = file.path)
+            }
+            #unsafe mem::copy(&mut bigger[0], buf.ptr(), filled)
+            buf.free(mut allocator)
+            set buf = bigger
+        }
+        let got = fh_read(file.h, &mut buf[filled], buf.len() - filled)
+        if got < 0 {
+            buf.free(mut allocator)
+            return OpFailed(op = "read_all", path = file.path)
+        }
+        if got == 0 then break
+        set filled += got
+    }
+    mut buf.resize(mut allocator, filled)
+    return buf
+}
+
+// Writes all of data at the current position. For a file from open_append that is the end of the file.
+// data is bytes: a Str, a String, an Array[u8], a [N]u8 or a slice of bytes.
+pub fn write(file: *mut File, data: []u8) -> Nothing | FsError {
+    let mut done = 0
+    while done < data.len() {
+        let w = fh_write(file.h, #unsafe mem::at(data.ptr(), done), data.len() - done)
+        if w <= 0 then return WriteFailed(path = file.path)
+        set done += w
+    }
+}
+
+// Moves the position by offset, counted from the start, the current position or the end as from says.
+// It gives the new position, counted from the start. A negative new position is an OpFailed.
+// Seeking past the end is fine: a write there leaves a hole of zeros.
+pub fn seek(file: *mut File, offset: int, from: Whence) -> int | FsError {
+    let mut w = 0
+    if from as Whence.{
+        Start   => set w = 0
+        Current => set w = 1
+        End     => set w = 2
+    }
+    let r = fh_seek(file.h, offset, w)
+    if r < 0 then return OpFailed(op = "seek", path = file.path)
+    return r
+}
+
+// The current position, in bytes from the start.
+// The error is OpFailed when the file cannot tell, as with a pipe.
+pub fn tell(file: *File) -> int | FsError {
+    let position = fh_seek(file.h, 0, 1)
+    if position < 0 then return OpFailed(op = "tell", path = file.path)
+    return position
+}
+
+// The file's size in bytes. The position does not change.
+// The error is OpFailed when the file cannot tell, as with a pipe.
+pub fn size(file: *File) -> int | FsError {
+    let position = fh_seek(file.h, 0, 1)
+    if position < 0 then return OpFailed(op = "size", path = file.path)
+    let end = fh_seek(file.h, 0, 2)
+    fh_seek(file.h, position, 0)
+    if end < 0 then return OpFailed(op = "size", path = file.path)
+    return end
+}
+
+// Closes the file and ends it. The result is false when the OS reported a problem.
+// For a file opened with create or open_append, a problem means some data was not written. The file is
+// closed either way.
+// The result is a bool, not an error, because every reader of a file closes it, and a failure there has
+// nothing useful to report.
+pub fn close(file: own File) -> bool {
+    let closed = fh_close(file.h)
+    #unsafe forget(own file)
+    return closed
+}
+
+// ---- pipes and this process ----
+
+// A pipe inside this program, after Go's os.Pipe and Rust's io::pipe. For example, a thread writes a few
+// bytes and the main loop sees the read end become readable. Neither end is passed to a program that
+// std/process starts.
+// On linux and macos, writing to a pipe whose reader is gone gives a WriteFailed instead of ending this
+// program, because SIGPIPE is ignored (as spawn does with a pipe).
+// The error is OpFailed when the OS has no descriptor left. It always fails under wasm.
+pub fn Pipe() -> own Pipe | FsError {
+    let ends = fh_pipe() orelse return OpFailed(op = "pipe", path = "")
+    return Pipe.with_fields(read = File(h = ends[0], path = "pipe"), write = File(h = ends[1], path = "pipe"))
+}
+
+// Whether a read of file returns at once, because bytes are there, every writer has closed its end, or an
+// error is waiting. Nothing is read. A pipe asks the OS, and a file is always readable.
+// With it a loop can read what a child has written so far and go on, the way a non-blocking descriptor
+// would let it:
+//     while os::readable(&from) { let n = os::read(&mut from, &mut buf) orelse break; if n == 0 then break; ... }
+pub fn readable(file: *File) -> bool { return fh_readable(file.h) }
+
+// Whether a write of up to WRITE_ROOM bytes to file returns at once, because a pipe has that much room or
+// its reader has gone (the write then fails). A file is always writable, and so is a pipe under windows,
+// which cannot tell. With it a loop can hand a child what it takes now and keep the rest for later:
+//     while os::writable(&to) and sent < data.len() { ...write at most WRITE_ROOM bytes... }
+pub fn writable(file: *File) -> bool { return fh_writable(file.h) }
+
+// What a pipe that is writable takes in one write without waiting: POSIX's PIPE_BUF.
+pub let WRITE_ROOM = 4096
+
+// This program's process id, as the OS numbers it. It is 0 under wasm.
+pub fn pid() -> int { return process_id() }
+
+// Runs body on each remaining line of file, without its newline. A line is valid only inside body.
+// Use read_lines instead to handle a read failure.
+// panics: the file cannot be read
+pub fn lines(file: *mut File, allocator: *mut mem::Allocator, body: #block(line: Str)) {
+    read_lines(mut file, mut allocator, { line => body(line) }) orelse panic("cannot read ", file.path)
+}
+
+// Runs body on each line of file until the end of the file. A read failure is returned to the caller.
+// A last line without a newline is passed to body only at the end of the file.
+// Each line shares the scratch buffer, so it is valid only inside body.
+// cost: allocates a 64 KiB buffer in allocator, which grows for a longer line
+pub fn read_lines(file: *mut File, allocator: *mut mem::Allocator, body: #block(line: Str)) -> Nothing | OpFailed {
+    let mut buf   = Array[u8].with_len(mut allocator, 65536)
+    let mut start = 0   // the unread bytes are buf[start..end]
+    let mut end   = 0
+    let mut eof   = false
+    loop {
+        // a whole line in the buffer?
+        if let offset = Str.from_bytes(buf.slice(start, end)).find_byte(c'\n') {
+            let newline = start + offset
+            let mut stop = newline
+            if (stop > start) and (buf[stop - 1] == c'\r') {
+                set stop -= 1
+            }
+            body(Str.from_bytes(buf.slice(start, stop)))
+            set start = newline + 1
+            continue
+        }
+        if eof {
+            let mut stop = end
+            if (stop > start) and (buf[stop - 1] == c'\r') {
+                set stop -= 1
+            }
+            if stop > start {
+                body(Str.from_bytes(buf.slice(start, stop)))
+            }
+            break
+        }
+        // no: move the rest down, grow when it fills the buffer, read more
+        if start > 0 {
+            if start < end {
+                #unsafe mem::copy(&mut buf[0], &buf[start], end - start)
+            }
+            set end -= start
+            set start = 0
+        }
+        if end == buf.len() {
+            mut buf.grow(mut allocator, 2 * end)
+            mut buf.resize(mut allocator, 2 * end)
+        }
+        let got = fh_read(file.h, &mut buf[end], buf.len() - end)
+        if got < 0 {
+            buf.free(mut allocator)
+            return OpFailed(op = "read", path = file.path)
+        }
+        if got == 0 {
+            set eof = true
+        } else {
+            set end += got
+        }
+    }
+    buf.free(mut allocator)
+}

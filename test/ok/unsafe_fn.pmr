@@ -1,0 +1,27 @@
+// #unsafe fn declarations: every call carries #unsafe, plain, qualified, dot-call, generic.
+import "lib/unsafe_lib"
+
+struct Box { value: int }
+
+#unsafe fn twice(x: int) -> int { return x * 2 }
+
+pub #unsafe fn get(b: *Box) -> int { return b.value }
+
+#unsafe fn inner(b: *Box) -> int {
+    // nothing changes inside the body: another unsafe call carries its own mark
+    return #unsafe get(b) + 1
+}
+
+fn main() {
+    println(#unsafe twice(4))
+    let b = Box(value = 7)
+    println(#unsafe get(&b))
+    println(#unsafe (&b).get())
+    println(#unsafe inner(&b))
+    let byte: u8 = 5
+    let byte_ptr = &byte
+    println(#unsafe unsafe_lib::peek(byte_ptr))
+    println(#unsafe unsafe_lib::first(byte_ptr))
+    let first = #unsafe unsafe_lib::first(&b)
+    println(first.value)
+}

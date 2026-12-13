@@ -1,0 +1,34 @@
+// #unsafe mem::move_out(p): the T at a *mut T, moved out bit for bit.
+
+own struct Conn { id: int, name: Str }
+
+#unsafe let mut closed = 0
+
+fn close(conn: own Conn) {
+    #unsafe set closed += conn.id
+    #unsafe forget(own conn)
+}
+
+// moves the value out of slot, leaving the bits behind: the caller must not use the slot as a value again
+fn pull[T](slot: *mut T) -> T {
+    return #unsafe mem::move_out(slot)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own a = Array[own Conn].with_cap(&mut memory, 4)
+    push(&mut a, &mut memory, own Conn(id = 1, name = "one"))
+    let own conn = pull(&mut a[0])
+    println(conn.id, " ", conn.name)
+    close(own conn)
+    #unsafe forget(own a)   // the slot is spent, the array is not used again
+
+    let mut number     = 5
+    let mut number_ptr = &mut number
+    let x = #unsafe mem::move_out(number_ptr)
+    let y = #unsafe mem::move_out(&mut number)
+    println(x, " ", y)
+    println("closed ", closed)
+}

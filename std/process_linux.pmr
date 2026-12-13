@@ -1,0 +1,11 @@
+// std/process on linux: the calls that differ from macos, namely pipe creation and the errno address.
+
+#link("pipe2")            extern fn c_pipe2         (fds: *mut i32, flags: i32) -> i32
+#link("__errno_location") extern fn c_errno_location() -> *i32
+
+let O_CLOEXEC: i32 = 0x80000
+
+// a pipe whose ends a spawned program does not get, unless dup2 gives it one
+fn make_pipe(fds: *mut [2]i32) -> bool { return (#unsafe c_pipe2(&mut fds[0], O_CLOEXEC)) == 0 }
+
+fn errno() -> int { return int(*(#unsafe c_errno_location())) }

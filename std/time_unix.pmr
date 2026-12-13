@@ -1,0 +1,57 @@
+// std/time on linux and macos: the wall clock and the time zone from libc.
+
+import "std/thread"
+
+#link("clock_gettime") extern fn c_clock_gettime(clock: i32, ts: *mut Timespec) -> i32
+#link("localtime_r")   extern fn c_localtime_r  (t: *int, out: *mut Tm)         -> *u8
+#link("tzset")         extern fn c_tzset()
+
+// localtime_r does not have to read TZ itself: tzset does, once, before the first offset is asked for
+let TZ_READY = thread::AtomicBool(false)
+
+struct Timespec { sec: int, nsec: int }
+
+// struct tm as glibc, musl and macOS lay it out; gmtoff is the offset from UTC in seconds
+struct Tm {
+    sec:    i32,
+    min:    i32,
+    hour:   i32,
+    mday:   i32,
+    mon:    i32,
+    year:   i32,
+    wday:   i32,
+    yday:   i32,
+    isdst:  i32,
+    gmtoff: int,
+    zone:   int,
+}
+
+fn wall_nanos() -> int {
+    let mut timespec = Timespec(sec = 0, nsec = 0)
+    #unsafe c_clock_gettime(0, &mut timespec)   // CLOCK_REALTIME is 0 on both
+    return (timespec.sec * 1000000000) + timespec.nsec
+}
+
+fn zone_offset() -> int {
+    if not TZ_READY.load() {
+        if not TZ_READY.swap(true) {
+            #unsafe c_tzset()
+        }
+    }
+    let seconds = wall_nanos() / 1000000000
+    let mut broken_down = Tm(
+        sec    = 0,
+        min    = 0,
+        hour   = 0,
+        mday   = 0,
+        mon    = 0,
+        year   = 0,
+        wday   = 0,
+        yday   = 0,
+        isdst  = 0,
+        gmtoff = 0,
+        zone   = 0,
+    )
+    #unsafe c_localtime_r(&seconds, &mut broken_down)
+    return broken_down.gmtoff
+}

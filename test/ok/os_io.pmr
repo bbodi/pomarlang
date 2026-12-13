@@ -1,0 +1,38 @@
+// std/os through the OS files: a file bigger than one read, a remove that fails, sleep
+import "std/os"
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let path = fmt(&mut memory, "${os::temp_dir(&mut memory)}/pomar_os_io_test.bin")
+    let mut text = String.with_cap(&mut memory, 300000)
+    for i in 0..300000 { push_str(&mut text, &mut memory, if (i % 7) == 0 then "a" else "b") }
+    os::write_file(path, text.as_str()) orelse {
+        println("write failed")
+        return
+    }
+    let data = os::read_file(&mut memory, path) orelse err {
+        println("read failed")
+        return
+    }
+    let mut sum = 0
+    for byte in data { set sum += int(byte) }
+    println(data.len(), " bytes, sum ", sum)
+    let mut removed = true
+    os::remove_file(path) orelse {
+        set removed = false
+    }
+    let mut again = true
+    os::remove_file(path) orelse {
+        set again = false
+    }
+    println("removed ", removed, ", again ", again)
+    let start = os::now()
+    os::sleep(0.01)
+    println("slept ", (os::now() - start) >= 0.0)
+    if let x = os::read_file(&mut memory, path) {
+        println("still there")
+    } else failure {
+        println("gone")
+    }
+}

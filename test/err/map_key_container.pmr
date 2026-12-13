@@ -1,0 +1,18 @@
+// A Map key is hashed by its content, so it cannot hold a container, at any depth; a pointer to one is fine.
+struct Listed { items: Array[int] }
+struct Viewed { bytes: Slice[u8] }
+struct Inner { counts: Map[Str, int] }
+struct Outer { inner: ?Inner }
+enum Holder { Empty, Full { items: Array[Str] } }
+struct Box[T] { held: T }
+
+fn listed(table: *Map[Listed, int]) { }      // error: Map keys cannot hold an Array: a key is hashed by value
+fn viewed(table: *Map[Viewed, int]) { }      // error: Map keys cannot hold a Slice: a key is hashed by value
+fn outer(table: *Map[Outer, int]) { }        // error: Map keys cannot hold a Map: a key is hashed by value
+fn holder(table: *Map[Holder, int]) { }
+fn fixed(table: *Map[[2]Listed, int]) { }
+fn pointed(table: *Map[*Listed, int]) { }
+fn keyed[K](allocator: *mut mem::Allocator) -> int { return Map[K, int].with_cap(mut allocator, 2).len() }
+fn boxed(allocator: *mut mem::Allocator) -> int { return keyed[Box[Array[int]]](mut allocator) }   // error: in keyed[Box[Array[int]]], instantiated here
+
+fn main() { }

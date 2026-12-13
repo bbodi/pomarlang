@@ -1,0 +1,120 @@
+// ---- a split pane ----
+
+// Which way split_pane cuts its rect: Cols puts the panes side by side with a vertical divider, Rows puts them one
+// above the other with a horizontal one.
+pub enum SplitDir { Cols, Rows }
+
+// Where a split pane's divider is, and whether the mouse is dragging it.
+// ratio is the first pane's part of the room (0 to 1), so the split keeps its proportions when the terminal
+// is resized. Start with SplitState().
+pub struct SplitState { pub ratio: f64, dragging: bool }
+
+// A new split pane state, with the first pane taking ratio of the room.
+pub fn SplitState(ratio: f64 = 0.5) -> SplitState {
+    return SplitState.with_fields(ratio = clamp(ratio, 0.0, 1.0), dragging = false)
+}
+
+// Cuts r in two panes with a one-cell divider between them, draws the divider, and returns the two panes.
+// The mouse drags the divider: a press on it starts, a drag moves it, a release ends. When the divider has the focus
+// (a click on it, or tab), the arrows along dir move it a cell, and with shift a tenth of the room.
+// Each pane keeps at least min_size cells while the room allows; past that the room is shared evenly.
+// Draw the divider in style, and in active while it has the focus or is dragged: by default the theme's muted and
+// strong.
+pub fn split_pane(
+    frame: *mut Frame,
+    r:     Rect,
+    state: *mut SplitState,
+    dir:      SplitDir = SplitDir.Cols,
+    min_size: int      = 1,
+    style:    ?Style   = none,
+    active:   ?Style   = none,
+) -> [2]Rect {
+    let style  = style  orelse frame.theme.muted
+    let active = active orelse frame.theme.strong
+    let cols   = dir == SplitDir.Cols
+    let extent = if cols then r.w else r.h
+    let room   = max(extent - 1, 0)
+    // the first pane's size, kept inside the min sizes
+    let lowest  = min(max(min_size, 0), room / 2)
+    let highest = room - lowest
+    let at      = clamp(int(round(state.ratio * f64(room))), lowest, highest)
+    let divider = divider_rect(r, at, cols)
+    let focused = focusable(mut frame, divider)
+    let asked   = if let dragged = drag_divider(mut frame, r, divider, mut state, cols) {
+        some(dragged)
+    } else if focused {
+        keyboard_move(mut frame, at, max(room / 10, 1), cols)
+    } else {
+        none
+    }
+    let first = if let size = asked then clamp(size, lowest, highest) else at
+    // only a move sets the ratio, so a resize alone keeps the proportions exact
+    if (asked != none) and (room > 0) {
+        set state.ratio = f64(first) / f64(room)
+    }
+    let line            = divider_rect(r, first, cols)
+    let look            = if focused or state.dragging then active else style
+    let code_point: u32 = if cols then 0x2502 else 0x2500
+    for y in line.y..(line.y + line.h) {
+        for x in line.x..(line.x + line.w) { set_cell_in(mut frame, x, y, code_point, look, line) }
+    }
+    let second = max(room - first, 0)
+    if cols {
+        return [Rect(x = r.x, y = r.y, w = first, h = r.h), Rect(x = (r.x + first) + 1, y = r.y, w = second, h = r.h)]
+    }
+    return [Rect(x = r.x, y = r.y, w = r.w, h = first), Rect(x = r.x, y = (r.y + first) + 1, w = r.w, h = second)]
+}
+
+// the divider's one-cell line after the first pane's size cells
+fn divider_rect(r: Rect, first: int, cols: bool) -> Rect {
+    if cols {
+        return Rect(x = r.x + first, y = r.y, w = min(r.w, 1), h = r.h)
+    }
+    return Rect(x = r.x, y = r.y + first, w = r.w, h = min(r.h, 1))
+}
+
+// Reads a press on the divider, a drag and the release: the first pane's size the mouse asks for, or none.
+// A press elsewhere ends a drag whose release was lost, outside the terminal.
+fn drag_divider(frame: *mut Frame, r: Rect, divider: Rect, state: *mut SplitState, cols: bool) -> ?int {
+    if frame.used then return none
+    let event = frame.event orelse return none
+    if event as Event.Mouse {
+        let size = if cols then event.x - r.x else event.y - r.y
+        if event.kind as MouseKind.{
+            Down => {
+                if (event.button == 0) and contains(divider, event.x, event.y) {
+                    set state.dragging = true
+                    set frame.used     = true
+                    return some(size)
+                }
+                set state.dragging = false
+            }
+            Drag => {
+                if state.dragging {
+                    set frame.used = true
+                    return some(size)
+                }
+            }
+            Up => {
+                if state.dragging {
+                    set state.dragging = false
+                    set frame.used     = true
+                    return some(size)
+                }
+            }
+            Move, WheelUp, WheelDown => {}
+        }
+    }
+    return none
+}
+
+// the first pane's size the arrows ask for: a cell, or step with shift; none for any other event
+fn keyboard_move(frame: *mut Frame, at: int, step: int, cols: bool) -> ?int {
+    let back    = if cols then Key.Left  else Key.Up
+    let forward = if cols then Key.Right else Key.Down
+    if pressed(mut frame, back) then return some(at - 1)
+    if pressed(mut frame, forward) then return some(at + 1)
+    if pressed(mut frame, back, shift = true) then return some(at - step)
+    if pressed(mut frame, forward, shift = true) then return some(at + step)
+    return none
+}

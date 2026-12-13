@@ -1,0 +1,21 @@
+import "../ok/lib/shared_lib" as sl
+struct A { n: int }
+struct B { n: int }
+struct C { n: int }
+fn area         (a: A)  -> int { return 1 }
+fn area         (b: B)  -> int { return 2 }
+fn area         (b: *B) -> int { return 3 }   // error: area already declared for B: functions share a name when their first parameters are of different types
+fn none_first   ()      -> int { return 1 }
+fn none_first   (a: A)  -> int { return 2 }   // error: none_first already declared: functions share a name only when the first parameter of each is of a named type, a different one each
+fn any       [T](x: T)  -> int { return 1 }
+fn any          (a: A)  -> int { return 2 }   // error: any already declared: functions share a name only when
+fn main() {
+    let f = area               // error: area is declared for several types: write the type in front, A.area
+    let g = sl::toggle         // error: toggle is declared for several types: write the type in front
+    println(area(C(n = 1)))    // error: no area for C: area is declared for several types, none of them this one
+    println(C(n = 1).area())   // error: no area for C
+    println(area())            // error: area is declared for several types: the first argument picks one, and this call has none
+    let mut k = sl::Key(cuts = 0)
+    sl::toggle(&mut k)         // error: toggle is private to module sl
+    mut k.toggle()             // error: no toggle for
+}

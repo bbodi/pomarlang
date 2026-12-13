@@ -1,0 +1,401 @@
+// Completion: after x. the members, after mod:: the module's pub names, else what is in reach and the keywords.
+import "../pomarc/pomarc"
+import "std/json"
+
+// The protocol's CompletionItemKinds the server gives; json::to_json writes each one's number.
+enum CompletionKind { Method, Function, Field, Variable, Module, Keyword, EnumMember, Constant, Struct }
+
+#impl(json::to_json) fn write_json(kind: CompletionKind, w: *mut json::Writer) {
+    json::write(mut w, if kind as CompletionKind.{
+        Method     => 2
+        Function   => 3
+        Field      => 5
+        Variable   => 6
+        Module     => 9
+        Keyword    => 14
+        EnumMember => 20
+        Constant   => 21
+        Struct     => 22
+    })
+}
+
+// Where an item sorts: what the argument at the cursor wants, then the usual items, then the calls that rewrite x.
+// into f(.., &x), which x.f() cannot spell.
+enum Rank { Wanted, Usual, Rewrite }
+
+fn completion(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    let text       = h.file.text()
+    let word_start = {
+        let mut word_start = h.off   // where the name being typed starts
+        while (word_start > 0) and is_ident(text.as_bytes()[word_start - 1]) { set word_start -= 1 }
+        word_start
+    }
+    json::array(mut w, {
+        if (word_start > 0) and (text.as_bytes()[word_start - 1] == c'.') {
+            members(mut allocator, mut w, h, word_start - 1)
+        } else if (word_start > 1) and
+            (text.as_bytes()[word_start - 1] == c':') and
+            (text.as_bytes()[word_start - 2] == c':') {
+            qualified(mut allocator, mut w, h.file, word_start - 2)
+        } else {
+            plain(mut allocator, mut w, h.file, word_start)
+        }
+    })
+}
+
+fn is_ident(byte: u8) -> bool { return is_alnum(byte) or (byte == c'_') }
+
+// after x. : x's fields and the functions x.f() can call, x a name, a call f(y), an index xs[i] or (own x); then the
+// functions that take x at another place, or come from another module; after a type's name, what the type has
+fn members(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, dot: int) {
+    let file = h.file
+    if dot == 0 then return
+    if let decl = file.decl_at(dot - 1) and (decl.kind() == pomarc::DeclKind.Type) {
+        type_members(mut allocator, mut w, file, decl)
+        return
+    }
+    let node    = file.node_at(dot - 1) orelse { file.closed_at(dot - 1) orelse return }
+    let type_id = node.type()           orelse return
+    let mut owner = type_id.decl()
+    if owner == none {
+        set owner = if let inner = type_id.inner() then inner.decl() else none
+    }
+    let owner_module = if let found = owner         then found.module()          else none
+    let mine         = if let module = owner_module then module == file.module() else false
+    for i in 0..type_id.field_count() {
+        if type_id.is_field_private(i) and not mine then continue
+        put_item(
+            mut allocator,
+            mut w,
+            type_id.field_name(i),
+            CompletionKind.Field,
+            type_text(type_id.field_type(i)),
+            Rank.Usual,
+        )
+    }
+    for member in type_id.members(mut allocator, file) {
+        put_item(mut allocator, mut w, member.name(), CompletionKind.Method, member.signature(), Rank.Usual)
+    }
+    let start = receiver_start(mut allocator, file.text(), dot) orelse return
+    takers(mut allocator, mut w, h, start, dot, type_id)
+}
+
+// Where the receiver x of x. starts: a name, a path a.b, a qualified name m::x, a call f(y) or an index xs[i] at the
+// end of one, or a parenthesized (own x); none for nothing there.
+fn receiver_start(allocator: *mut mem::Allocator, text: Str, dot: int) -> ?int {
+    let mut start = dot
+    while start > 0 {
+        let before = text.as_bytes()[start - 1]
+        if (before == c')') or (before == c']') {
+            set start = open_bracket(mut allocator, text, start - 1) orelse return none
+        } else if is_ident(before) {
+            while (start > 0) and is_ident(text.as_bytes()[start - 1]) { set start -= 1 }
+        } else {
+            break
+        }
+        // what goes on to the left: a.b, m::b, the callee of f(y)
+        if (start > 0) and (text.as_bytes()[start - 1] == c'.') {
+            set start -= 1
+        } else if (start > 1) and (text.as_bytes()[start - 1] == c':') and (text.as_bytes()[start - 2] == c':') {
+            set start -= 2
+        } else if (start == 0) or not is_ident(text.as_bytes()[start - 1]) {
+            break
+        }
+    }
+    return if start < dot then some(start) else none
+}
+
+// the ( or [ that the ) or ] at close closes, past strings and chars; none when it is not in the text
+fn open_bracket(allocator: *mut mem::Allocator, text: Str, close: int) -> ?int {
+    let open = Call.open_at(mut allocator, text, close).paren orelse return none
+    let pair = if text.as_bytes()[close] == c')' then c'(' else c'['
+    return if text.as_bytes()[open] == pair then some(open) else none
+}
+
+// The functions that take x at another parameter than the first, or come from an imported module: x.f() cannot
+// call them, so the item replaces x. with the whole call, the other arguments as snippet placeholders.
+fn takers(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, start: int, dot: int, type_id: pomarc::Type) {
+    let file     = h.file
+    let text     = file.text()
+    let receiver = bare(text.slice(start, dot))
+    // mut x. is replaced whole: its mut goes into the argument
+    let from = if text.slice(0, start).ends_with("mut ") and
+        ((start == 4) or ((start > 4) and not is_ident(text.as_bytes()[start - 5]))) {
+        start - 4
+    } else {
+        start
+    }
+    for taker in type_id.takers(mut allocator, file) {
+        let decl  = taker.decl
+        let path  = fmt(mut allocator, qualifier(mut allocator, file, decl) orelse continue, decl.name()).as_str()
+        let given = argument(mut allocator, receiver, taker.takes, type_id) orelse continue
+        let count = decl.param_count() orelse continue
+        // a parameter with a default is passed by name, after the others
+        let named = decl.has_default(taker.index)
+        let arg   = if named then fmt(mut allocator, decl.param_name(taker.index), " = ", given).as_str() else given
+        let mut before = false   // a placeholder before the receiver's argument, and after it
+        let mut after  = false
+        let snippet = {
+            let mut snippet = String.with_cap(mut allocator, 256)
+            mut snippet.push_str(mut allocator, path)
+            mut snippet.push(mut allocator, c'(')
+            let mut tab   = 0       // the placeholders' tab stops, from 1
+            let mut wrote = false   // an argument in the snippet already
+            for i in 0..count {
+                let mine = i == taker.index
+                if (mine and named) or (not mine and decl.has_default(i)) then continue
+                if wrote {
+                    mut snippet.push_str(mut allocator, ", ")
+                }
+                set wrote = true
+                if mine {
+                    push_escaped(mut allocator, &mut snippet, arg)
+                    continue
+                }
+                if i < taker.index {
+                    set before = true
+                } else {
+                    set after = true
+                }
+                set tab += 1
+                mut snippet.push_str(mut allocator, fmt(mut allocator, "\${${tab}:"))
+                push_escaped(mut allocator, &mut snippet, decl.param_name(i))
+                mut snippet.push(mut allocator, c'}')
+            }
+            if named {
+                if wrote {
+                    mut snippet.push_str(mut allocator, ", ")
+                }
+                push_escaped(mut allocator, &mut snippet, arg)
+            }
+            mut snippet.push(mut allocator, c')')
+            snippet
+        }
+        let label = fmt(
+            mut allocator,
+            path,
+            "(",
+            if before or (named and after) then "…, " else "",
+            arg,
+            if after and not named then ", …" else "",
+            ")",
+        ).as_str()
+        json::object(mut w, {
+            json::field(mut w, "label",            label)
+            json::field(mut w, "kind",             CompletionKind.Function)
+            json::field(mut w, "detail",           decl.signature())
+            json::field(mut w, "sortText",         sort_text(mut allocator, Rank.Rewrite, label))
+            json::field(mut w, "filterText",       fmt(mut allocator, text.slice(from, dot), ".", path))
+            json::field(mut w, "insertTextFormat", 2)   // a snippet
+            json::key(mut w, "textEdit")
+            json::object(mut w, {
+                json::key(mut w, "range")
+                put_range(mut w, &h.lines, from, h.off - from)
+                json::field(mut w, "newText", snippet)
+            })
+        })
+    }
+}
+
+// How file names decl: "" in its own module or the prelude, "m::" through its import m; none when it cannot
+fn qualifier(allocator: *mut mem::Allocator, file: pomarc::File, decl: pomarc::Decl) -> ?Str {
+    let module = decl.module() orelse return none
+    if module == file.module() then return some("")
+    if pomarc::prelude_modules(mut allocator).contains(module) then return some("")
+    for x in file.module().decls(mut allocator) {
+        if (x.kind() == pomarc::DeclKind.Import) and (x.imported() == some(module)) {
+            return fmt(mut allocator, x.name(), "::").as_str()
+        }
+    }
+    return none
+}
+
+// The receiver without what only x. needed: (own x) and (mut x) give x; other parentheses stay
+fn bare(receiver: Str) -> Str {
+    if not receiver.starts_with("(") or not receiver.ends_with(")") then return receiver
+    let inner = receiver.slice(1, receiver.len() - 1).trim()
+    for word in ["own ", "mut "] {
+        if inner.starts_with(word) then return inner.slice(word.len(), inner.len()).trim()
+    }
+    return receiver
+}
+
+// receiver as the argument a parameter takes: x, &x, &mut x, own x; from a pointer *x, x or mut x. None when the
+// receiver cannot give it: an own value or a *mut T from a pointer that does not own it or is not mut.
+fn argument(allocator: *mut mem::Allocator, receiver: Str, takes: pomarc::Takes, type_id: pomarc::Type) -> ?Str {
+    let prefix = if not type_id.is_pointer() {
+        if takes as pomarc::Takes.{
+            Value    => ""
+            Pointer  => "&"
+            Writable => "&mut "
+            Own      => "own "
+        }
+    } else {
+        if takes as pomarc::Takes.{
+            Value    => "*"
+            Pointer  => ""
+            Writable => if type_id.is_mut_pointer() then "mut " else return none
+            Own      => return none
+        }
+    }
+    return fmt(mut allocator, prefix, receiver).as_str()
+}
+
+// text in a snippet, where $, } and \ have a meaning
+fn push_escaped(allocator: *mut mem::Allocator, out: *mut String, text: Str) {
+    for byte in text.as_bytes() {
+        if byte == {
+            c'$', c'}', c'\\' => mut out.push(mut allocator, c'\\')
+            else              => {}
+        }
+        mut out.push(mut allocator, byte)
+    }
+}
+
+// after a type's name and a dot: an enum's variants, and the functions declared on the type, fn Type.name(...)
+fn type_members(allocator: *mut mem::Allocator, w: *mut json::Writer, file: pomarc::File, decl: pomarc::Decl) {
+    if let type_id = decl.type() and type_id.is_enum() {
+        for i in 0..type_id.field_count() {
+            put_item(mut allocator, mut w, type_id.field_name(i), CompletionKind.EnumMember, "", Rank.Usual)
+        }
+    }
+    let module = decl.module() orelse return
+    let prefix = fmt(mut allocator, decl.name(), ".")
+    for x in module.decls(mut allocator) {
+        if (x.kind() != pomarc::DeclKind.Fn) or x.is_instance() or not x.name().starts_with(prefix) then continue
+        if not x.is_pub() and (module != file.module()) then continue
+        put_item(mut allocator, mut w, x.name().trim_prefix(prefix), CompletionKind.Function, x.signature(), Rank.Usual)
+    }
+}
+
+fn put_item(
+    allocator: *mut mem::Allocator,
+    w:         *mut json::Writer,
+    label:     Str,
+    kind:      CompletionKind,
+    detail:    Str,
+    rank:      Rank,
+) {
+    json::object(mut w, {
+        json::field(mut w, "label", label)
+        json::field(mut w, "kind", kind)
+        if detail.len() > 0 {
+            json::field(mut w, "detail", detail)
+        }
+        json::field(mut w, "sortText", sort_text(mut allocator, rank, label))
+    })
+}
+
+// a client sorts by sortText: the rank's digit, then the label
+fn sort_text(allocator: *mut mem::Allocator, rank: Rank, label: Str) -> Str {
+    return fmt(mut allocator, "${int(rank)}", label).as_str()
+}
+
+// how a type reads; "" when the compiler gave none
+fn type_text(type: ?pomarc::Type) -> Str { return if let found = type then found.text() else "" }
+
+// after mod:: : the module's pub declarations, the module an import's or one every file has (mem::)
+fn qualified(allocator: *mut mem::Allocator, w: *mut json::Writer, file: pomarc::File, colons: int) {
+    if colons == 0 then return
+    // module_at knows the modules no import names too: mem::
+    let module = file.module_at(colons - 1) orelse return
+    for x in module.decls(mut allocator) {
+        if x.is_pub() and (x.kind() != pomarc::DeclKind.Import) {
+            put_decl_item(mut allocator, mut w, x, Rank.Usual)
+        }
+    }
+}
+
+fn put_decl_item(allocator: *mut mem::Allocator, w: *mut json::Writer, decl: pomarc::Decl, rank: Rank) {
+    put_item(mut allocator, mut w, decl.name(), item_kind(decl), decl.signature(), rank)
+}
+
+fn item_kind(decl: pomarc::Decl) -> CompletionKind {
+    return if decl.kind() as pomarc::DeclKind.{
+        Fn, Extern               => CompletionKind.Function
+        Type                     => CompletionKind.Struct
+        Static                   => CompletionKind.Constant
+        Import                   => CompletionKind.Module
+        Local, Param, BlockParam => CompletionKind.Variable
+    }
+}
+
+// anywhere else: the locals in scope, the module's names, the prelude's, the keywords. In a call's argument, what
+// gives the parameter's type comes first, and an enum parameter's variants with it.
+fn plain(allocator: *mut mem::Allocator, w: *mut json::Writer, file: pomarc::File, off: int) {
+    let wanted = wanted_type(mut allocator, file, off)
+    let decls  = visible(mut allocator, file, off)
+    let mut seen = Map[Str, bool].with_cap(mut allocator, (2 * decls.len()) + 64)
+    for decl in decls {
+        if decl.is_instance() then continue
+        let name = decl.name()
+        if (name.len() == 0) or seen.has(name) then continue
+        mut seen.put(mut allocator, name, true)
+        let rank = if (wanted != none) and (gives(decl) == wanted) then Rank.Wanted else Rank.Usual
+        put_decl_item(mut allocator, mut w, decl, rank)
+    }
+    if let want = wanted and want.is_enum() {
+        variants(mut allocator, mut w, file, want)
+    }
+    for word in pomarc::words(mut allocator) {
+        put_item(mut allocator, mut w, word, CompletionKind.Keyword, "", Rank.Usual)
+    }
+}
+
+// The type the argument at off is for, behind pointers: the parameter's, in f(a, | or x.f(|
+fn wanted_type(allocator: *mut mem::Allocator, file: pomarc::File, off: int) -> ?pomarc::Type {
+    let text  = file.text()
+    let call  = Call.open_at(mut allocator, text, off)
+    let paren = call.paren orelse return none
+    if text.as_bytes()[paren] != c'(' then return none
+    let callee = Callee.before(text, paren)
+    let decl   = callee.decl(file) orelse return none
+    if (decl.kind() != pomarc::DeclKind.Fn) and (decl.kind() != pomarc::DeclKind.Extern) then return none
+    let index = if callee.is_dot_call(text, decl) then call.arg + 1 else call.arg
+    let param = decl.param_type(index) orelse return none
+    return pointee(param)
+}
+
+// The type of what a declaration gives, behind pointers: a value's, a function's result, a type's constructor
+fn gives(decl: pomarc::Decl) -> ?pomarc::Type {
+    let type = if decl.kind() as pomarc::DeclKind.{
+        Fn, Extern => decl.result()
+        Local, Param, BlockParam, Static => decl.type()
+        Type       => decl.type()
+        Import     => none
+    }
+    let found = type orelse return none
+    return pointee(found)
+}
+
+// the type behind any pointers
+fn pointee(type: pomarc::Type) -> pomarc::Type {
+    let mut found = type
+    while found.is_pointer() { set found = found.inner() orelse break }
+    return found
+}
+
+// an enum's variants, written as the file names them: Whence.Start, os::Whence.Start
+fn variants(allocator: *mut mem::Allocator, w: *mut json::Writer, file: pomarc::File, type_id: pomarc::Type) {
+    let decl = type_id.decl() orelse return
+    let path = qualifier(mut allocator, file, decl) orelse return
+    for i in 0..type_id.field_count() {
+        let label = fmt(mut allocator, path, decl.name(), ".", type_id.field_name(i)).as_str()
+        put_item(mut allocator, mut w, label, CompletionKind.EnumMember, "", Rank.Wanted)
+    }
+}
+
+// The declarations a name at off can reach without a module: locals, the module's, the prelude's.
+fn visible(allocator: *mut mem::Allocator, file: pomarc::File, off: int) -> Array[pomarc::Decl] {
+    let mut decls = file.scope(mut allocator, off)
+    mut decls.extend(mut allocator, file.module().decls(mut allocator))
+    for module in pomarc::prelude_modules(mut allocator) {
+        for decl in module.decls(mut allocator) {
+            let shown = decl.is_pub() and (decl.kind() != pomarc::DeclKind.Import)
+            if shown {
+                mut decls.push(mut allocator, decl)
+            }
+        }
+    }
+    return decls
+}

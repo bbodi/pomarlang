@@ -1,0 +1,13 @@
+// More pointers into an arena than the old fixed record table held (65,536), all checked:
+// after names is reset, reading any of them traps and names both lines.
+#alloc fn main() {
+    let mut names_arena = #alloc mem::Arena.create(8 * mem::MB, name = "names")
+    let mut names       = mut names_arena.allocator()
+    let mut rows_arena  = #alloc mem::Arena.create(8 * mem::MB, name = "rows")
+    let mut rows        = mut rows_arena.allocator()
+    let mut list        = Array[Str].with_cap(&mut rows, 100000)
+    for i in 0..100000 { push(&mut list, &mut rows, fmt(&mut names, "row ", i)) }
+    println(list[99999])
+    mut names_arena.free_all()
+    println(list[99999])
+}

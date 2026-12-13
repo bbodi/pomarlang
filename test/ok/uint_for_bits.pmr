@@ -1,0 +1,62 @@
+// #uint_for_bits(N): the smallest unsigned integer type that holds N bits, u8 to u64. N is a compile-time
+// integer as a fixed array's length is; inside a generic, #enum_count(E) follows the instance.
+
+enum Small { A, B, C }
+enum Byte  { B0, B1, B2, B3, B4, B5, B6, B7 }
+enum Nine  { N0, N1, N2, N3, N4, N5, N6, N7, N8 }
+
+let WORD  = 16
+let WIDE  = WORD * 2 + 1
+let SMALL = #enum_count(Small)
+
+struct Packed { tag: #uint_for_bits(SMALL), mask: #uint_for_bits(#enum_count(Nine)) }
+
+// a generic struct whose field follows the enum it is made with
+struct Mask[plain E] { bits: #uint_for_bits(#enum_count(E)) }
+
+fn width[E]() -> int { return #sizeof(#uint_for_bits(#enum_count(E))) }
+
+fn all_ones[E]() -> #uint_for_bits(#enum_count(E)) {
+    let zero: #uint_for_bits(#enum_count(E)) = 0
+    return ~zero
+}
+
+fn low_byte(x: #uint_for_bits(WORD)) -> u8 { return #cast(u8, x & 255) }
+
+fn main() {
+    println(
+        #sizeof(#uint_for_bits(1)),
+        " ",
+        #sizeof(#uint_for_bits(8)),
+        " ",
+        #sizeof(#uint_for_bits(9)),
+        " ",
+        #sizeof(#uint_for_bits(16)),
+    )
+    println(
+        #sizeof(#uint_for_bits(17)),
+        " ",
+        #sizeof(#uint_for_bits(32)),
+        " ",
+        #sizeof(#uint_for_bits(33)),
+        " ",
+        #sizeof(#uint_for_bits(64)),
+    )
+    println(
+        #sizeof(#uint_for_bits(WORD)),
+        " ",
+        #sizeof(#uint_for_bits(WIDE)),
+        " ",
+        #sizeof(#uint_for_bits(WORD / 2)),
+        " ",
+        #sizeof(#uint_for_bits(1 << 5)),
+    )
+    println(#sizeof(#uint_for_bits(#enum_count(Byte))), " ", #sizeof(#uint_for_bits(#enum_count(Nine) + 23)))
+    println(#sizeof(Packed), " ", #sizeof(Mask[Small]), " ", #sizeof(Mask[Nine]))
+    println(width[Small](), " ", width[Byte](), " ", width[Nine]())
+    println(all_ones[Small](), " ", all_ones[Nine]())
+    let x: #uint_for_bits(12) = 300
+    let y = #cast(#uint_for_bits(4), 255)
+    let m = Mask[Byte](bits = 255)
+    println(x, " ", y, " ", m.bits, " ", low_byte(x))
+}

@@ -1,0 +1,24 @@
+// The #block is the last parameter; a block in a call goes to it, also after named arguments.
+fn row(tag: Str, gap: int = 0, pad: int = 0, body: #block()) {
+    println(tag, " gap ", gap, " pad ", pad)
+    body()
+}
+fn col(tag: Str, gap: int = 0, body: #block()) {
+    row(tag, gap = gap, pad = 9, body)
+}
+fn times(count: int, step: int = 1, body: #block(index: int)) {
+    let mut counter = 0
+    while counter < count {
+        body(counter)
+        set counter += step
+    }
+}
+fn main() {
+    row("a", { println("  a") })
+    row("b", gap = 2, { println("  b") })
+    row("c", { println("  c") }, pad = 3)
+    row("d", body = { println("  d") }, pad = 4)
+    col("e", gap = 5, { println("  e") })
+    for i in times(6, step = 2) { println("  i ", i) }
+    times(2, { i => println("  j ", i) })
+}

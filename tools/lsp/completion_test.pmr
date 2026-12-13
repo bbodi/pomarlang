@@ -1,0 +1,220 @@
+import "std/json"
+import "std/os"
+import "std/heap"
+import "../pomarc/pomarc"
+
+// A Box type in one module, functions that take it in two others: the cases x. and f(a, | complete.
+let SHAPES = """
+pub struct Box { pub width: int }
+pub enum Side { Left, Right }
+pub own struct Handle { raw: int }
+
+pub fn width_of(box: *Box) -> int { return box.width }
+pub fn side_of(box: *Box, side: Side) -> int { return box.width + int(side) }
+pub fn open() -> Handle { return Handle(raw = 1) }
+pub fn close(handle: own Handle) {}
+pub fn Side.of(box: *Box) -> Side { return if box.width > 0 then Side.Right else Side.Left }
+pub fn Box.joined(width: int, side: Side) -> Box { return Box(width = width + int(side)) }
+"""
+
+let PAINT = """
+import "shapes"
+
+pub fn draw(box: *shapes::Box) -> int { return box.width }
+pub fn frame(margin: int, box: *mut shapes::Box) { set box.width += margin }
+pub fn hang[S](state: *S, box: *shapes::Box, tries: int = 3) -> int { return box.width + tries }
+pub fn copy_of(box: shapes::Box) -> int { return box.width }
+pub fn fill(times: int, box: *shapes::Box = &shapes::Box(width = 1)) -> int { return times * box.width }
+pub fn keep(handle: own shapes::Handle) { shapes::close(own handle) }
+"""
+
+let MAIN = """
+import "shapes"
+import "paint"
+
+fn area(scale: int, box: *shapes::Box) -> int { return scale * box.width }
+
+fn grow(target: *mut shapes::Box) {
+    let wide = target.width
+}
+
+fn look(target: *shapes::Box) -> int {
+    return target.width
+}
+
+fn pick(label: Str, box: *shapes::Box) -> shapes::Box { return shapes::Box(width = box.width + label.len()) }
+
+fn main() {
+    let mut box = shapes::Box(width = 2)
+    let handle  = shapes::open()
+    let size    = area(3, &box)
+    let tall    = box.width
+    shapes::close(own handle)
+}
+"""
+
+#alloc fn test_completion_offers_calls_that_take_the_receiver() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "completion test")
+    let mut memory = mut arena.allocator()
+    let mut pages  = #alloc heap::Heap.create(4 * mem::MB, name = "completion documents")
+    let mut kept   = mut pages.allocator()
+    let mut server = Server(&mut kept, "std")
+    let directory = fmt(&mut memory, "${os::temp_dir(&mut memory)}/completion-${os::pid()}").as_str()
+    os::make_dir(directory)                                             orelse panic("cannot create the fixture folder")
+    os::write_file(fmt(&mut memory, "${directory}/shapes.pmr"), SHAPES) orelse panic("cannot write shapes")
+    os::write_file(fmt(&mut memory, "${directory}/paint.pmr"), PAINT)   orelse panic("cannot write paint")
+    let main = fmt(&mut memory, "${directory}/main.pmr").as_str()
+    os::write_file(main, MAIN) orelse panic("cannot write main")
+
+    // a value: the members first, then the calls that take it elsewhere, with &x or &mut x
+    let on_value = complete(&mut memory, &mut kept, &mut server, main, "let tall    = box.width", "let tall    = box.")
+    assert(on_value.contains("\"label\":\"width_of\""), "a member")
+    assert(on_value.contains("\"sortText\":\"1width_of\""), "a member ranks as usual")
+    assert(on_value.contains("\"newText\":\"area(\${1:scale}, &box)\""), "a later parameter: the whole call")
+    assert(on_value.contains("\"newText\":\"paint::draw(&box)\""), "an imported module's function")
+    assert(on_value.contains("\"newText\":\"paint::frame(\${1:margin}, &mut box)\""), "a *mut parameter")
+    assert(on_value.contains("\"sortText\":\"2area(…, &box)\""), "a rewrite ranks below the members")
+    assert(on_value.contains("\"newText\":\"paint::hang(\${1:state}, &box)\""), "a generic, its default left out")
+    assert(not on_value.contains("\"label\":\"side_of(…"), "a member is not offered again as a rewrite")
+
+    assert(on_value.contains("\"newText\":\"paint::copy_of(box)\""), "a value parameter")
+    assert(
+        on_value.contains("\"newText\":\"paint::fill(\${1:times}, box = &box)\""),
+        "a parameter with a default, by name",
+    )
+    assert(on_value.contains("\"label\":\"paint::fill(…, box = &box)\""), "its label")
+    assert(on_value.contains("\"newText\":\"shapes::Side.of(&box)\""), "a function on another type")
+    assert(not on_value.contains("\"label\":\"Side.of\""), "which x.Side.of() cannot call")
+
+    // mut x. is replaced whole
+    let on_mut = complete(
+        &mut memory,
+        &mut kept,
+        &mut server,
+        main,
+        "let tall    = box.width",
+        "let tall    = mut box.",
+    )
+    assert(on_mut.contains("\"filterText\":\"mut box.paint::frame\""), "the range takes the mut")
+    assert(on_mut.contains("\"newText\":\"paint::frame(\${1:margin}, &mut box)\""), "and the argument has it")
+
+    // a call with a string that holds a bracket
+    let on_call = complete(
+        &mut memory,
+        &mut kept,
+        &mut server,
+        main,
+        "let tall    = box.width",
+        "let tall    = pick(\")\", &box).",
+    )
+    assert(on_call.contains("\"newText\":\"paint::draw(&pick(\\\")\\\", &box))\""), "the call is the receiver")
+
+    // what parentheses hold: an if
+    let on_if = complete(
+        &mut memory,
+        &mut kept,
+        &mut server,
+        main,
+        "let tall    = box.width",
+        "let tall    = (if size > 1 then box else box).",
+    )
+    assert(on_if.contains("\"label\":\"width_of\""), "the if's type, not its condition's")
+
+    // a pointer goes on as it is
+    let on_pointer = complete(
+        &mut memory,
+        &mut kept,
+        &mut server,
+        main,
+        "let wide = target.width",
+        "let wide = target.",
+    )
+    assert(on_pointer.contains("\"newText\":\"area(\${1:scale}, target)\""), "a *T from a pointer")
+    assert(on_pointer.contains("\"newText\":\"paint::frame(\${1:margin}, mut target)\""), "a *mut T from a pointer")
+
+    let on_read = complete(&mut memory, &mut kept, &mut server, main, "return target.width", "return target.")
+    assert(on_read.contains("\"newText\":\"paint::draw(target)\""), "a *T from a *T")
+    assert(on_read.contains("\"newText\":\"paint::copy_of(*target)\""), "a value from a pointer")
+    assert(not on_read.contains("paint::frame("), "no *mut T from a *T")
+
+    // (own x). has the members of x
+    let on_own = complete(&mut memory, &mut kept, &mut server, main, "shapes::close(own handle)", "(own handle).")
+    assert(on_own.contains("\"label\":\"close\""), "the members of a parenthesized own")
+    assert(on_own.contains("\"newText\":\"paint::keep(own handle)\""), "own x, without the parentheses")
+
+    // an argument: what gives the parameter's type first, and an enum's variants
+    let in_call = complete(&mut memory, &mut kept, &mut server, main, "let size    = area(3, &box)", "area(3, ")
+    assert(in_call.contains("\"sortText\":\"0box\""), "a local of the parameter's type ranks first")
+    assert(in_call.contains("\"sortText\":\"1handle\""), "another local ranks as usual")
+    let in_enum = complete(&mut memory, &mut kept, &mut server, main, "let size    = area(3, &box)", "box.side_of(")
+    assert(in_enum.contains("\"label\":\"shapes::Side.Left\""), "an enum parameter's variants")
+    assert(in_enum.contains("\"sortText\":\"0shapes::Side.Left\""), "the variants rank first")
+    let in_type_call = complete(
+        &mut memory,
+        &mut kept,
+        &mut server,
+        main,
+        "let size    = area(3, &box)",
+        "shapes::Box.joined(3, ",
+    )
+    assert(in_type_call.contains("\"sortText\":\"0shapes::Side.Left\""), "Type.f(a, | counts from the first argument")
+
+    for name in ["shapes.pmr", "paint.pmr", "main.pmr"] {
+        let _ = os::remove_file(fmt(&mut memory, "${directory}/${name}"))
+    }
+    let _ = os::remove_dir(directory)
+}
+
+// The completion answer at the end of typed, written in place of the line that holds old in main's text.
+fn complete(
+    allocator: *mut mem::Allocator,
+    documents: *mut mem::Allocator,
+    server:    *mut Server,
+    path:      Str,
+    old:       Str,
+    typed:     Str,
+) -> Str {
+    let at     = MAIN.index_of(old) orelse panic("no ${old} in the fixture")
+    let text   = fmt(mut allocator, MAIN.slice(0, at), typed, MAIN.slice(at + old.len(), MAIN.len())).as_str()
+    let off    = at + typed.len()
+    let line   = text.slice(0, off).count_matches("\n")
+    let column = off - ((text.slice(0, off).last_index_of("\n") orelse -1) + 1)
+    let uri    = fmt(mut allocator, "file://", path)
+    let open   = {
+        let mut out = json::Writer(mut allocator, 0)
+        json::object(&mut out, {
+            json::field(&mut out, "method", "textDocument/didOpen")
+            json::key(&mut out, "params")
+            json::object(&mut out, {
+                json::key(&mut out, "textDocument")
+                json::object(&mut out, {
+                    json::field(&mut out, "uri", uri)
+                    json::field(&mut out, "text", text)
+                })
+            })
+        })
+        out
+    }
+    handle(mut allocator, mut documents, mut server, open.finish())
+    let request = {
+        let mut out = json::Writer(mut allocator, 0)
+        json::object(&mut out, {
+            json::field(&mut out, "jsonrpc", "2.0")
+            json::field(&mut out, "id",      1)
+            json::field(&mut out, "method",  "textDocument/completion")
+            json::key(&mut out, "params")
+            json::object(&mut out, {
+                json::key(&mut out, "textDocument")
+                json::object(&mut out, { json::field(&mut out, "uri", uri) })
+                json::key(&mut out, "position")
+                json::object(&mut out, {
+                    json::field(&mut out, "line", line)
+                    json::field(&mut out, "character", column)
+                })
+            })
+        })
+        out
+    }
+    let answers = handle(mut allocator, mut documents, mut server, request.finish())
+    return answers[answers.len() - 1]
+}

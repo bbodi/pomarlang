@@ -1,0 +1,106 @@
+// std/net over loopback: listen on a port the OS picks, echo on a thread, read to the end, timeouts, failures
+import "std/net"
+import "std/thread"
+
+struct EchoJob { arena: mem::Arena, listener: *net::Listener }
+fn echo_job(mut job: EchoJob) -> int {
+    let mut arena           = job.arena
+    let mut arena_allocator = mut arena.allocator()
+    return echo(&mut arena_allocator, job.listener)
+}
+
+// echoes one connection back, upper-cased, until the client shuts down its side
+fn echo(allocator: *mut mem::Allocator, listener: *net::Listener) -> int {
+    let own conn  = net::Conn.accept(mut allocator, listener) orelse err { panic("accept failed") }
+    let mut buf   = Array[u8].with_len(mut allocator, 7)   // small, so the data comes in several reads
+    let mut total = 0
+    loop {
+        let read_count = net::read(&mut conn, mut allocator, &mut buf) orelse err { panic("server read failed") }
+        if read_count == 0 then break
+        let mut upper = clone(mut allocator, buf.slice(0, read_count))
+        for mut byte in &mut upper {
+            if (*byte >= 97) and (*byte <= 122) {
+                set *byte -= 32
+            }
+        }
+        net::write(&mut conn, mut allocator, upper) orelse panic("server write failed")
+        set total += read_count
+    }
+    net::close(own conn)
+    return total
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut worker_arena = #alloc mem::Arena.create(1 * mem::MB, name = "worker")
+
+    let own listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen failed") }
+    let port = net::port(&listener)
+    println("port picked: ", port > 0)
+
+    let own first_thread = #alloc thread::spawn(echo_job, EchoJob(arena = worker_arena, listener = &listener))
+    let own first_conn   = net::Conn.dial(&mut memory, "127.0.0.1", port) orelse err { panic("dial failed") }
+    println("peer ", first_conn.peer == fmt(&mut memory, "127.0.0.1:", port))
+    net::write(&mut first_conn, &mut memory, "hello, ")        orelse panic("write failed")
+    net::write(&mut first_conn, &mut memory, "loopback world") orelse panic("write failed")
+    net::shutdown_write(&mut first_conn)
+    let back = net::read_all(&mut first_conn, &mut memory) orelse err { panic("read_all failed") }
+    println("[", Str.from_bytes(back), "]")
+    net::close(own first_conn)
+    println("server saw ", thread::join(own first_thread), " bytes")
+
+    // nobody writes: the read times out, and the connection still works afterwards
+    let own second_thread = #alloc thread::spawn(echo_job, EchoJob(arena = worker_arena, listener = &listener))
+    let own second_conn   = net::Conn.dial(&mut memory, "localhost", port) orelse err {
+        panic("dial localhost failed")
+    }
+    net::set_timeout(&mut second_conn, 0.05)
+    let mut buf = Array[u8].with_len(&mut memory, 16)
+    if let read_count = net::read(&mut second_conn, &mut memory, &mut buf) {
+        println("read ", read_count, "?")
+    } else failure {
+        if failure as net::NetError.{
+            TimedOut => println("timed out")
+            else     => println("other error")
+        }
+    }
+    net::write(&mut second_conn, &mut memory, "ok") orelse panic("write after timeout failed")
+    let echoed_count = net::read(&mut second_conn, &mut memory, &mut buf) orelse err {
+        panic("read after timeout failed")
+    }
+    println("after timeout: ", Str.from_bytes(buf.slice(0, echoed_count)))
+    net::close(own second_conn)
+    println("server saw ", thread::join(own second_thread), " bytes")
+
+    // the same port twice
+    if let second_listener = net::Listener.listen(&mut memory, "127.0.0.1", port) {
+        println("listened twice?")
+        net::close(own second_listener)
+    } else failure {
+        if failure as net::NetError.{
+            ListenFailed => println("listen again: failed on ", failure.addr == fmt(&mut memory, "127.0.0.1:", port))
+            else         => println("other error")
+        }
+    }
+    net::close(own listener)
+
+    // nobody listens there any more
+    if let closed_conn = net::Conn.dial(&mut memory, "127.0.0.1", port) {
+        println("connected?")
+        net::close(own closed_conn)
+    } else failure {
+        if failure as net::NetError.{
+            ConnectFailed => println("dial closed port: failed, reason given ", failure.reason.len() > 0)
+            else          => println("other error")
+        }
+    }
+    if let unknown_conn = net::Conn.dial(&mut memory, "no-such-host.invalid", 80) {
+        net::close(own unknown_conn)
+    } else failure {
+        if failure as net::NetError.{
+            ConnectFailed => println("unknown host: ", failure.addr)
+            else          => println("other error")
+        }
+    }
+}

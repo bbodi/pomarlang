@@ -1,0 +1,19 @@
+// use: what it does not bring in, and the names it would make ambiguous.
+import "lib/geom"
+import "lib/use_twin"
+
+use use_twin   // error: scale is declared in this module and in use_twin: rename this one, or write use_twin::scale without the use
+use nowhere    // error: nowhere is not an imported module
+
+fn scale(x: int) -> int { return x }
+
+fn main() {
+    let a = scale(1)
+    let b = secret()      // error: unknown function secret
+    let c = is_nan(1.0)   // error: unknown function is_nan
+    {
+        use geom
+        let d = add(1, 2)   // error: add is in both geom and use_twin, which are used here: write geom::add or use_twin::add
+    }
+    let e = length(geom::zero())   // error: unknown function length
+}

@@ -1,0 +1,84 @@
+// std/os: size, change time, reads from an offset and folders
+import "std/os"
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let path = "build/pomar_test_meta.txt"
+    os::write_file(path, "hello world") orelse {
+        println("write failed")
+        return
+    }
+    let size = os::file_size(path) orelse err {
+        println("size failed")
+        return
+    }
+    let mtime = os::file_mtime(path) orelse err {
+        println("mtime failed")
+        return
+    }
+    let info = os::stat(path) orelse panic("stat file")
+    assert(info.size == size and info.mtime == mtime and not info.is_dir, "file metadata")
+    if os::NAME == "linux" or os::NAME == "macos" {
+        let mode = os::file_mode(path)        orelse panic("file mode")
+        os::chmod(path, 0o000)                orelse panic("remove permissions")
+        let sealed_size = os::file_size(path) orelse -1
+        let sealed_info = os::stat(path)
+        os::chmod(path, mode)      orelse panic("restore permissions")
+        let metadata = sealed_info orelse panic("stat without read permission")
+        assert(sealed_size == size and metadata.size == size and metadata.mtime == mtime)
+    }
+    println("size ", size, ", after 2023 ", mtime > 1700000000.0)
+    let b = os::read_file_at(&mut memory, path, 6, 100) orelse err {
+        println("read failed")
+        return
+    }
+    let z = os::read_file_at(&mut memory, path, 50, 4) orelse err {
+        println("read failed")
+        return
+    }
+    let w = os::read_file_at(&mut memory, path, 0, 0) orelse err {
+        println("read failed")
+        return
+    }
+    println(Str.from_bytes(b.slice(0, b.len())), " | ", z.len(), " ", w.len())
+    os::make_dir("build/pomar_test_dir") orelse {
+        println("mkdir failed")
+        return
+    }
+    os::make_dir("build/pomar_test_dir") orelse {
+        println("mkdir again failed")
+        return
+    }
+    let directory = os::stat("build/pomar_test_dir") orelse panic("stat directory")
+    assert(directory.is_dir, "directory metadata")
+    os::write_file("build/pomar_test_dir/x.txt", "x") orelse {
+        println("write in dir failed")
+        return
+    }
+    os::remove_file("build/pomar_test_dir/x.txt") orelse println("remove failed")
+    os::remove_file(path) orelse println("remove failed")
+    if let _ = os::stat(path) {
+        panic("stat removed file")
+    }
+    if let leftover_size = os::file_size(path) {
+        println("still there")
+    } else failure {
+        println("size: gone")
+    }
+    if let leftover_mtime = os::file_mtime(path) {
+        println("still there")
+    } else failure {
+        println("mtime: gone")
+    }
+    if let leftover_bytes = os::read_file_at(&mut memory, path, 0, 1) {
+        println("still there")
+    } else failure {
+        println("read_at: gone")
+    }
+    if let _ = os::make_dir("build/no/such/parent") {
+        println("made")
+    } else {
+        println("mkdir: no parent")
+    }
+}

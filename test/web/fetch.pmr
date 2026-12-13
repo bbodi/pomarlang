@@ -1,0 +1,104 @@
+// Run by test/web.sh in test/web/fake.mjs, whose stand-in network answers from a table: std/fetch as a
+// browser program uses it, requests started in main and in a frame, finished on later frames.
+import "std/fetch"
+import "std/http"
+import "std/web"
+
+#alloc fn main() {
+    let mut setup_arena = #alloc mem::Arena.create(64 * 1024, name = "setup")
+    let mut setup       = mut setup_arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "frame")
+    let own poller      = Poller(
+        requests = Array[own fetch::Request].with_cap(&mut setup, 16),
+        labels   = Array[Str].with_cap(&mut setup, 16),
+        frame_no = 0,
+        slow     = some(fetch::Request.get("/slow")),
+    )
+    let own first = fetch::Request.get("/state")
+    println("done at once: ", first.done())
+    mut poller.start(&mut setup, "state",    own first)
+    mut poller.start(&mut setup, "relative", own fetch::Request.get("more"))
+    mut poller.start(&mut setup, "absolute", own fetch::Request.get("http://other.test/x"))
+    mut poller.start(&mut setup, "big",      own fetch::Request.get("/big"))
+    mut poller.start(&mut setup, "404",      own fetch::Request.get("/missing"))
+    mut poller.start(&mut setup, "down",     own fetch::Request.get("/down"))
+    mut poller.start(&mut setup, "timeout",  own fetch::Request.get("/timeout"))
+    mut poller.start(&mut setup, "bad url",  own fetch::Request.get("http://[bad"))
+    // its late answer goes nowhere
+    fetch::abort(own fetch::Request.get("/state"))
+    #alloc web::run(&mut poller, &mut frame_arena, frame)
+    // natively run returns; in a browser it never does
+    for left in consume(own poller.requests) { fetch::abort(own left) }
+    if let slow = own poller.slow {
+        fetch::abort(own slow)
+    }
+}
+
+// the requests in flight, each with the label it prints under, and one that never answers
+own struct Poller {
+    requests: Array[own fetch::Request],
+    labels:   Array[Str],
+    frame_no: int,
+    slow:     ?own fetch::Request,
+}
+
+fn start(poller: *mut Poller, allocator: *mut mem::Allocator, label: Str, request: own fetch::Request) {
+    mut poller.requests.push(mut allocator, own request)
+    mut poller.labels.push(mut allocator, label)
+}
+
+// finishes the requests in the order they started, so the output is the same whichever answers first
+fn frame(poller: *mut Poller, allocator: *mut mem::Allocator, delta: f64) -> bool {
+    set poller.frame_no += 1
+    if poller.frame_no == 1 {
+        // the body and its text are in this frame's arena, freed long before the answer
+        let command = fmt(mut allocator, "{\"stop\":\"job-", poller.frame_no, "\"}")
+        let headers = [http::Header(name = "X-Token", value = fmt(mut allocator, "t", poller.frame_no))]
+        mut poller.start(mut allocator, "post", own fetch::Request.post("/cmd", "application/json", command))
+        mut poller.start(mut allocator, "send", own fetch::Request.send("PUT", "/cmd", headers, "put body"))
+    }
+    while poller.requests.len() > 0 and poller.requests[0].done() {
+        let own request = mut poller.requests.remove_at(0)
+        let label = mut poller.labels.remove_at(0)
+        show(mut allocator, label, fetch::finish(own request, mut allocator))
+    }
+    if poller.requests.len() > 0 then return true
+    if let slow = take_value(&mut poller.slow) {
+        println("slow done: ", slow.done())
+        fetch::abort(own slow)
+    }
+    return false
+}
+
+fn show(allocator: *mut mem::Allocator, label: Str, got: http::Response | http::HttpError) {
+    if let resp = got {
+        let body = if resp.body.len() > 40 {
+            fmt(
+                mut allocator,
+                resp.body.len(),
+                " bytes, ends ",
+                Str.from_bytes(resp.body.slice(resp.body.len() - 3, resp.body.len())),
+            )
+        } else {
+            Str.from_bytes(resp.body)
+        }
+        println(
+            label,
+            ": ",
+            resp.status,
+            " type=",
+            http::header(resp.headers, "content-type") orelse "-",
+            " [",
+            body,
+            "]",
+        )
+    } else failure {
+        if failure as http::HttpError.{
+            BadUrl        => println(label, ": bad url ", failure.url, ": ", failure.why)
+            BadMessage    => println(label, ": bad message: ", failure.why)
+            ConnectFailed => println(label, ": no answer from ", failure.addr, ": ", failure.reason)
+            TimedOut      => println(label, ": timed out")
+            else          => println(label, ": other error")
+        }
+    }
+}

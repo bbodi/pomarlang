@@ -1,0 +1,14 @@
+// fn main() -> Nothing | E: orelse return hands a narrower error up to main, which prints it on stderr and exits 1
+error Odd { number: int }
+error Other
+error Failure = Odd | Other
+fn half(number: int) -> int | Odd {
+    if number % 2 != 0 then return Odd(number = number)
+    return number / 2
+}
+fn main() -> Nothing | Failure {
+    let first = half(8) orelse return
+    println("half ", first)
+    let second = half(7) orelse return
+    println("not reached ", second)
+}

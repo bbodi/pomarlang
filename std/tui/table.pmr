@@ -1,0 +1,343 @@
+// ---- table ----
+
+// Where a table is: its selection, scroll position and sort order.
+// - sel: the selected row, counted among the rows as shown (sorted).
+// - top: the first row shown.
+// - col: the selected column.
+// - left: the first column shown.
+// - sort: the column the rows are sorted by, where 1 is the first column and 0 is the program's own order.
+// - desc: whether the sort runs downwards.
+// Start with TableState(). A state with every field 0 or false is the same.
+pub struct TableState { pub sel: int, pub top: int, pub col: int, pub left: int, pub sort: int, pub desc: bool }
+
+// A new table state: the first cell selected, and the rows in the program's own order.
+pub fn TableState() -> TableState {
+    return TableState.with_fields(sel = 0, top = 0, col = 0, left = 0, sort = 0, desc = false)
+}
+
+// The indexes of rows in the order a table shows them, sorted by column state.sort.
+// Two cells compare as numbers when both read as numbers, and as text otherwise. Rows that compare equal keep
+// the program's own order.
+// The selected row of the program's rows is rows[sorted_rows(rows, state)[state.sel]].
+// cost: an Array of int in allocator; scratch remains until the allocator is reset or freed
+pub fn sorted_rows(allocator: *mut mem::Allocator, rows: []Array[Str], state: *TableState) -> Array[int] {
+    let mut order = Array[int].with_cap(mut allocator, len(rows))
+    for i in 0..len(rows) { mut order.push(mut allocator, i) }
+    if (state.sort <= 0) or (len(order) < 2) then return order
+    let column = state.sort - 1
+    if state.desc {
+        mut order.stable_sort(mut allocator, { first, second =>
+            compare_cells(cell_of(rows[second], column), cell_of(rows[first], column)) < 0
+        })
+    } else {
+        mut order.stable_sort(mut allocator, { first, second =>
+            compare_cells(cell_of(rows[first], column), cell_of(rows[second], column)) < 0
+        })
+    }
+    return order
+}
+
+// The index in rows of the table's selected row, or none when there are no rows.
+// cost: sorts the rows: an Array of int in allocator; scratch remains until the allocator is reset or freed
+pub fn selected_row(allocator: *mut mem::Allocator, rows: []Array[Str], state: *TableState) -> ?int {
+    let order = sorted_rows(mut allocator, rows, state)
+    if len(order) == 0 then return none
+    return order[clamp(state.sel, 0, len(order) - 1)]
+}
+
+fn cell_of(row: []Str, column: int) -> Str { return if column < len(row) then row[column] else "" }
+
+// -1, 0 or 1: as numbers when both read as one, else byte by byte
+fn compare_cells(a: Str, b: Str) -> int {
+    if let x = a.trim().parse_float() {
+        if let y = b.trim().parse_float() { return if x < y then -1 else if x > y then 1 else 0 }
+    }
+    let common = min(a.len(), b.len())
+    for i in 0..common {
+        if a.as_bytes()[i] != b.as_bytes()[i] then return if a.as_bytes()[i] < b.as_bytes()[i] then -1 else 1
+    }
+    return if a.len() < b.len() then -1 else if a.len() > b.len() then 1 else 0
+}
+
+// the sort a click or the s key on column c asks for: up, then down, then the program's order
+fn cycle_sort(state: *mut TableState, column: int) {
+    if state.sort != (column + 1) {
+        set state.sort = column + 1
+        set state.desc = false
+    } else if not state.desc {
+        set state.desc = true
+    } else {
+        set state.sort = 0
+        set state.desc = false
+    }
+}
+
+// a with b's area cut off its edges
+fn clip_to(a: Rect, b: Rect) -> Rect {
+    let x0 = max(a.x, b.x)
+    let y0 = max(a.y, b.y)
+    let x1 = min(a.x + a.w, b.x + b.w)
+    let y1 = min(a.y + a.h, b.y + b.h)
+    return Rect(x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0))
+}
+
+// Draws a table in r: the header in the theme's strong style on the first row, then the rows, in columns of the given widths.
+// Returns true when enter is pressed.
+// state holds the selection and the sort order. See sorted_rows and selected_row to find the program's row.
+//
+// When the table has the focus, up and down (k, j), home, end, pgup and pgdown move the selected row.
+// Left and right (h, l) move the selected column when cells is true, and otherwise scroll the columns.
+// With cells, the selection is a single cell instead of a whole row. A click on a cell selects it.
+// With sortable, the s key sorts by column state.col, and a click on a header sorts by that column. Each
+// repeat goes to the next order: up, then down, then the program's own order.
+//
+// If the columns are too wide for r, the table scrolls them to keep the selected column in view. For that
+// width, a Len or Min column takes its number, a Percent column takes that percent of r, and a Fill column
+// takes 8. If the columns fit, they are laid out as cols does.
+// cost: the row order and column places in allocator; scratch remains until the allocator is reset or freed
+pub fn table(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    header:    []Str,
+    rows:      []Array[Str],
+    widths:    []Size,
+    state:     *mut TableState,
+    cells:    bool = false,
+    sortable: bool = false,
+) -> bool {
+    let focused      = focusable(mut frame, r)
+    let head         = if len(header) > 0 then 1 else 0
+    let column_count = len(widths)
+    // the columns' place on a line that may be wider than r, from the first column
+    let natural = {
+        let mut natural = Array[int].with_len(mut allocator, column_count)
+        for column, w in widths {
+            set natural[column] = if w as Size.{
+                Len     => max(w.value, 1)
+                Percent => (r.w * clamp(w.value, 0, 100)) / 100
+                Min     => max(w.value, 1)
+                Max     => max(w.value, 1)
+                Ratio   => if w.den > 0 then (r.w * clamp(w.num, 0, w.den)) / w.den else 0
+                Fill    => 8
+            }
+        }
+        natural
+    }
+    let gaps   = if column_count > 1 then column_count - 1 else 0
+    let fits   = (gaps + natural.sum()) <= r.w
+    let layout = {
+        let mut order = sorted_rows(mut allocator, rows, state)
+        if focused and (column_count > 0) {
+            if cells {
+                if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+                    set state.col -= 1
+                } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+                    set state.col += 1
+                }
+            } else if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+                set state.left -= 1
+            } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+                set state.left += 1
+            }
+            if sortable and pressed(mut frame, Key.S) {
+                sort_by_col(mut allocator, mut state, rows, state.col, &mut order)
+            }
+        }
+        set state.col  = clamp(state.col, 0, max(column_count - 1, 0))
+        set state.left = clamp(state.left, 0, max(column_count - 1, 0))
+        // x of each column on that line
+        let column_x = {
+            let mut column_x = Array[int].with_len(mut allocator, column_count)
+            let mut cursor   = 0
+            for column in 0..column_count {
+                set column_x[column] = cursor
+                set cursor += natural[column] + 1
+            }
+            column_x
+        }
+        if fits {
+            set state.left = 0
+        }
+        // no scrolling past the point where the last column ends at r's edge
+        if (not fits) and (column_count > 0) {
+            let mut most = 0
+            while (most < (column_count - 1)) and
+                (((column_x[column_count - 1] + natural[column_count - 1]) - column_x[most]) > r.w) { set most += 1 }
+            set state.left = min(state.left, most)
+        }
+        if (not fits) and cells {
+            if state.left > state.col {
+                set state.left = state.col
+            }
+            // scroll right until the column's far edge shows
+            while (state.left < state.col) and
+                (((column_x[state.col] + natural[state.col]) - column_x[state.left]) > r.w) {
+                set state.left += 1
+            }
+        }
+        let column_rects = {
+            let mut column_rects = Array[Rect].with_cap(mut allocator, column_count)
+            if fits {
+                set column_rects = cols(mut allocator, r, widths, gap = 1)
+            } else {
+                for column in 0..column_count {
+                    mut column_rects.push(mut allocator, Rect(
+                        x = (r.x + column_x[column]) - column_x[state.left],
+                        y = r.y,
+                        w = natural[column],
+                        h = 1,
+                    ))
+                }
+            }
+            column_rects
+        }
+        // the header and the cells clicked
+        let mut mouse_col = -1
+        if not frame.used {
+            if let event = frame.event {
+                if event as Event.Mouse {
+                    if (event.kind == MouseKind.Down) and (event.button == 0) and contains(r, event.x, event.y) {
+                        for column in 0..len(column_rects) {
+                            if (event.x >= column_rects[column].x) and
+                                (event.x < (column_rects[column].x + column_rects[column].w)) {
+                                set mouse_col = column
+                            }
+                        }
+                        if (head == 1) and (event.y == r.y) {
+                            if sortable and (mouse_col >= 0) {
+                                sort_by_col(mut allocator, mut state, rows, mouse_col, &mut order)
+                            }
+                            set frame.used = true
+                        } else if mouse_col >= 0 {
+                            if cells {
+                                set state.col = mouse_col
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        struct(order = order, column_rects = column_rects)
+    }
+    let column_rects = layout.column_rects
+    let hit          = navigate(mut frame, focused, r, head, len(layout.order), 1, &mut state.sel, &mut state.top)
+    for column, cell in header {
+        if column < len(column_rects) {
+            let mark = if state.sort == (column + 1) then (if state.desc then " ▼" else " ▲") else ""
+            let clip = clip_to(Rect(x = column_rects[column].x, y = r.y, w = column_rects[column].w, h = 1), r)
+            let x    = put_in(mut frame, column_rects[column].x, r.y, cell, frame.theme.strong, clip)
+            put_in(mut frame, x, r.y, mark, frame.theme.strong, clip)
+        }
+    }
+    let shown = max(r.h - head, 0)
+    for i in state.top..min(state.top + shown, len(layout.order)) {
+        let y        = r.y + head + (i - state.top)
+        let row      = Rect(x = r.x, y = y, w = r.w, h = 1)
+        let selected = i == state.sel
+        let line     = if selected {
+            (if focused and (not cells) then frame.theme.selected else frame.theme.selected_idle)
+        } else {
+            Style()
+        }
+        if selected {
+            fill(mut frame, row, line)
+        }
+        for column in 0..min(column_count, len(column_rects)) {
+            let clip       = clip_to(Rect(x = column_rects[column].x, y = y, w = column_rects[column].w, h = 1), r)
+            let cell_style = if selected and cells and (column == state.col) {
+                (if focused then frame.theme.selected else frame.theme.selected_idle.underline())
+            } else {
+                line
+            }
+            if selected and cells and (column == state.col) {
+                fill(mut frame, clip, cell_style)
+            }
+            put_in(mut frame, column_rects[column].x, y, cell_of(rows[layout.order[i]], column), cell_style, clip)
+        }
+    }
+    return hit
+}
+
+// sorts by column c as cycle_sort says, the selected row staying the same row of the program's
+fn sort_by_col(
+    allocator: *mut mem::Allocator,
+    state:     *mut TableState,
+    rows:      []Array[Str],
+    column:    int,
+    order:     *mut Array[int],
+) {
+    let keep = if len(order) > 0 then order[clamp(state.sel, 0, len(order) - 1)] else -1
+    cycle_sort(mut state, column)
+    set *order = sorted_rows(mut allocator, rows, state)
+    for i, row in order {
+        if row == keep {
+            set state.sel = i
+        }
+    }
+}
+
+// the keys and the mouse of list and table: head rows on top are not items, each item is item_height rows. True on enter.
+fn navigate(
+    frame:       *mut Frame,
+    focused:     bool,
+    r:           Rect,
+    head:        int,
+    count:       int,
+    item_height: int,
+    sel:         *mut int,
+    top:         *mut int,
+) -> bool {
+    let shown = max((r.h - head) / item_height, 1)
+    let hit   = {
+        let mut hit = false
+        if focused {
+            if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+                set *sel -= 1
+            } else if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+                set *sel += 1
+            } else if pressed(mut frame, Key.Home) {
+                set *sel = 0
+            } else if pressed(mut frame, Key.End) {
+                set *sel = count - 1
+            } else if pressed(mut frame, Key.PageUp) {
+                set *sel -= shown
+            } else if pressed(mut frame, Key.PageDown) {
+                set *sel += shown
+            } else if pressed(mut frame, Key.Enter) {
+                set hit = count > 0
+            }
+        }
+        hit
+    }
+    if not frame.used {
+        if let event = frame.event {
+            if event as Event.Mouse {
+                if contains(r, event.x, event.y) {
+                    if (event.kind == MouseKind.Down) and (event.y >= (r.y + head)) {
+                        let row_index = *top + ((event.y - r.y - head) / item_height)
+                        if row_index < count {
+                            set *sel = row_index
+                        }
+                        set frame.used = true
+                    } else if event.kind == MouseKind.WheelUp {
+                        set *sel -= 1
+                        set frame.used = true
+                    } else if event.kind == MouseKind.WheelDown {
+                        set *sel += 1
+                        set frame.used = true
+                    }
+                }
+            }
+        }
+    }
+    set *sel = clamp(*sel, 0, max(count - 1, 0))
+    if *sel < *top {
+        set *top = *sel
+    }
+    if *sel >= (*top + shown) {
+        set *top = (*sel - shown) + 1
+    }
+    set *top = clamp(*top, 0, max(count - shown, 0))
+    return hit
+}

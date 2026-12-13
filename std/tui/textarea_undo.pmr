@@ -1,0 +1,173 @@
+import "std/utf8"
+
+// ---- undo ----
+
+// a sum of text's bytes and length: equal texts have equal sums
+fn text_sum(text: Str) -> int {
+    let mut h = 1469598103934665603
+    for byte in text.as_bytes() { set h = wrapping_mul(h ^ int(byte), 1099511628211) }
+    return h ^ text.len()
+}
+
+// forgets every edit
+fn hist_clear(terminal: *mut Terminal) {
+    set terminal.hist_n    = 0
+    set terminal.hist_at   = 0
+    set terminal.hist_used = 0
+}
+
+// the bytes the edits hold
+fn hist_live(terminal: *Terminal) -> int {
+    return if terminal.hist_n == 0 then 0 else terminal.hist_used - terminal.hist[0].history_offset
+}
+
+// forgets the oldest edit; its bytes stay until hist_room needs them
+fn hist_drop_oldest(terminal: *mut Terminal) {
+    for i in 1..terminal.hist_n { set terminal.hist[i - 1] = terminal.hist[i] }
+    set terminal.hist_n -= 1
+    set terminal.hist_at = max(terminal.hist_at - 1, 0)
+    if terminal.hist_n == 0 {
+        set terminal.hist_used = 0
+    }
+}
+
+// whether byte_count more bytes fit after hist_used, moving the edits' bytes to the front if that makes them fit
+fn hist_room(terminal: *mut Terminal, byte_count: int) -> bool {
+    if (terminal.hist_used + byte_count) <= HIST_BYTES then return true
+    let from = terminal.hist_used - hist_live(terminal)
+    shift_down(&mut terminal.hist_bytes, from, terminal.hist_used - from)
+    for i in 0..terminal.hist_n { set terminal.hist[i].history_offset -= from }
+    set terminal.hist_used -= from
+    return (terminal.hist_used + byte_count) <= HIST_BYTES
+}
+
+// Notes that before became after, the cursor moving from caret_before to caret_after. The change is cut to what differs: the common
+// start and end of both texts stay out of it. A run of typing in one word joins the edit before it.
+fn hist_record(terminal: *mut Terminal, before: Str, after: Str, caret_before: int, caret_after: int) {
+    let shorter      = min(before.len(), after.len())
+    let common_start = {
+        let mut common_start = 0
+        while (common_start < shorter) and (before.as_bytes()[common_start] == after.as_bytes()[common_start]) {
+            set common_start += 1
+        }
+        utf8::floor_boundary(before, common_start)
+    }
+    let mut common_end = 0
+    while (common_end < (shorter - common_start)) and
+        (before.as_bytes()[(before.len() - 1) - common_end] == after.as_bytes()[(after.len() - 1) - common_end]) {
+        set common_end += 1
+    }
+    // the common end must not begin inside a character
+    set common_end = before.len() - utf8::ceil_boundary(before, before.len() - common_end)
+    let cut        = (before.len() - common_end) - common_start
+    let put        = (after.len() - common_end) - common_start
+    if (cut + put) > HIST_BYTES {
+        hist_clear(mut terminal)
+        return
+    }
+    // nothing to redo any more
+    while terminal.hist_n > terminal.hist_at {
+        set terminal.hist_n -= 1
+        set terminal.hist_used = terminal.hist[terminal.hist_n].history_offset
+    }
+    let ins = after.slice(common_start, common_start + put)
+    // one character typed, not a space or a line break
+    let typed1 = (cut == 0) and
+        (put > 0) and
+        (put == utf8::decode(ins, 0).size) and
+        (ins.as_bytes()[0] != c' ') and
+        (ins.as_bytes()[0] != c'\n')
+    if (terminal.hist_n > 0) and typed1 {
+        let last = terminal.hist[terminal.hist_n - 1]
+        let tail = terminal.hist_bytes[(last.history_offset + last.cut + last.put) - 1]
+        if last.run and
+            (common_start == (last.pos + last.put)) and
+            (tail != c' ') and
+            (tail != c'\n') and
+            (ins.as_bytes()[0] != c' ') and
+            (ins.as_bytes()[0] != c'\n') and
+            ((last.put + put) <= 256) and
+            hist_room(mut terminal, put) {
+            // a run has no cut text and its bytes are the last ones: the new ones join them
+            for i in 0..put { set terminal.hist_bytes[terminal.hist_used + i] = ins.as_bytes()[i] }
+            set terminal.hist_used += put
+            set terminal.hist[terminal.hist_n - 1].put += put
+            set terminal.hist[terminal.hist_n - 1].after = caret_after
+            return
+        }
+    }
+    while (terminal.hist_n == HIST_MAX) or
+        ((terminal.hist_n > 0) and ((hist_live(terminal) + cut + put) > HIST_BYTES)) {
+        hist_drop_oldest(mut terminal)
+    }
+    hist_room(mut terminal, cut + put)
+    let edit_start = terminal.hist_used
+    for i in 0..cut { set terminal.hist_bytes[edit_start + i] = before.as_bytes()[common_start + i] }
+    for i in 0..put { set terminal.hist_bytes[edit_start + cut + i] = ins.as_bytes()[i] }
+    set terminal.hist[terminal.hist_n] = Edit(
+        pos            = common_start,
+        cut            = cut,
+        put            = put,
+        history_offset = edit_start,
+        before         = caret_before,
+        after          = caret_after,
+        run            = typed1,
+    )
+    set terminal.hist_n += 1
+    set terminal.hist_at = terminal.hist_n
+    set terminal.hist_used += cut + put
+}
+
+// Takes back the last edit of text: where the cursor goes (caret if there is none).
+fn hist_undo(
+    allocator: *mut mem::Allocator,
+    grow:      ?*mut mem::Allocator,
+    terminal:  *mut Terminal,
+    text:      *mut String,
+    caret:     int,
+) -> int {
+    if terminal.hist_at == 0 then return caret
+    let edit = terminal.hist[terminal.hist_at - 1]
+    if (edit.pos + edit.put) > text.len() {
+        hist_clear(mut terminal)
+        return caret
+    }
+    put_text(
+        mut allocator,
+        grow,
+        mut text,
+        edit.pos,
+        edit.pos + edit.put,
+        Str.from_bytes(terminal.hist_bytes.slice(edit.history_offset, edit.history_offset + edit.cut)),
+    )
+    set terminal.hist_at -= 1
+    return edit.before
+}
+
+// Does the last edit taken back again: where the cursor goes.
+fn hist_redo(
+    allocator: *mut mem::Allocator,
+    grow:      ?*mut mem::Allocator,
+    terminal:  *mut Terminal,
+    text:      *mut String,
+    caret:     int,
+) -> int {
+    if terminal.hist_at == terminal.hist_n then return caret
+    let edit = terminal.hist[terminal.hist_at]
+    if (edit.pos + edit.cut) > text.len() {
+        hist_clear(mut terminal)
+        return caret
+    }
+    put_text(
+        mut allocator,
+        grow,
+        mut text,
+        edit.pos,
+        edit.pos + edit.cut,
+        Str.from_bytes(
+            terminal.hist_bytes.slice(edit.history_offset + edit.cut, edit.history_offset + edit.cut + edit.put),
+        ),
+    )
+    set terminal.hist_at += 1
+    return edit.after
+}

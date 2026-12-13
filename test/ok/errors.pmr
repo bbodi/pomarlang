@@ -1,0 +1,73 @@
+// Error sets, widening, T | E, orelse, if let ... else e.
+
+error NotFound { path: Str }
+error Permission
+error BadLine { line: int }
+error IoError = NotFound | Permission
+error AppError = IoError | BadLine
+
+own struct File { fd: int }
+
+fn open(path: Str) -> own File | IoError {
+    if path == "secret" then return Permission
+    if path.len() == 0 then return NotFound(path = path)
+    return File(fd = path.len())
+}
+
+fn close(file: own File) {
+    #unsafe forget(own file)
+}
+
+fn parse(file: *File) -> int | BadLine {
+    if file.fd > 5 then return BadLine(line = file.fd)
+    return file.fd * 10
+}
+
+fn load(path: Str) -> int | AppError {
+    let own file = open(path) orelse return
+    let value = parse(&file) orelse err {
+        close(own file)
+        return err
+    }
+    close(own file)
+    return value
+}
+
+fn show(path: Str) {
+    if let value = load(path) {
+        println(path, ": ok ", value)
+    } else failure {
+        if failure as AppError.{
+            NotFound   => println(path, ": not found")
+            Permission => println(path, ": denied")
+            BadLine    => println(path, ": bad line ", failure.line)
+        }
+    }
+}
+
+fn find(numbers: *Array[int], want: int) -> ?int {
+    for i, x in numbers {
+        if x == want then return i
+    }
+    return none
+}
+
+fn main() {
+    show("abc")
+    show("")
+    show("secret")
+    show("toolong")
+    let numbers = [5, 8, 13]
+    let found   = find(&numbers, 8) orelse -1
+    let missing = find(&numbers, 9) orelse -1
+    println(found, " ", missing)
+    if let position = find(&numbers, 13) {
+        println("found at ", position)
+    }
+    let parsed    = "123".parse_int() orelse 0
+    let bad_parse = "12x".parse_int() orelse 0
+    println(parsed, " ", bad_parse)
+    let maybe: ?int = some(4)
+    let got         = maybe orelse { panic("no value") }
+    println("got ", got)
+}

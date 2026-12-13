@@ -1,0 +1,40 @@
+// Former prelude names are available to user code, including the same receiver types.
+fn hex        (x: int)                                -> int  { return x }
+fn fixed      (x: f64, digits: int)                   -> int  { return digits }
+fn cut        (text: Str, sep: Str)                   -> int  { return 1 }
+fn fields     (text: Str)                             -> int  { return 2 }
+fn search     (number: int)                           -> int  { return number }
+fn byte       (text: Str, position: int)              -> int  { return position }
+fn size       (numbers: []int)                        -> int  { return numbers.len() }
+fn count      (text: Str, sub: Str)                   -> int  { return 3 }
+fn find       (text: Str, sub: Str)                   -> int  { return 4 }
+fn index      (numbers: []int, x: int)                -> int  { return x }
+fn index_where(numbers: []int)                        -> int  { return 5 }
+fn eq         (a: Str, b: Str)                        -> bool { return a == b }
+fn take       (x: *mut ?int)                          -> int  { return 6 }
+fn at         (numbers: []int, position: int)         -> int  { return position }
+fn at_mut     (mut numbers: []mut int, position: int) -> int  { return position }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut numbers = clone(&mut memory, [1, 2])
+    let mut value   = some(1)
+    assert(hex(8) == 8)
+    assert(fixed(1.0, 2) == 2)
+    assert(cut("a:b", ":") == 1)
+    assert(fields("a b") == 2)
+    assert(search(9) == 9)
+    assert(byte("ab", 1) == 1)
+    assert(size(numbers) == 2)
+    assert(count("aaa", "a") == 3)
+    assert(find("abcd", "d") == 4)
+    assert(index(numbers, 2) == 2)
+    assert(index_where(numbers) == 5)
+    assert(eq("ab", "ab"))
+    assert(take(&mut value) == 6)
+    assert(at(numbers, 1) == 1)
+    assert(at_mut(&mut numbers, 1) == 1)
+    println("former names available")
+}

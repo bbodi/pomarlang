@@ -1,0 +1,25 @@
+// web::run takes the state as *mut S, an arena and a *#alloc fn(*mut S, *mut Allocator, f64) -> bool, a function's name or a value.
+import "std/web"
+struct Game { n: int }
+fn wrong(g: *mut Game, dt: f32) -> bool { return true }
+fn nothing(g: *mut Game, dt: f64) {}
+fn bare    (dt: f64)               -> bool { return true }
+fn pick [T](g: *mut Game, dt: f64) -> bool { return true }
+fn frame   (g: *mut Game, allocator: *mut mem::Allocator, dt: f64) -> bool { return false }
+#alloc fn grows(g: *mut Game, allocator: *mut mem::Allocator, dt: f64) -> bool { return false }
+#alloc fn main() {
+    let mut arena_arena = #alloc mem::Arena.create(64 * mem::KB, name = "arena")
+    let mut g           = Game(n = 0)
+    #alloc web::run(&mut g, &mut arena_arena, wrong)     // error: expected *#alloc fn(*mut Game, *mut Allocator, f64) -> bool, found *fn(*mut Game, f32) -> bool
+    #alloc web::run(&mut g, &mut arena_arena, nothing)   // error: expected *#alloc fn(*mut Game, *mut Allocator, f64) -> bool, found *fn(*mut Game, f64)
+    #alloc web::run(&mut g, &mut arena_arena, bare)      // error: expected *#alloc fn(*mut Game, *mut Allocator, f64) -> bool, found *fn(f64) -> bool
+    #alloc web::run(&mut g, &mut arena_arena, pick)      // error once: pick is generic: write a function that calls one instance
+    #alloc web::run(&mut g, &mut arena_arena, 1.5)       // error: expected *#alloc fn(*mut Game, *mut Allocator, f64) -> bool, found f64
+    #alloc web::run(&mut g, &mut arena_arena, missing)   // error once: unknown name missing
+    #alloc web::run(g,      &mut arena_arena, frame)     // error: run takes *mut Game, write run(&mut g)
+    let f: int = frame                            // error: expected int, found *fn(*mut Game, *mut Allocator, f64) -> bool
+    let h: *fn(*mut Game, *mut mem::Allocator, f64) -> bool = frame
+    #alloc web::run(&mut g, &mut arena_arena, h)
+    #alloc web::run(&mut g, &mut arena_arena, grows)  // a frame may ask the OS for memory: a GPU upload has nowhere else to go
+}
+// no error: #bitcast

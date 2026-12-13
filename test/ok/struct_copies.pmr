@@ -1,0 +1,41 @@
+// Plain structs copy by value: changing the copy never changes the original, also through arrays and nesting.
+struct Inner { a: int, b: int }
+struct Outer { name: Str, inner: Inner, tag: u8 }
+
+fn bump(outer: Outer) -> Outer {
+    let mut copy = outer
+    set copy.inner.a += 100
+    set copy.tag     += 1
+    return copy
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let first  = Outer(name = "x", inner = Inner(a = 1, b = 2), tag = 7)
+    let second = {
+        let mut second = first
+        set second.inner.a = 50
+        set second.name    = "y"
+        second
+    }
+    println(first.inner.a, " ", second.inner.a, " ", first.name)
+    let third = bump(first)
+    println(first.inner.a, " ", third.inner.a, " ", first.tag, " ", third.tag)
+    let mut arr    = clone(&mut memory, [first, second])
+    let mut picked = arr[0]
+    set picked.inner.b = -1
+    set arr[1].inner.b = 99
+    println(arr[0].inner.b, " ", picked.inner.b, " ", arr[1].inner.b, " ", second.inner.b)
+    let mut inner = first.inner
+    set inner.a = 1000
+    println(first.inner.a, " ", inner.a)
+    for mut item in &mut arr { set item.tag = 0 }
+    println(arr[0].tag, " ", first.tag, " ", second.tag)
+    for entry in arr {
+        let mut local = entry
+        set local.tag = 55
+    }
+    println(arr[0].tag, " ", arr[1].tag)
+}

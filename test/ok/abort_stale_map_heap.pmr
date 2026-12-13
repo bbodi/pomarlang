@@ -1,0 +1,12 @@
+// A pointer from get_ptr kept across a put that grows the Map traps at its next read.
+import "std/heap"
+#alloc fn main() {
+    let mut store_heap = #alloc heap::Heap.create(64 * mem::KB, name = "store")
+    let mut store      = mut store_heap.allocator()
+    let mut table      = Map[int, int].with_cap(&mut store, 1)
+    set table[1] = 5
+    let first    = mut table.get_ptr(1) orelse panic("no 1")
+    println(*first)
+    for key in 2..100 { mut table.put(&mut store, key, key) }
+    println(*first)
+}

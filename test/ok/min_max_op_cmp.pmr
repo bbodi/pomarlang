@@ -1,0 +1,41 @@
+// min, max and clamp order a struct or enum by its op::cmp, as a < b compares by it, and a Str as < does.
+struct Count { bytes: int, name: Str }
+#impl(op::cmp) fn compare(a: Count, b: Count) -> Ordering { return Ordering.compare(a.bytes, b.bytes) }
+enum Status { Ok, Warn, Bad }
+#impl(op::cmp) fn compare(a: Status, b: Status) -> Ordering { return Ordering.compare(int(a), int(b)) }
+fn label(status: Status) -> Str { if status as Status.{ Ok => return "ok", Warn => return "warn", Bad => return "bad" } }
+// counts its calls: each argument is evaluated once
+#unsafe let mut calls = 0
+fn next(status: Status) -> Status {
+    #unsafe set calls += 1
+    return status
+}
+fn main() {
+    let status: Status = Status.Ok
+    // a bare variant is a value of its enum, on either side
+    println(label(max(status, Status.Warn)), " ", label(max(Status.Warn, status)), " ", label(min(Status.Warn, status)))
+    println(label(max(Status.Warn, Status.Bad)), " ", label(min(Status.Bad, Status.Bad)))
+    let worst: Status = max(Status.Bad, Status.Warn)
+    println(
+        label(worst),
+        " ",
+        label(clamp(Status.Bad, Status.Ok, Status.Warn)),
+        " ",
+        label(clamp(status, Status.Warn, Status.Bad)),
+    )
+    println(label(max(next(Status.Warn), next(Status.Ok))), " ", calls)
+    let small = Count(bytes = 10, name = "small")
+    let big   = Count(bytes = 30, name = "big")
+    let mid   = Count(bytes = 20, name = "mid")
+    println(max(small, big).name, " ", min(small, big).name, " ", max(big, small).name, " ", min(big, small).name)
+    println(clamp(small, mid, big).name, " ", clamp(big, small, mid).name, " ", clamp(mid, small, big).name)
+    // of two that compare equal, min and max give the first
+    let twin = Count(bytes = 10, name = "twin")
+    println(max(small, twin).name, " ", min(small, twin).name, " ", max(twin, small).name, " ", min(twin, small).name)
+    // a nested call keeps both values apart
+    println(max(max(small, mid), min(big, mid)).name, " ", max(small, big).bytes + min(small, big).bytes)
+    let word: Str = "pear"
+    println(max(word, "apple"), " ", min(word, "apple"), " ", max("fig", "plum"), " ", clamp(word, "a", "m"))
+    // numbers are as before
+    println(max(3, 7), " ", min(2.5, 1), " ", clamp(12, 0, 9))
+}

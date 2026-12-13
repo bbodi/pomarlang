@@ -1,0 +1,91 @@
+// Mutability parameters: [T, m] declares m, *m T is a pointer as writable as the caller's mark, &m x takes
+// such an address, m x passes one on. Each combination of marks is an instance of its own.
+
+struct Pt { x: int, y: int }
+
+// The element at i, writable when xs was passed &mut
+fn at[T, m](items: *m Array[T], index: int) -> *m T { return &m items[index] }
+
+// A view of one element: a struct with a mutability parameter
+struct View[T, m] { ptr: *m T }
+
+fn view[T, m](items: *m Array[T], index: int) -> View[T, m] { return View(ptr = &m items[index]) }
+
+// An inline join: the block's pointers are as writable as each set was passed
+fn pairs[A, B, m, n](first_items: *m Array[A], second_items: *n Array[B], body: #block(index: int, a: *m A, b: *n B)) {
+    for i in 0..min(first_items.len(), second_items.len()) { body(i, &m first_items[i], &n second_items[i]) }
+}
+
+// A bit handed on to another function's bit: the mark takes the parameter's name
+fn first_pair[A, B, m, n](first_items: *m Array[A], second_items: *n Array[B], body: #block(a: *m A, b: *n B)) {
+    for i, mut first_item, mut second_item in pairs(m first_items, n second_items) {   // mut: a binding of a read-only pointer may say mut, one of a *mut must
+        body(m first_item, n second_item)
+        break
+    }
+}
+
+// A bit on a receiver: mut xs.bump() and xs.peek()
+fn head[T, m](items: *m Array[T]) -> *m T { return &m items[0] }
+
+fn bump(point: *mut Pt) { set point.x += 100 }
+fn show(point: *Pt) -> int { return point.x * 1000 + point.y }
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(mem::MB)
+    let mut arena_allocator = mut arena.allocator()
+    let mut pts             = Array[Pt].with_cap(&mut arena_allocator, 4)
+    mut pts.push(&mut arena_allocator, Pt(x = 1, y = 2))
+    mut pts.push(&mut arena_allocator, Pt(x = 3, y = 4))
+    let mut numbers = Array[int].with_cap(&mut arena_allocator, 4)
+    mut numbers.push(&mut arena_allocator, 10)
+    mut numbers.push(&mut arena_allocator, 20)
+
+    // at[Pt, mut] and at[Pt, ro]
+    let mut first_point = at(&mut pts, 0)
+    set first_point.x = 7
+    let second_point  = at(pts, 1)
+    println(second_point.x, " ", pts[0].x)
+    bump(mut at(&mut pts, 1))
+    println(show(at(pts, 1)))
+
+    // a struct with a bit: inferred from the argument, and written out
+    let mut inferred_view = view(&mut pts, 0)
+    set inferred_view.ptr.y = 9
+    let w: View[Pt, ro]     = view(pts, 0)
+    println(w.ptr.y)
+    let mut written_view: View[Pt, mut] = View(ptr = &mut pts[1])
+    set written_view.ptr.y = 8
+    println(pts[1].y)
+
+    // join, three ways
+    for i, mut point, number in pairs(&mut pts, &numbers) { set point.x += *number }
+    println(pts[0].x, " ", pts[1].x)
+    for i, point, mut number in pairs(&pts, &mut numbers) { set *number = point.x }
+    println(numbers[0], " ", numbers[1])
+    let mut total = 0
+    for i, point, number in pairs(&pts, &numbers) { set total += point.x + *number }
+    println(total)
+    for i, mut point, mut number in pairs(&mut pts, &mut numbers) {
+        set point.y = i
+        set *number = i
+    }
+    println(pts[1].y, " ", numbers[1])
+
+    // passed on with the bit's name as the mark
+    for point, mut number in first_pair(&pts, &mut numbers) { set *number = point.x + 1 }
+    println(numbers[0])
+    for point, number in first_pair(&pts, &numbers) { println(point.x, " ", *number) }
+
+    // receivers
+    bump(mut pts.head())
+    println(pts.head().x)
+    let h = pts.head()
+    println(h.y)
+
+    // explicit type arguments
+    let r = at[int, ro](numbers, 1)
+    println(*r)
+    let mut second_number = at[int, mut](&mut numbers, 1)
+    set *second_number = 5
+    println(numbers[1])
+}

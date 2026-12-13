@@ -1,0 +1,477 @@
+// gzip (RFC 1952), zlib (RFC 1950) and raw DEFLATE (RFC 1951) streams, after Go's compress/gzip, compress/zlib and
+// compress/flate, in pure pomar: it builds for every target, wasm included.
+import "std/bin"
+import "std/collections"
+
+// How hard compress works. Every level writes a stream any inflater reads.
+pub enum Level {
+    NoCompression,   // stored blocks only
+    Fast,            // LZ77 with a short hash chain, fixed Huffman codes
+    Default,         // LZ77 with a deeper hash chain, fixed Huffman codes
+    Best,            // LZ77 with zlib level 9's chain and lazy matching, dynamic Huffman codes per block
+}
+
+// The metadata of a gzip member header. name, comment and extra are slices of the stream Reader.open read,
+// empty when the header has none.
+pub struct Header {
+    pub mod_time: u32,   // Unix seconds, 0 when unknown
+    pub os:       u8,    // the OS that wrote the stream; 255 is unknown
+    pub name:     Str,
+    pub comment:  Str,
+    pub extra:    []u8,
+}
+
+// The bytes are not a gzip or zlib header, or the header has a field this package cannot take.
+pub error BadHeader { why: Str }
+// The compressed data is not valid DEFLATE.
+pub error BadStream { why: Str }
+// The input ends inside the stream or its trailer. written is how many bytes were inflated before that.
+pub error Truncated { written: int }
+// A CRC32, header CRC16 or Adler32 check failed.
+pub error BadChecksum { want: u32, got: u32 }
+// The size in a gzip trailer is not the size of the decompressed member, modulo 2^32.
+pub error BadSize { want: u32, got: u32 }
+// The allocator has no room for the output.
+pub error MemoryFull { why: Str }
+// The caller's buffer filled before the stream ended. It holds the first written bytes of the output.
+pub error OutputFull { written: int }
+
+// What is wrong with the compressed bytes themselves.
+pub error StreamError = BadHeader | BadStream | Truncated | BadChecksum | BadSize
+// What compressing, or decompressing into an Array, can fail with.
+pub error GzipError = StreamError | MemoryFull
+// What decompressing into the caller's buffer can fail with.
+pub error IntoError = StreamError | OutputFull
+// Every error of the inflater, which serves both.
+error SinkError = StreamError | MemoryFull | OutputFull
+
+// The three containers of a DEFLATE stream.
+enum Format { Gzip, Zlib, Raw }
+
+// The gzip header flags; Flag(n) is bit n of the FLG byte.
+enum Flag { Text, HeaderCrc, Extra, Name, Comment }
+
+// ---- one-shot gzip
+
+// data as one gzip member with a plain 10-byte header: no name, no time, OS unknown.
+// cost: the output in allocator, plus the compressor's two 128KB tables, and Best's 16384 tokens, freed before it returns
+pub fn compress(allocator: *mut mem::Allocator, data: []u8, level: Level = Level.Default) -> Array[u8] | GzipError {
+    return gzip_member(mut allocator, data, level, Header(mod_time = 0, os = 0, name = "", comment = "", extra = []))
+}
+
+// The bytes of every gzip member in data, one after the other, as Go's gzip.Reader reads them.
+// Bytes after the last member that do not start another one are a BadHeader.
+// cost: the output in allocator; a full allocator is a MemoryFull, not a panic
+pub fn decompress(allocator: *mut mem::Allocator, data: []u8) -> Array[u8] | GzipError {
+    return inflate_growing(mut allocator, data, Format.Gzip)
+}
+
+// decompress into dst, with no allocation: how many bytes the members hold. When dst fills first the error is
+// OutputFull, and when the input ends first Truncated; both carry how many bytes of dst were written.
+// cost: O(n), no allocation
+pub fn decompress_into(data: []u8, mut dst: []mut u8) -> int | IntoError {
+    return inflate_fixed(data, mut dst, Format.Gzip)
+}
+
+// ---- one-shot zlib and raw DEFLATE
+
+// data as a zlib stream: a 2-byte header, the DEFLATE body and the Adler32 of data.
+// cost: the output in allocator, plus the compressor's two 128KB tables, and Best's 16384 tokens, freed before it returns
+pub fn compress_zlib(
+    allocator: *mut mem::Allocator,
+    data:      []u8,
+    level: Level = Level.Default,
+) -> Array[u8] | GzipError {
+    let mut out = new_output(mut allocator, data.len()) orelse return
+    put_zlib(&mut out, mut allocator, data, level) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    return out
+}
+
+// The bytes of a zlib stream, which must end at its Adler32. A preset dictionary is a BadHeader.
+// cost: the output in allocator; a full allocator is a MemoryFull, not a panic
+pub fn decompress_zlib(allocator: *mut mem::Allocator, data: []u8) -> Array[u8] | GzipError {
+    return inflate_growing(mut allocator, data, Format.Zlib)
+}
+
+// decompress_zlib into dst, with no allocation, as decompress_into does.
+// cost: O(n), no allocation
+pub fn decompress_zlib_into(data: []u8, mut dst: []mut u8) -> int | IntoError {
+    return inflate_fixed(data, mut dst, Format.Zlib)
+}
+
+// data as a bare DEFLATE stream, with no header or checksum.
+// cost: the output in allocator, plus the compressor's two 128KB tables, and Best's 16384 tokens, freed before it returns
+pub fn compress_raw(allocator: *mut mem::Allocator, data: []u8, level: Level = Level.Default) -> Array[u8] | GzipError {
+    let mut out = new_output(mut allocator, data.len()) orelse return
+    deflate_into(mut allocator, &mut out, data, level) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    return out
+}
+
+// The bytes of a bare DEFLATE stream. Bytes after its final block are ignored, as Go's flate reader does.
+// cost: the output in allocator; a full allocator is a MemoryFull, not a panic
+pub fn decompress_raw(allocator: *mut mem::Allocator, data: []u8) -> Array[u8] | GzipError {
+    return inflate_growing(mut allocator, data, Format.Raw)
+}
+
+// decompress_raw into dst, with no allocation, as decompress_into does.
+// cost: O(n), no allocation
+pub fn decompress_raw_into(data: []u8, mut dst: []mut u8) -> int | IntoError {
+    return inflate_fixed(data, mut dst, Format.Raw)
+}
+
+// ---- inflating onto an output
+
+fn inflate_growing(allocator: *mut mem::Allocator, data: []u8, format: Format) -> Array[u8] | GzipError {
+    // Twice the input as a first guess; when that does not fit, the input's size, which stored blocks fill
+    // exactly. room grows it from there.
+    let size  = max(256, data.len())
+    let guess = Array[u8].try_with_len(mut allocator, size * 2)
+    let mut out = guess orelse (Array[u8].try_with_len(mut allocator, size) orelse return MemoryFull(
+        why = "the inflated bytes do not fit in the allocator",
+    ))
+    let mut inf = Inflater(
+        data   = data,
+        pos    = 0,
+        bitbuf = 0,
+        bitcnt = 0,
+        out    = mut out.slice(0, out.len()),
+        len    = 0,
+        grow   = some(Growth(out = &mut out, allocator = allocator)),
+    )
+    inflate_format(&mut inf, format) orelse err {
+        out.free(mut allocator)
+        return gzip_error(err)
+    }
+    let _ = mut out.try_resize(inf.len)
+    return out
+}
+
+fn inflate_fixed(data: []u8, mut dst: []mut u8, format: Format) -> int | IntoError {
+    let mut inf = Inflater(data = data, pos = 0, bitbuf = 0, bitcnt = 0, out = dst, len = 0, grow = none)
+    inflate_format(&mut inf, format) orelse err { return into_error(err) }
+    return inf.len
+}
+
+fn inflate_format(inf: *mut Inflater, format: Format) -> Nothing | SinkError {
+    if format == {
+        Format.Gzip => return inflate_members(mut inf)
+        Format.Zlib => return inflate_zlib(mut inf)
+        Format.Raw  => {
+            let _ = inflate_stream(mut inf, 0) orelse return
+            return
+        }
+    }
+}
+
+// A growing output never fills: it grows, or the allocator is full.
+fn gzip_error(err: SinkError) -> GzipError {
+    if err as SinkError.{
+        BadHeader   => return err
+        BadStream   => return err
+        Truncated   => return err
+        BadChecksum => return err
+        BadSize     => return err
+        MemoryFull  => return err
+        OutputFull  => panic("a growing output filled")
+    }
+}
+
+// The caller's buffer never grows, so nothing allocates.
+fn into_error(err: SinkError) -> IntoError {
+    if err as SinkError.{
+        BadHeader   => return err
+        BadStream   => return err
+        Truncated   => return err
+        BadChecksum => return err
+        BadSize     => return err
+        OutputFull  => return err
+        MemoryFull  => panic("inflating into a buffer allocated")
+    }
+}
+
+// ---- streaming
+
+// A decompressed gzip stream read in pieces, as Go's gzip.Reader is read. Make one with Reader.open; free gives its
+// bytes back.
+pub struct Reader {
+    hdr:  Header,
+    data: Array[u8],
+    pos:  int,
+}
+
+// Reads the header of the first member and decompresses every member of compressed.
+// The header's name, comment and extra are slices of compressed.
+// cost: the decompressed bytes in allocator; a full allocator is a MemoryFull, not a panic
+pub fn Reader.open(allocator: *mut mem::Allocator, compressed: []u8) -> Reader | GzipError {
+    let first = read_header(compressed, 0)            orelse return
+    let data  = decompress(mut allocator, compressed) orelse return
+    return Reader(hdr = first.header, data = data, pos = 0)
+}
+
+// The header of the first member.
+pub fn header(r: *Reader) -> Header { return r.hdr }
+
+// Copies the next unread bytes into dst, as many as fit, and returns how many: 0 when all were read.
+// cost: O(n), no allocation
+pub fn read(r: *mut Reader, mut dst: []mut u8) -> int {
+    let count = min(dst.len(), r.remaining())
+    if count > 0 {
+        #unsafe mem::copy(&mut dst[0], &r.data[r.pos], count)
+        set r.pos += count
+    }
+    return count
+}
+
+// The bytes not read yet, copied into a new Array; the Reader is then at its end.
+// cost: one Array in allocator; a full allocator is a MemoryFull, not a panic
+pub fn read_all(r: *mut Reader, allocator: *mut mem::Allocator) -> Array[u8] | GzipError {
+    let mut out = new_output(mut allocator, r.remaining()) orelse return
+    append_bytes(&mut out, mut allocator, r.data.slice(r.pos, r.data.len())) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    set r.pos = r.data.len()
+    return out
+}
+
+// The number of bytes not read yet.
+pub fn remaining(r: *Reader) -> int { return r.data.len() - r.pos }
+
+// Gives the decompressed bytes back to allocator, which must be the one Reader.open used.
+pub fn free(r: Reader, allocator: *mut mem::Allocator) { r.data.free(mut allocator) }
+
+// A gzip stream built from several writes, as Go's gzip.Writer is. It is own: every path ends it with finish,
+// which gives the stream, or discard.
+pub own struct Writer {
+    level:  Level,
+    header: Header,
+    buf:    Array[u8],
+}
+
+// A Writer with no data and the plain header compress writes.
+// cost: nothing until the first write
+pub fn Writer.new(allocator: *mut mem::Allocator, level: Level = Level.Default) -> own Writer {
+    return Writer(
+        level  = level,
+        header = Header(mod_time = 0, os = 0, name = "", comment = "", extra = []),
+        buf    = Array[u8].with_cap(mut allocator, 0),
+    )
+}
+
+// Sets the header finish writes. A non-empty name, comment or extra is written as its optional field; an os of 0
+// is written as 255, unknown. hdr's slices must last until finish.
+pub fn set_header(w: *mut Writer, hdr: Header) { set w.header = hdr }
+
+// Adds data to the stream. A full allocator is a MemoryFull, and the Writer keeps what it had.
+// cost: the buffered data in allocator, which grows to twice its size when full
+pub fn write(w: *mut Writer, allocator: *mut mem::Allocator, data: []u8) -> Nothing | GzipError {
+    return append_bytes(&mut w.buf, mut allocator, data)
+}
+
+// Compresses everything written into one gzip member and ends the Writer.
+// cost: the output in allocator; the buffered data is freed
+pub fn finish(w: own Writer, allocator: *mut mem::Allocator) -> Array[u8] | GzipError {
+    let result = gzip_member(mut allocator, w.buf, w.level, w.header)
+    w.buf.free(mut allocator)
+    #unsafe forget(own w)
+    return result
+}
+
+// Ends the Writer without compressing, for an error path.
+pub fn discard(w: own Writer, allocator: *mut mem::Allocator) {
+    w.buf.free(mut allocator)
+    #unsafe forget(own w)
+}
+
+// ---- gzip members
+
+fn gzip_member(allocator: *mut mem::Allocator, data: []u8, level: Level, hdr: Header) -> Array[u8] | GzipError {
+    let mut out = new_output(
+        mut allocator,
+        data.len() + hdr.name.len() + hdr.comment.len() + hdr.extra.len(),
+    ) orelse return
+    put_gzip(&mut out, mut allocator, data, level, hdr) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    return out
+}
+
+fn put_gzip(out: *mut Array[u8], allocator: *mut mem::Allocator, data: []u8, level: Level, hdr: Header) -> Nothing | GzipError {
+    if hdr.extra.len() > 65535 then return BadHeader(why = "extra field is longer than 65535 bytes")
+    let flags = {
+        let mut set_flags = collections::BitSet[Flag].empty()
+        if hdr.extra.len() > 0 {
+            set set_flags = set_flags.with(Flag.Extra)
+        }
+        if hdr.name.len() > 0 {
+            set set_flags = set_flags.with(Flag.Name)
+        }
+        if hdr.comment.len() > 0 {
+            set set_flags = set_flags.with(Flag.Comment)
+        }
+        set_flags
+    }
+    let os        = if hdr.os == 0          then 0xff else hdr.os
+    let extra: u8 = if level  == Level.Best then 2    else 0   // XFL 2: compressed for size, as Go writes
+    let mut fixed = [10]u8[0x1f, 0x8b, 8, u8(flags.bits()), 0, 0, 0, 0, extra, os]
+    bin::put_u32le(&mut fixed, 4, hdr.mod_time)
+    append_bytes(mut out, mut allocator, fixed) orelse return
+    if flags.has(Flag.Extra) {
+        let mut length = [2]u8(fill = 0)
+        bin::put_u16le(&mut length, 0, u16(hdr.extra.len()))
+        append_bytes(mut out, mut allocator, length)    orelse return
+        append_bytes(mut out, mut allocator, hdr.extra) orelse return
+    }
+    for text in [hdr.name, hdr.comment] {
+        if text.as_bytes().contains(0) then return BadHeader(why = "header text contains a NUL byte")
+        if text.len() > 0 {
+            append_bytes(mut out, mut allocator, text) orelse return
+            append_bytes(mut out, mut allocator, [0])  orelse return
+        }
+    }
+    deflate_into(mut allocator, mut out, data, level) orelse return
+    let mut trailer = [8]u8(fill = 0)
+    bin::put_u32le(&mut trailer, 0, crc32(data))
+    bin::put_u32le(&mut trailer, 4, #cast(u32, data.len()))   // ISIZE is the size modulo 2^32
+    return append_bytes(mut out, mut allocator, trailer)
+}
+
+// Every gzip member of inf.data, each checked against its trailer.
+fn inflate_members(inf: *mut Inflater) -> Nothing | SinkError {
+    let data = inf.data
+    let mut pos = 0
+    loop {
+        let head  = read_header(data, pos) orelse return
+        let first = inf.len
+        let next  = inflate_stream(mut inf, head.next) orelse return
+        if (data.len() - next) < 8 then return Truncated(written = inf.len)
+        let want_crc = bin::u32le(data, next)
+        let got_crc  = crc32(inf.out.slice(first, inf.len))
+        if got_crc != want_crc then return BadChecksum(want = want_crc, got = got_crc)
+        let want_size = bin::u32le(data, next + 4)
+        let got_size  = #cast(u32, inf.len - first)
+        if got_size != want_size then return BadSize(want = want_size, got = got_size)
+        set pos = next + 8
+        if pos >= data.len() then return
+    }
+}
+
+// Parses the gzip member header at data[start]: the header, and the offset of the DEFLATE body.
+fn read_header(data: []u8, start: int) -> struct { header: Header, next: int } | BadHeader | BadChecksum {
+    let truncated = BadHeader(why = "gzip header is truncated")
+    if ((data.len() - start) < 10) or (data[start] != 0x1f) or (data[start + 1] != 0x8b) {
+        return BadHeader(why = "not a gzip stream")
+    }
+    if data[start + 2] != 8 then return BadHeader(why = "compression method is not deflate")
+    if (data[start + 3] & 0xe0) != 0 then return BadHeader(why = "reserved flag bits are set")
+    let flags = collections::BitSet[Flag].from_bits(u64(data[start + 3]))
+    let mut pos = start + 10
+    let extra = if flags.has(Flag.Extra) {
+        if (data.len() - pos) < 2 then return truncated
+        let length = int(bin::u16le(data, pos))
+        if (data.len() - pos - 2) < length then return truncated
+        set pos += 2 + length
+        data.slice(pos - length, pos)
+    } else {
+        data.slice(pos, pos)
+    }
+    let name    = if flags.has(Flag.Name)    then (zero_terminated(data, &mut pos) orelse return) else ""
+    let comment = if flags.has(Flag.Comment) then (zero_terminated(data, &mut pos) orelse return) else ""
+    if flags.has(Flag.HeaderCrc) {
+        if (data.len() - pos) < 2 then return truncated
+        let want = u32(bin::u16le(data, pos))
+        let got  = crc32(data.slice(start, pos)) & 0xffff
+        if got != want then return BadChecksum(want = want, got = got)
+        set pos += 2
+    }
+    let hdr = Header(
+        mod_time = bin::u32le(data, start + 4),
+        os       = data[start + 9],
+        name     = name,
+        comment  = comment,
+        extra    = extra,
+    )
+    return struct(header = hdr, next = pos)
+}
+
+// The text at *pos up to its NUL byte; *pos moves past the NUL.
+fn zero_terminated(data: []u8, pos: *mut int) -> Str | BadHeader {
+    let rest = data.slice(*pos, data.len())
+    let end  = rest.index_of(0) orelse return BadHeader(why = "gzip header is truncated")
+    let text = Str.from_bytes(rest.slice(0, end))
+    set *pos += end + 1
+    return text
+}
+
+// ---- zlib
+
+fn put_zlib(out: *mut Array[u8], allocator: *mut mem::Allocator, data: []u8, level: Level) -> Nothing | GzipError {
+    // 0x78: deflate with a 32KB window; the second byte makes the pair a multiple of 31 and names the level
+    let flg: u8 = if level == {
+        Level.Best    => 0xda
+        Level.Default => 0x9c
+        else          => 0x01
+    }
+    append_bytes(mut out, mut allocator, [0x78, flg]) orelse return
+    deflate_into(mut allocator, mut out, data, level) orelse return
+    let mut trailer = [4]u8(fill = 0)
+    bin::put_u32be(&mut trailer, 0, adler32(data))
+    return append_bytes(mut out, mut allocator, trailer)
+}
+
+fn inflate_zlib(inf: *mut Inflater) -> Nothing | SinkError {
+    let data = inf.data
+    if data.len() < 2 then return BadHeader(why = "zlib stream is too short")
+    let cmf = data[0]
+    let flg = data[1]
+    if (cmf & 0x0f) != 8 then return BadHeader(why = "compression method is not deflate")
+    if (cmf >> 4) > 7 then return BadHeader(why = "window is larger than 32KB")
+    if ((u32(cmf) * 256 + u32(flg)) % 31) != 0 then return BadHeader(why = "header check failed")
+    if (flg & 0x20) != 0 then return BadHeader(why = "zlib preset dictionary not supported")
+    let at = inflate_stream(mut inf, 2) orelse return
+    if (data.len() - at) < 4 then return Truncated(written = inf.len)
+    let want = bin::u32be(data, at)
+    let got  = adler32(inf.out.slice(0, inf.len))
+    if got != want then return BadChecksum(want = want, got = got)
+    if (data.len() - at) > 4 then return BadStream(why = "bytes after the zlib stream")
+}
+
+// ---- output buffers, grown with checked allocation
+
+// An empty output Array with room for about size_hint bytes.
+fn new_output(allocator: *mut mem::Allocator, size_hint: int) -> Array[u8] | MemoryFull {
+    return Array[u8].try_with_cap(mut allocator, max(64, size_hint / 2 + 64)) orelse MemoryFull(
+        why = "the output does not fit in the allocator",
+    )
+}
+
+// Makes room for extra more bytes in out: a MemoryFull instead of a panic when the allocator is full.
+fn reserve(out: *mut Array[u8], allocator: *mut mem::Allocator, extra: int) -> Nothing | MemoryFull {
+    let need = out.len() + extra
+    if need <= out.cap() then return
+    let full = MemoryFull(why = "the output does not fit in the allocator")
+    // Twice the capacity, or just what is needed when the allocator has no room for that.
+    let doubled = Array[u8].try_with_cap(mut allocator, max(need, out.cap() * 2))
+    let mut next = doubled orelse (Array[u8].try_with_cap(mut allocator, need) orelse return full)
+    let _ = mut next.try_resize(out.len())
+    if out.len() > 0 {
+        #unsafe mem::copy(&mut next[0], out.ptr(), out.len())
+    }
+    (*out).free(mut allocator)
+    set *out = next
+}
+
+fn append_bytes(out: *mut Array[u8], allocator: *mut mem::Allocator, bytes: []u8) -> Nothing | MemoryFull {
+    if bytes.len() == 0 then return
+    reserve(mut out, mut allocator, bytes.len()) orelse return
+    let at = out.len()
+    let _ = mut out.try_resize(at + bytes.len())
+    #unsafe mem::copy(&mut out[at], bytes.ptr(), bytes.len())
+}

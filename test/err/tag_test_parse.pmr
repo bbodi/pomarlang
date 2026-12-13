@@ -1,0 +1,14 @@
+enum Shape { Dot, Circle: f64 }
+fn main() {
+    let s = Shape.Circle(1.0)
+    let a = s as Shape.{ Dot => 1, Circle => 2 }    // error: a match on every variant goes in an if: write if s as Shape.{ ... }
+    let b = not s as Shape.Dot                     // error: not needs parentheses: write not (s as Shape.Dot)
+    let c = true
+    let d = s as Shape.Dot == true                 // error: x as V mixes with no other operator: write (s as Shape.Dot)
+    let e = c and s as Shape.Dot                   // error: x as V mixes with no other operator: write (s as Shape.Dot)
+    let f = s as Shape.Dot or c                    // error: x as V mixes with no other operator: write (s as Shape.Dot)
+    let g = c | s as Shape.Dot                     // error: x as V mixes with no other operator: write (s as Shape.Dot)
+    if s as Shape.Circle and s.value > 0.5 { }     // error: x as V mixes with no other operator: write (s as Shape.Circle)
+    let own r = own Shape.Dot
+    if own r as Shape.Dot and true { }             // error: if own x as V takes no guard
+}

@@ -1,0 +1,36 @@
+// An Array, a Map, a String and an Array with no buffer yet, grown up front and filled inside a block:
+// what they hold stays intact through later allocations in the same arena.
+struct Bag { items: Array[int], tags: Map[Str, int] }
+
+fn add_all(allocator: *mut mem::Allocator, numbers: *mut Array[int], from: int) {
+    for i in 0..40 { mut numbers.push(mut allocator, from + i) }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let built = {
+        let mut numbers = Array[int].with_cap(&mut memory, 2)
+        let mut counts  = Map[int, int].with_cap(&mut memory, 1)
+        let mut text    = String.with_cap(&mut memory, 1)
+        let mut b       = Bag(items = Array[int].with_cap(&mut memory, 0), tags = Map[Str, int].with_cap(&mut memory, 0))
+        mut numbers.grow(&mut memory, 64)
+        mut counts.grow(&mut memory, 64)
+        mut text.grow(&mut memory, 64)
+        mut b.items.grow(&mut memory, 8)
+        mut b.tags.grow(&mut memory, 8)
+        for i in 0..5 { push(&mut b.items, &mut memory, i) }
+        add_all(&mut memory, &mut numbers, 100)
+        for i in 0..50 { put(&mut counts, &mut memory, i, i * 2) }
+        push_str(&mut text, &mut memory, "abcdefghijklmnopqrstuvwxyz")
+        set b.tags["x"] = 5
+        struct(xs = numbers, m = counts, s = text, b = b)
+    }
+    let junk  = Array[int].with_len(&mut memory, 8192)   // reuses the block's memory
+    let junk2 = Map[int, int].with_cap(&mut memory, 1024)
+    println(built.xs.len(), " ", built.xs[0], " ", built.xs[39])
+    println(built.m.len(), " ", built.m[49])
+    println(built.s.as_str())
+    println(built.b.items.len(), " ", built.b.items[4], " ", built.b.tags["x"])
+}

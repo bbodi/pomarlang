@@ -1,0 +1,440 @@
+import "std/utf8"
+
+// ---- styled text ----
+
+// A piece of text in one style.
+// A slice of Spans is a paragraph with mixed styles: draw it with spans.
+pub struct Span { pub text: Str, pub style: Style }
+
+// Makes a Span of text in style: tui::span("error", tui::Style().fg(tui::RED)).
+pub fn span(text: Str, style: Style = Style()) -> Span { return Span(text = text, style = style) }
+
+// one character of the spans, with the span it is from and its bytes in that span's text
+struct Glyph { code_point: u32, from: int, w: int, byte_offset: int, byte_count: int }
+
+// the glyphs [from, to) of a line, and the cells they take
+struct Line { from: int, end: int, w: int }
+
+struct Laid { glyphs: Array[Glyph], lines: Array[Line] }
+
+// the spans cut in lines of w cells at most (any width for w < 0): at \n, and between words where a line gets too
+// wide, a word wider than w cut where it must be. Spaces at a break go.
+fn Laid.lay_out(allocator: *mut mem::Allocator, items: []Span, w: int) -> Laid {
+    let glyphs = {
+        let mut size = 0
+        for span in items { set size += span.text.len() }
+        let mut glyphs = Array[Glyph].with_cap(mut allocator, size)
+        for i, span in items {
+            let mut cursor = 0
+            while cursor < span.text.len() {
+                // a glyph is a character: an emoji sequence or a letter with its marks is one
+                let stop       = char_end(span.text, cursor)
+                let code_point = utf8::decode(span.text, cursor).code_point
+                mut glyphs.push(mut allocator, Glyph(
+                    code_point  = code_point,
+                    from        = i,
+                    w           = if code_point == c'\n' then 0 else char_width(span.text.slice(cursor, stop)),
+                    byte_offset = cursor,
+                    byte_count  = stop - cursor,
+                ))
+                set cursor = stop
+            }
+        }
+        glyphs
+    }
+    let glyph_count = len(glyphs)
+    let mut lines = Array[Line].with_cap(mut allocator, glyph_count + 1)
+    let mut start = 0
+    let mut cells = 0
+    let mut brk   = -1
+    let mut index = 0
+    while index < glyph_count {
+        let g = glyphs[index]
+        if g.code_point == c'\n' {
+            mut lines.push(mut allocator, Line(from = start, end = index, w = cells))
+            set index += 1
+            set start = index
+            set cells = 0
+            set brk   = -1
+            continue
+        }
+        if (w >= 0) and ((cells + g.w) > w) and (index > start) {
+            // the break: at the last space, else here
+            let stop = if (g.code_point != c' ') and (brk > start) then brk else index
+            mut lines.push(mut allocator, Line(from = start, end = stop, w = glyph_width(glyphs, start, stop)))
+            set index = if (g.code_point != c' ') and (brk > start) then brk else index
+            while (index < glyph_count) and (glyphs[index].code_point == c' ') { set index += 1 }
+            set start = index
+            set cells = 0
+            set brk   = -1
+            continue
+        }
+        set cells += g.w
+        if g.code_point == c' ' {
+            set brk = index
+        }
+        set index += 1
+    }
+    if (start < glyph_count) or ((glyph_count > 0) and (glyphs[glyph_count - 1].code_point == c'\n')) {
+        mut lines.push(mut allocator, Line(from = start, end = glyph_count, w = cells))
+    }
+    return Laid(glyphs = glyphs, lines = lines)
+}
+
+fn glyph_width(glyphs: []Glyph, from: int, stop: int) -> int {
+    let mut w = 0
+    for i in from..stop { set w += glyphs[i].w }
+    return w
+}
+
+// Draws the spans in r one after the other, each in its own style. Returns how many lines they take,
+// counting the lines cut off at the bottom, so the result can be used as a height for rows.
+// A line breaks at \n. With wrap, it also breaks between words wherever it gets too wide, even in the middle
+// of a span. Without wrap, a line is cut at r's right edge. align places each line inside r.
+// cost: the laid out text in allocator; scratch remains until the allocator is reset or freed
+pub fn spans(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    items:     []Span,
+    wrap:  bool  = true,
+    align: Align = Align.Left,
+) -> int {
+    let lay = Laid.lay_out(mut allocator, items, if wrap then r.w else -1)
+    for k, line in lay.lines {
+        let y = r.y + k
+        if y >= (r.y + r.h) then break
+        let x = if align as Align.{
+            Left   => r.x
+            Center => r.x + max((r.w - line.w) / 2, 0)
+            Right  => r.x + max(r.w - line.w, 0)
+        }
+        draw_line(mut frame, lay.glyphs, items, line, x, y, r)
+    }
+    return len(lay.lines)
+}
+
+// one laid out line from x on row y, each glyph in its span's style, cut to clip
+fn draw_line(frame: *mut Frame, glyphs: []Glyph, items: []Span, line: Line, x: int, y: int, clip: Rect) {
+    let mut cursor = x
+    for i in line.from..line.end {
+        let g     = glyphs[i]
+        let style = items[g.from].style
+        if g.code_point == c'\t' {
+            for j in 0..4 { set_cell_in(mut frame, cursor + j, y, c' ', style, clip) }
+        } else if g.w > 0 {
+            put_text_char_in(
+                mut frame,
+                cursor,
+                y,
+                items[g.from].text.slice(g.byte_offset, g.byte_offset + g.byte_count),
+                style,
+                clip,
+            )
+        }
+        set cursor += g.w
+    }
+}
+
+// How many lines spans takes in a rect w cells wide, with wrap on. A w below 0 breaks only at \n.
+// cost: the laid out text in allocator; scratch remains until the allocator is reset or freed
+pub fn spans_height(allocator: *mut mem::Allocator, items: []Span, w: int) -> int {
+    return len(Laid.lay_out(mut allocator, items, w).lines)
+}
+
+// Breaks the spans into lines the way spans does, for a program that wants to keep the lines.
+// Each line is an Array of the parts of the spans that are on it. The parts are views into the spans' text,
+// not copies. A w below 0 breaks only at \n.
+// cost: the lines and the laid out text in allocator; scratch remains until the allocator is reset or freed
+pub fn wrap_spans(allocator: *mut mem::Allocator, items: []Span, w: int) -> Array[Array[Span]] {
+    let lay = Laid.lay_out(mut allocator, items, w)
+    let mut out = Array[Array[Span]].with_cap(mut allocator, len(lay.lines))
+    for line in lay.lines {
+        // at most one part a glyph of the line
+        let mut parts = Array[Span].with_cap(mut allocator, (line.end - line.from) + 1)
+        let mut index = line.from
+        while index < line.end {
+            // a run of glyphs from one span is one part
+            let g       = lay.glyphs[index]
+            let run_end = {
+                let mut run_end = index + 1
+                while (run_end < line.end) and (lay.glyphs[run_end].from == g.from) { set run_end += 1 }
+                run_end
+            }
+            let last = lay.glyphs[run_end - 1]
+            mut parts.push(mut allocator, Span(
+                text  = items[g.from].text.slice(g.byte_offset, last.byte_offset + last.byte_count),
+                style = items[g.from].style,
+            ))
+            set index = run_end
+        }
+        mut out.push(mut allocator, parts)
+    }
+    return out
+}
+
+// The width in cells of the widest line of the spans, when only \n breaks lines.
+// cost: the laid out text in allocator; scratch remains until the allocator is reset or freed
+pub fn spans_width(allocator: *mut mem::Allocator, items: []Span) -> int {
+    let lay = Laid.lay_out(mut allocator, items, -1)
+    let mut w = 0
+    for line in lay.lines { set w = max(w, line.w) }
+    return w
+}
+
+// ---- text with ANSI escape sequences ----
+
+// The text of a program's colored output as Spans: the SGR sequences (esc [ ... m) set each span's style, and
+// every other escape sequence (cursor moves, OSC 8 links, titles) is dropped, never shown. Newlines stay in the
+// spans, so spans and wrap_spans break and wrap them.
+// It reads reset, bold, dim, italic, underline, reverse and strike and their offs (22 23 24 27 29), the 16
+// colors (30-37 90-97, 40-47 100-107), 256 colors (38;5;n) and 24-bit ones (38;2;r;g;b), the colon forms
+// (38:5:n, 38:2::r:g:b, 4:3), and 39 and 49. A reset, 39 and 49 go back to base, not to the plain style.
+// cost: one Array of Span in allocator; the spans' text are views into text
+pub fn spans_from_ansi(allocator: *mut mem::Allocator, text: Str, base: Style = Style()) -> Array[Span] {
+    let mut runs   = Array[Span].with_cap(mut allocator, 8)
+    let mut reader = AnsiReader.over(text, base)
+    loop {
+        let run = mut reader.next_run() orelse break
+        mut runs.push(mut allocator, run)
+    }
+    return runs
+}
+
+let ESC: u8 = 0x1b
+
+// how many SGR parameters one sequence keeps; the rest are dropped
+let SGR_MAX = 32
+
+// a walk over text with escape sequences: where it is, and the style the sequences read so far have set
+struct AnsiReader { text: Str, at: int, style: Style, base: Style }
+
+fn AnsiReader.over(text: Str, base: Style) -> AnsiReader {
+    return AnsiReader(text = text, at = 0, style = base, base = base)
+}
+
+// the next text up to an escape sequence, in the style set before it; none at the end
+fn next_run(reader: *mut AnsiReader) -> ?Span {
+    let bytes = reader.text.as_bytes()
+    loop {
+        if reader.at >= len(bytes) then return none
+        if bytes[reader.at] == ESC {
+            set reader.at = mut reader.skip_escape()
+            continue
+        }
+        let start = reader.at
+        let end   = {
+            let mut end = start
+            while (end < len(bytes)) and (bytes[end] != ESC) { set end += 1 }
+            end
+        }
+        set reader.at = end
+        return some(Span(text = reader.text.slice(start, end), style = reader.style))
+    }
+}
+
+// Reads the escape sequence at reader.at, applying it when it is an SGR, and gives the index after it.
+// A sequence cut short or broken ends before the byte that broke it, so the text after it still shows.
+fn skip_escape(reader: *mut AnsiReader) -> int {
+    let bytes = reader.text.as_bytes()
+    let count = len(bytes)
+    let kind  = reader.at + 1
+    if kind >= count then return count
+    let introducer = bytes[kind]
+    return if introducer == {
+        c'[' => mut reader.skip_csi(kind + 1)
+        // OSC, DCS and the other strings
+        c']', c'P', c'X', c'^', c'_' => string_end(bytes, kind + 1)
+        // intermediates and a final byte: a charset choice such as esc ( B
+        0x20..=0x2F => {
+            let mut index = kind
+            while (index < count) and (bytes[index] >= 0x20) and (bytes[index] <= 0x2F) { set index += 1 }
+            if (index < count) and (bytes[index] >= 0x30) and (bytes[index] <= 0x7E) then index + 1 else index
+        }
+        0x30..=0x7E => kind + 1
+        // esc and then text or a control: only the esc goes
+        else => kind
+    }
+}
+
+// CSI from its parameters at from: parameters, intermediates, one final byte
+fn skip_csi(reader: *mut AnsiReader, from: int) -> int {
+    let bytes  = reader.text.as_bytes()
+    let count  = len(bytes)
+    let params = {
+        let mut index = from
+        while (index < count) and (bytes[index] >= 0x30) and (bytes[index] <= 0x3F) { set index += 1 }
+        index
+    }
+    let last = {
+        let mut index = params
+        while (index < count) and (bytes[index] >= 0x20) and (bytes[index] <= 0x2F) { set index += 1 }
+        index
+    }
+    if last >= count then return count
+    let final = bytes[last]
+    if (final < 0x40) or (final > 0x7E) then return last
+    // a private marker (< = > ?) first makes it something else, as esc [ > 4 m is
+    let private = (params > from) and (bytes[from] > c';')
+    if (final == c'm') and (last == params) and not private {
+        set reader.style = sgr(reader.style, reader.base, reader.text.slice(from, params))
+    }
+    return last + 1
+}
+
+// the end of a string sequence whose text starts at from: after BEL or the terminator esc \, or at an esc
+// that cuts it short
+fn string_end(bytes: []u8, from: int) -> int {
+    let count = len(bytes)
+    for index in from..count {
+        if bytes[index] == 0x07 then return index + 1
+        if bytes[index] == ESC {
+            return if ((index + 1) < count) and (bytes[index + 1] == c'\\') then index + 2 else index
+        }
+    }
+    return count
+}
+
+// style after the SGR parameters params, such as "1;38;5;208" or "4:3"
+fn sgr(style: Style, base: Style, params: Str) -> Style {
+    // each parameter, and whether it came after a colon, as a part of the one before it
+    let mut values = [SGR_MAX]int(fill = 0)
+    let mut parts  = [SGR_MAX]bool(fill = false)
+    let count = {
+        let mut count = 0
+        let mut value = 0
+        let mut part  = false
+        for byte in params.as_bytes() {
+            if is_digit(byte) {
+                set value = min((value * 10) + int(byte - c'0'), 0xFFFF)
+            } else if (byte == c';') or (byte == c':') {
+                if count < SGR_MAX {
+                    set values[count] = value
+                    set parts[count]  = part
+                }
+                set count += 1
+                set value = 0
+                set part  = byte == c':'
+            }
+        }
+        if count < SGR_MAX {
+            set values[count] = value
+            set parts[count]  = part
+        }
+        min(count + 1, SGR_MAX)
+    }
+    let mut out   = style
+    let mut index = 0
+    while index < count {
+        let code = values[index]
+        // the end of this parameter's colon parts
+        let end = {
+            let mut end = index + 1
+            while (end < count) and parts[end] { set end += 1 }
+            end
+        }
+        let extended = if code == {
+            38, 48, 58 => true
+            else       => false
+        }
+        if extended {
+            let picked = if end > (index + 1) {
+                colon_color(values.slice(index + 1, end))
+            } else {
+                semicolon_color(values.slice(index + 1, count))
+            }
+            // a semicolon color takes the parameters after it; a broken one ends the sequence
+            let next = if end > (index + 1) then end else index + 1 + picked.used
+            if let color = picked.color {
+                if code == 38 {
+                    set out.fg = color
+                } else if code == 48 {
+                    set out.bg = color
+                } else {
+                    set out.underline_color = color
+                }
+            }
+            set index = next
+            continue
+        }
+        // 4:0 is underline off, 4:1 to 4:5 its kinds
+        let kind: ?int = if (code == 4) and (end > (index + 1)) then some(values[index + 1]) else none
+        set out        = sgr_code(out, base, code, kind)
+        set index      = end
+    }
+    return out
+}
+
+// a color of an extended SGR parameter, and how many parameters after 38 or 48 it took
+struct SgrColor { color: ?u32, used: int }
+
+// the parts after 38: 5 n, or 2 r g b with an optional color space before r
+fn colon_color(parts: []int) -> SgrColor {
+    let count = len(parts)
+    let used  = count
+    if (count >= 2) and (parts[0] == 5) then return SgrColor(color = some(color(parts[1])), used = used)
+    if (count >= 5) and (parts[0] == 2) {
+        return SgrColor(color = some(rgb(parts[2], parts[3], parts[4])), used = used)
+    }
+    if (count == 4) and (parts[0] == 2) {
+        return SgrColor(color = some(rgb(parts[1], parts[2], parts[3])), used = used)
+    }
+    return SgrColor(color = none, used = used)
+}
+
+// the parameters after 38;: 5;n or 2;r;g;b
+fn semicolon_color(rest: []int) -> SgrColor {
+    let count = len(rest)
+    if (count >= 2) and (rest[0] == 5) then return SgrColor(color = some(color(rest[1])), used = 2)
+    if (count >= 4) and (rest[0] == 2) then return SgrColor(color = some(rgb(rest[1], rest[2], rest[3])), used = 4)
+    return SgrColor(color = none, used = count)
+}
+
+// 4:n: 0 is off, 1 to 5 single, double, curly, dotted and dashed; others are a plain line
+fn underline_kind(style: Style, n: int) -> Style {
+    return if n == {
+        0    => no_underline(style)
+        2    => style.underline(kind = UnderlineStyle.Double)
+        3    => style.underline(kind = UnderlineStyle.Curly)
+        4    => style.underline(kind = UnderlineStyle.Dotted)
+        5    => style.underline(kind = UnderlineStyle.Dashed)
+        else => style.underline()
+    }
+}
+
+// the kind goes back to Single too, so an underline taken off compares equal to one never set
+fn no_underline(mut style: Style) -> Style {
+    set style.attrs           = style.attrs.without(Attr.Underline)
+    set style.underline_style = UnderlineStyle.Single
+    return style
+}
+
+// style after one plain SGR code; kind is the n of 4:n
+fn sgr_code(style: Style, base: Style, code: int, kind: ?int) -> Style {
+    let mut out = style
+    if code == {
+        0         => set out = base
+        1         => set out.attrs = out.attrs.with(Attr.Bold)
+        2         => set out.attrs = out.attrs.with(Attr.Dim)
+        3         => set out.attrs = out.attrs.with(Attr.Italic)
+        4         => set out = underline_kind(out, kind orelse 1)
+        21        => set out = out.underline(kind = UnderlineStyle.Double)
+        7         => set out.attrs = out.attrs.with(Attr.Reverse)
+        9         => set out.attrs = out.attrs.with(Attr.Strike)
+        22        => set out.attrs = out.attrs.without(Attr.Bold).without(Attr.Dim)
+        23        => set out.attrs = out.attrs.without(Attr.Italic)
+        24        => set out = no_underline(out)
+        27        => set out.attrs = out.attrs.without(Attr.Reverse)
+        29        => set out.attrs = out.attrs.without(Attr.Strike)
+        30..=37   => set out.fg = color(code - 30)
+        39        => set out.fg = base.fg
+        40..=47   => set out.bg = color(code - 40)
+        49        => set out.bg = base.bg
+        59        => set out.underline_color = base.underline_color
+        90..=97   => set out.fg = color((code - 90) + 8)
+        100..=107 => set out.bg = color((code - 100) + 8)
+        // blink, hidden, fonts and the rest: no place in a Style
+        else => {}
+    }
+    return out
+}

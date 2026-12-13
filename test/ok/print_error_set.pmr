@@ -1,0 +1,36 @@
+// An error set prints the error it holds as that error prints alone: through its core::fmt, else as source writes it.
+error Busy
+error Quiet
+error Failed { code: int }
+error Gone   { path: Str }
+error Inner = Failed | Quiet
+error Outer = Busy | Inner | Gone
+error Plain = Busy | Quiet
+
+#impl(core::fmt) fn format(busy: Busy, w: *mut Writer) { mut w.put_str("pool busy") }
+#impl(core::fmt) fn format(failure: Failed, w: *mut Writer) {
+    mut w.put_str("code ")
+    write(mut w, failure.code)
+}
+
+fn pick(which: int) -> int | Outer {
+    return if which == {
+        0    => Busy()
+        1    => Failed(code = 7)
+        2    => Quiet()
+        else => Gone(path = "/x")
+    }
+}
+
+fn main() {
+    for which in 0..4 {
+        let _ = pick(which) orelse err {
+            println("outer: ${err}")
+            continue
+        }
+    }
+    let plain: Plain = Quiet()
+    println("plain: ${plain}")
+    let held: ?Outer = some(Failed(code = 3))
+    println(held)
+}

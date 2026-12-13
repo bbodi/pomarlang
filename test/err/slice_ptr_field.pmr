@@ -1,0 +1,20 @@
+// ptr and len are fields like any other, with deep read-only: through *Slice or a let, s.ptr is a *T
+fn first(xs: []int) -> int {
+    let mut p = xs.ptr
+    set *p = 3   // error: read-only
+    return *p
+}
+
+fn grow(mut xs: []mut int) {
+    let mut q = xs.ptr
+    set *q     = 4
+    set xs.len = xs.len + 1
+}
+
+fn main() {
+    let mut a = [1, 2, 3]
+    let s = Slice(ptr = a.ptr(), len = 1)   // error: Slice takes a type and a mutability: Slice[T], Slice[T, mut]
+    let t = a.slice(0, 2)
+    let mut r = t.ptr
+    set *r = 1                              // error: read-only
+}

@@ -1,0 +1,111 @@
+// std/process on windows (run under wine too): cmd, pipes both ways, dir, env, Null, kill, which, quoting
+import "std/os"
+import "std/process"
+
+fn text(b: Slice[u8]) -> Str { return Str.from_bytes(b) }
+
+fn running(status: ?process::Status) -> bool {
+    if let x = status { return false }
+    return true
+}
+
+fn found(program: ?Str) -> bool {
+    if let x = program { return true }
+    return false
+}
+
+#alloc fn missing(allocator: *mut mem::Allocator) {
+    let own missing_child = #alloc process::Child.spawn(
+        mut allocator,
+        process::Cmd.program(mut allocator, "pomar-no-such-program"),
+    ) orelse err {
+        if err as process::SpawnError.{
+            NoProgram => println("no program: ", err.program)
+            else      => println("other error")
+        }
+        return
+    }
+    println("started?")
+    process::wait(own missing_child)
+}
+
+#alloc fn main() {
+    let mut memory_arena        = #alloc mem::Arena.create(4 * mem::MB, name = "memory")
+    let mut memory              = mut memory_arena.allocator()
+    let mut stderr_memory_arena = #alloc mem::Arena.create(2 * mem::MB, name = "stderr_memory")
+    let mut stderr_memory       = mut stderr_memory_arena.allocator()
+
+    let output = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        process::Cmd(&mut memory, "cmd", ["/c", "echo out& echo err 1>&2& exit /b 3"]),
+    ) orelse err {
+        panic("output failed")
+    }
+    println("code ", output.status.code, " ok ", output.status.success())
+    println("stdout [", text(output.stdout), "] stderr [", text(output.stderr), "]")
+
+    // stdin and stdout piped: sort reads to the end, then writes
+    let mut sort_cmd = process::Cmd.program(&mut memory, "sort")
+    set sort_cmd.stdin  = process::Stdio.Pipe
+    set sort_cmd.stdout = process::Stdio.Pipe
+    let own sort_child = #alloc process::Child.spawn(&mut memory, sort_cmd) orelse err {
+        panic("spawn sort failed")
+    }
+    let own child_stdin = process::take_stdin(&mut sort_child)
+    let own from        = process::take_stdout(&mut sort_child)
+    os::write(&mut child_stdin, "pear\r\napple\r\nfig\r\n") orelse panic("write failed")
+    os::close(own child_stdin)
+    for line in os::lines(&mut from, &mut memory) { println("sort: ", line) }
+    os::close(own from)
+    println("sort ok ", process::wait(own sort_child).success())
+
+    // the working folder and an added variable
+    let mut dir_cmd = process::Cmd(&mut memory, "cmd", ["/c", "cd& echo %POMAR_T%"])
+    set dir_cmd.dir = some("C:/Windows")
+    process::set_env(&mut dir_cmd, &mut memory, "POMAR_T", "yes")
+    let dout = #alloc process::Output.capture(&mut memory, &mut stderr_memory, dir_cmd) orelse err {
+        panic("dir failed")
+    }
+    print(text(dout.stdout))
+
+    // Null
+    let mut null_cmd = process::Cmd(&mut memory, "cmd", ["/c", "echo gone"])
+    set null_cmd.stdin  = process::Stdio.Null
+    set null_cmd.stdout = process::Stdio.Null
+    let null_status     = #alloc process::Status.run(&mut memory, null_cmd) orelse err { panic("run failed") }
+    println("null code ", null_status.code)
+
+    #alloc missing(&mut memory)
+
+    // kill
+    let own sleep_child = #alloc process::Child.spawn(
+        &mut memory,
+        process::Cmd(&mut memory, "ping", ["-n", "30", "127.0.0.1"]),
+    ) orelse err { panic("spawn ping failed") }
+    println("running: ", running(process::poll(&mut sleep_child)))
+    process::kill(&mut sleep_child)
+    let kill_status = process::wait(own sleep_child)
+    println("killed: code ", kill_status.code)
+
+    // a program path with forward slashes: cmd.exe would read "/windows/system32/cmd.exe" as its switches
+    let fwd = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        process::Cmd(&mut memory, "C:/windows/system32/cmd.exe", ["/c", "echo slashes ok"]),
+    ) orelse err {
+        panic("forward slashes failed")
+    }
+    print("code ", fwd.status.code, " ", text(fwd.stdout))
+
+    // command_line: the line as given, cmd's own quoting rules, not the C runtime's
+    let mut raw = process::Cmd.program(&mut memory, "cmd")
+    set raw.command_line = some("cmd /s /c \"echo \"two words\" & echo second\"")
+    let rout             = #alloc process::Output.capture(&mut memory, &mut stderr_memory, raw) orelse err {
+        panic("command_line failed")
+    }
+    print("code ", rout.status.code, " ", text(rout.stdout))
+
+    println("which cmd: ", found(process::which(&mut memory, "cmd")))
+    println("which missing: ", not found(process::which(&mut memory, "pomar-no-such-program")))
+}

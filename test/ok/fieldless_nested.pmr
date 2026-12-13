@@ -1,0 +1,62 @@
+// Fieldless variants, enums nested in structs and in enums, variants stored in arrays.
+enum Color   { Red, Green, Blue }
+enum Shape   { Dot, Circle: f64, Rect { w: int, h: int } }
+enum Wrapper { Plain: Shape, Tagged { color: Color, shape: Shape }, Nothing }
+
+struct Sprite {
+    id:    int,
+    color: Color,
+    shape: Shape,
+    inner: Wrapper,
+}
+
+fn area(shape: Shape) -> int {
+    return if shape as Shape.{
+        Dot    => 0
+        Circle => #cast(int, shape.value * 2.0)
+        Rect   => shape.w * shape.h
+    }
+}
+
+fn name(color: Color) -> Str {
+    return if color as Color.{
+        Red   => "red"
+        Green => "green"
+        Blue  => "blue"
+    }
+}
+
+fn describe(w: Wrapper) -> int {
+    return if w as Wrapper.{
+        Plain   => area(w.value)
+        Tagged  => area(w.shape) + 1000
+        Nothing => -1
+    }
+}
+
+fn main() {
+    let color = Color.Green
+    println(color == Color.Green, " ", color != Color.Red, " ", color == Color.Blue)
+    let colors = [Color.Red, Color.Green, Color.Blue, Color.Green]
+    let mut greens = 0
+    for x in colors {
+        if x == Color.Green {
+            set greens += 1
+        }
+    }
+    println("greens ", greens)
+    let sprites = [
+        Sprite(id = 1, color = Color.Red, shape = Shape.Dot, inner = Wrapper.Nothing),
+        Sprite(id = 2, color = Color.Blue, shape = Shape.Rect(w = 3, h = 4), inner = Wrapper.Plain(Shape.Circle(2.5))),
+        Sprite(id = 3, color = Color.Green, shape = Shape.Circle(1.0), inner = Wrapper.Tagged(
+            color = Color.Blue,
+            shape = Shape.Rect(w = 2, h = 5),
+        )),
+    ]
+    for sprite in sprites {
+        println(sprite.id, " ", name(sprite.color), " ", area(sprite.shape), " ", describe(sprite.inner))
+    }
+    let mut copy_of = sprites[1]
+    set copy_of.shape = Shape.Dot
+    println(area(copy_of.shape), " ", area(sprites[1].shape))
+}

@@ -1,0 +1,314 @@
+import "std/math"
+
+// ---- styles ----
+
+// The colors. DEFAULT keeps the color the cell already has, RESET is the terminal's own color, and the rest are
+// the 16 named colors.
+// color(n) gives a color of the 256-color palette, and rgb gives a 24-bit color.
+let PALETTE_BASE: u32       = 1   // a cell reserves zero for DEFAULT
+pub let DEFAULT: u32        = 0
+pub let BLACK: u32          = PALETTE_BASE + 0
+pub let RED: u32            = PALETTE_BASE + 1
+pub let GREEN: u32          = PALETTE_BASE + 2
+pub let YELLOW: u32         = PALETTE_BASE + 3
+pub let BLUE: u32           = PALETTE_BASE + 4
+pub let MAGENTA: u32        = PALETTE_BASE + 5
+pub let CYAN: u32           = PALETTE_BASE + 6
+pub let WHITE: u32          = PALETTE_BASE + 7
+pub let GRAY: u32           = PALETTE_BASE + 8
+pub let BRIGHT_RED: u32     = PALETTE_BASE + 9
+pub let BRIGHT_GREEN: u32   = PALETTE_BASE + 10
+pub let BRIGHT_YELLOW: u32  = PALETTE_BASE + 11
+pub let BRIGHT_BLUE: u32    = PALETTE_BASE + 12
+pub let BRIGHT_MAGENTA: u32 = PALETTE_BASE + 13
+pub let BRIGHT_CYAN: u32    = PALETTE_BASE + 14
+pub let BRIGHT_WHITE: u32   = PALETTE_BASE + 15
+pub let RESET: u32          = 0x2000000
+
+// The attributes a style can set; its attrs hold any number of them.
+pub enum Attr { Bold, Dim, Italic, Underline, Reverse, Strike }
+
+let RGB: u32 = 0x1000000
+
+// How many colors the terminal can show: none (Mono), 16, 256 or 24-bit (Rgb).
+// Terminal.open guesses it from NO_COLOR (which means Mono), COLORTERM, TERM and the variables some terminals set.
+// A color the terminal cannot show comes out as the nearest one it can.
+pub enum Colors { Mono, Ansi16, Ansi256, Rgb }
+
+// How an underline is drawn. Terminals that know only the plain one draw that for all of them.
+pub enum UnderlineStyle { Single, Double, Curly, Dotted, Dashed }
+
+// How a cell looks: its foreground color, background color and attributes.
+// A fg or bg of DEFAULT keeps the color the cell has, so text keeps the background it is drawn on.
+// attrs replace the cell's attributes instead of adding to them, and the underline's style and color and the
+// link go with them.
+pub struct Style {
+    pub fg:    u32,
+    pub bg:    u32,
+    pub attrs: collections::BitSet[Attr],
+    // how Attr.Underline is drawn, and in what color: DEFAULT is the text's
+    pub underline_style: UnderlineStyle,
+    pub underline_color: u32,
+    // the cell's hyperlink, an index into the terminal's links; 0 for none
+    link: u8,
+}
+
+// The plain style: it keeps the cell's colors and sets no attributes.
+// Chain the functions below on it: tui::Style().fg(tui::RED).bold().
+pub fn Style() -> Style {
+    return Style.with_fields(
+        fg              = DEFAULT,
+        bg              = DEFAULT,
+        attrs           = collections::BitSet[Attr].empty(),
+        underline_style = UnderlineStyle.Single,
+        underline_color = DEFAULT,
+        link            = 0,
+    )
+}
+
+// The color at index in the 256-color palette, clamped to 0..255. Indexes 0 to 15 are BLACK to BRIGHT_WHITE.
+pub fn color(index: int) -> u32 { return PALETTE_BASE + u32(clamp(index, 0, 255)) }
+
+// A 24-bit color from red, green and blue channels, each clamped to 0..255.
+pub fn rgb(r: int, g: int, b: int) -> u32 {
+    return RGB | (u32(clamp(r, 0, 255)) << 16) | (u32(clamp(g, 0, 255)) << 8) | u32(clamp(b, 0, 255))
+}
+
+// A 24-bit color from one hex number, red in the high byte: tui::hex_rgb(0xEE6FF8).
+pub fn hex_rgb(hex: int) -> u32 { return rgb((hex >> 16) & 255, (hex >> 8) & 255, hex & 255) }
+
+// The color a fraction progress of the way from a to b (progress is clamped to 0..1), for gradients.
+// It mixes only two 24-bit colors. If either is not 24-bit, the result is a below half way and b from half way on.
+pub fn blend(a: u32, b: u32, progress: f64) -> u32 {
+    let amount = clamp(progress, 0.0, 1.0)
+    if ((a & RGB) == 0) or ((b & RGB) == 0) then return if amount < 0.5 then a else b
+    return rgb(mix(a, b, 16, amount), mix(a, b, 8, amount), mix(a, b, 0, amount))
+}
+
+fn mix(a: u32, b: u32, shift: u32, amount: f64) -> int {
+    let x = f64((a >> shift) & 255)
+    let y = f64((b >> shift) & 255)
+    return int(round(x + ((y - x) * amount)))
+}
+
+// The color a fraction progress of the way from a to b, as blend gives, but mixed in Oklab, where equal steps look
+// equal: a fade or a trail between two vivid colors stays vivid instead of passing through gray. The same rule
+// for colors that are not 24-bit as blend's.
+// cost: a few pow calls
+pub fn blend_oklab(a: u32, b: u32, progress: f64) -> u32 {
+    let amount = clamp(progress, 0.0, 1.0)
+    if ((a & RGB) == 0) or ((b & RGB) == 0) then return if amount < 0.5 then a else b
+    if amount == 0.0 then return a
+    if amount == 1.0 then return b
+    let from = Oklab.of(a)
+    let to   = Oklab.of(b)
+    return Oklab(
+        lightness   = from.lightness + ((to.lightness - from.lightness) * amount),
+        green_red   = from.green_red + ((to.green_red - from.green_red) * amount),
+        blue_yellow = from.blue_yellow + ((to.blue_yellow - from.blue_yellow) * amount),
+    ).rgb()
+}
+
+// a color in Björn Ottosson's Oklab: lightness, then how red against green and how yellow against blue
+struct Oklab { lightness: f64, green_red: f64, blue_yellow: f64 }
+
+fn Oklab.of(color: u32) -> Oklab {
+    let red    = to_linear((color >> 16) & 255)
+    let green  = to_linear((color >> 8) & 255)
+    let blue   = to_linear(color & 255)
+    let long   = math::cbrt((0.4122214708 * red) + (0.5363325363 * green) + (0.0514459929 * blue))
+    let medium = math::cbrt((0.2119034982 * red) + (0.6806995451 * green) + (0.1073969566 * blue))
+    let short  = math::cbrt((0.0883024619 * red) + (0.2817188376 * green) + (0.6299787005 * blue))
+    return Oklab(
+        lightness   = (0.2104542553 * long) + (0.7936177850 * medium) - (0.0040720468 * short),
+        green_red   = (1.9779984951 * long) - (2.4285922050 * medium) + (0.4505937099 * short),
+        blue_yellow = (0.0259040371 * long) + (0.7827717662 * medium) - (0.8086757660 * short),
+    )
+}
+
+fn rgb(color: Oklab) -> u32 {
+    let long   = pow(color.lightness + (0.3963377774 * color.green_red) + (0.2158037573 * color.blue_yellow), 3.0)
+    let medium = pow(color.lightness - (0.1055613458 * color.green_red) - (0.0638541728 * color.blue_yellow), 3.0)
+    let short  = pow(color.lightness - (0.0894841775 * color.green_red) - (1.2914855480 * color.blue_yellow), 3.0)
+    return rgb(
+        from_linear((4.0767416621 * long) - (3.3077115913 * medium) + (0.2309699292 * short)),
+        from_linear((-1.2684380046 * long) + (2.6097574011 * medium) - (0.3413193965 * short)),
+        from_linear((-0.0041960863 * long) - (0.7034186147 * medium) + (1.7076147010 * short)),
+    )
+}
+
+// an sRGB channel (0 to 255) as linear light (0 to 1), and back
+fn to_linear(channel: u32) -> f64 {
+    let value = f64(channel) / 255.0
+    return if value <= 0.04045 then value / 12.92 else pow((value + 0.055) / 1.055, 2.4)
+}
+
+fn from_linear(light: f64) -> int {
+    let value = clamp(light, 0.0, 1.0)
+    let coded = if value <= 0.0031308 then 12.92 * value else (1.055 * pow(value, 1.0 / 2.4)) - 0.055
+    return int(round(coded * 255.0))
+}
+
+// A 24-bit color on the color wheel: hue in turns (0 is red, 1/3 green, 2/3 blue, and it wraps), saturation and
+// value from 0 to 1. For a rainbow, or a hue that moves with time: tui::hsv(elapsed * 0.1, 0.6, 1.0).
+pub fn hsv(hue: f64, saturation: f64, value: f64) -> u32 {
+    let scaled     = (hue - floor(hue)) * 6.0
+    let sector     = int(floor(scaled))
+    let fraction   = scaled - f64(sector)
+    let minimum    = value * (1.0 - saturation)
+    let descending = value * (1.0 - (saturation * fraction))
+    let ascending  = value * (1.0 - (saturation * (1.0 - fraction)))
+    let red        = if sector == {
+        0, 5 => value
+        1    => descending
+        4    => ascending
+        else => minimum
+    }
+    let green = if sector == {
+        0    => ascending
+        1, 2 => value
+        3    => descending
+        else => minimum
+    }
+    let blue = if sector == {
+        0, 1 => minimum
+        2    => ascending
+        3, 4 => value
+        else => descending
+    }
+    return rgb(int(red * 255.0), int(green * 255.0), int(blue * 255.0))
+}
+
+// A copy of the style with this foreground color.
+pub fn fg(mut style: Style, color: u32) -> Style {
+    set style.fg = color
+    return style
+}
+
+// A copy of the style with this background color.
+pub fn bg(mut style: Style, color: u32) -> Style {
+    set style.bg = color
+    return style
+}
+
+// A copy of the style in bold.
+pub fn bold(style: Style) -> Style { return with(style, Attr.Bold) }
+
+// A copy of the style dimmed.
+pub fn dim(style: Style) -> Style { return with(style, Attr.Dim) }
+
+// A copy of the style in italics.
+pub fn italic(style: Style) -> Style { return with(style, Attr.Italic) }
+
+// A copy of the style underlined, by default with one straight line. Double, curly, dotted and dashed lines go out
+// as SGR 4:2 to 4:5, which terminals that lack them draw as the plain line.
+pub fn underline(mut style: Style, kind: UnderlineStyle = UnderlineStyle.Single) -> Style {
+    set style.underline_style = kind
+    return with(style, Attr.Underline)
+}
+
+// A copy of the style whose underline has this color (SGR 58). It shows in 256 and 24-bit color, and is left out
+// with 16 colors or none.
+pub fn underline_color(mut style: Style, color: u32) -> Style {
+    set style.underline_color = color
+    return style
+}
+
+// A copy of the style that makes its cells a hyperlink to url (OSC 8): terminals that know links open it on a
+// click, often with ctrl held. Make it in the frame the cells are drawn: the terminal keeps up to 255 links of up to
+// 16 KB in all. Overflow starts the table over next frame. Older entries trigger an immediate redraw to reclaim room.
+// cost: no allocation; the url is copied into the terminal's link table the first time it is seen
+pub fn linked(mut style: Style, frame: *mut Frame, url: Str) -> Style {
+    set style.link = mut frame.terminal.link_id(url)
+    return style
+}
+
+// A copy of the style with foreground and background swapped.
+pub fn reverse(style: Style) -> Style { return with(style, Attr.Reverse) }
+
+// A copy of the style struck through.
+pub fn strike(style: Style) -> Style { return with(style, Attr.Strike) }
+
+fn with(mut style: Style, attr: Attr) -> Style {
+    set style.attrs = style.attrs.with(attr)
+    return style
+}
+
+// ---- themes ----
+
+// The styles the widgets draw with, by role. A frame starts with its terminal's theme, in frame.theme: set_theme
+// changes it for every frame, and setting a field of frame.theme changes it for the widgets drawn after.
+// A widget's own style parameter, where it has one, comes before the theme.
+pub struct Theme {
+    // item text: rows of lists, tables, trees and popups, tabs and checkboxes, the text of an input
+    pub text: Style,
+    // what is there to help: a hint, a description, line numbers, help, pages not shown, a gauge's unfilled part,
+    // a scrollbar's track
+    pub muted: Style,
+    // labels and headers: a table's header, a gauge's label, a folder's path, a button, the page shown
+    pub strong: Style,
+    // the filled part of gauge and line_gauge
+    pub accent: Style,
+    // the lit item: the selection of the focused list, table or tree, the lit row of a popup, the focused button,
+    // checkbox or select, the tab chosen
+    pub selected: Style,
+    // the selection of a list, table or tree without the focus
+    pub selected_idle: Style,
+    // a select without the focus
+    pub field: Style,
+    // the letters of an item that a list's filter matched
+    pub hit: Style,
+    // an input whose text is invalid, and its message
+    pub danger: Style,
+    // a block's border and title, and a dialog's
+    pub border: Style,
+    // the inside of a popup or a dialog, drawn over what is under it
+    pub surface: Style,
+    // a scrollbar's thumb
+    pub scrollbar: Style,
+    // a toast
+    pub note: Style,
+}
+
+// The theme a terminal starts with: attributes and two of the 16 named colors only, so it shows on every
+// terminal, in the terminal's own colors.
+pub fn Theme() -> Theme {
+    return Theme.with_fields(
+        text          = Style(),
+        muted         = Style().dim(),
+        strong        = Style().bold(),
+        accent        = Style().fg(GREEN),
+        selected      = Style().reverse(),
+        selected_idle = Style().bold(),
+        field         = Style().underline(),
+        hit           = Style().bold().underline(),
+        danger        = Style().fg(RED),
+        border        = Style(),
+        surface       = Style().fg(RESET).bg(RESET),
+        scrollbar     = Style(),
+        note          = Style().reverse(),
+    )
+}
+
+// A theme in 24-bit colors on a dark background: pink and purple for what is lit, gray for what helps.
+// A terminal with fewer colors shows the nearest ones.
+pub fn Theme.vivid() -> Theme {
+    let pink   = hex_rgb(0xEE6FF8)
+    let purple = hex_rgb(0x7D56F4)
+    let text   = hex_rgb(0xDDDDDD)
+    return Theme.with_fields(
+        text          = Style().fg(text),
+        muted         = Style().fg(hex_rgb(0x777777)),
+        strong        = Style().fg(hex_rgb(0xFFFDF5)).bold(),
+        accent        = Style().fg(pink),
+        selected      = Style().fg(hex_rgb(0xFFFDF5)).bg(purple).bold(),
+        selected_idle = Style().fg(pink),
+        field         = Style().fg(text).underline(),
+        hit           = Style().fg(pink).bold(),
+        danger        = Style().fg(hex_rgb(0xFF4672)),
+        border        = Style().fg(hex_rgb(0x5A56E0)),
+        surface       = Style().fg(text).bg(hex_rgb(0x2B2B2B)),
+        scrollbar     = Style().fg(purple),
+        note          = Style().fg(hex_rgb(0x1A1A1A)).bg(pink).bold(),
+    )
+}

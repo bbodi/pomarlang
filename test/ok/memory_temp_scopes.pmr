@@ -1,0 +1,33 @@
+// With --flag memreport (memory_temp_scopes.flags) a debug build's exit report shows each arena's temp
+// scopes as a tree: one line per temp_begin line, however often it ran, with the most it held.
+
+fn draw_text(arena: *mut mem::Arena, frame: int) {
+    let own temp    = mut arena.temp_begin()
+    let mut scratch = mut arena.allocator()
+    let glyphs = Array[u8].with_len(&mut scratch, 1000 + 100 * frame)
+    mem::temp_end(own temp)
+}
+
+fn tiny(arena: *mut mem::Arena) {
+    let own temp    = mut arena.temp_begin()
+    let mut scratch = mut arena.allocator()
+    let x = Array[u8].with_len(&mut scratch, 10)
+    mem::temp_end(own temp)
+}
+
+#alloc fn main() {
+    let mut frame_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame")
+    for frame in 0..10 {
+        let own whole        = mut frame_arena.temp_begin()
+        let mut frame_memory = mut frame_arena.allocator()
+        let hud = Array[u8].with_len(&mut frame_memory, 14000)   // a peak under 16 KB: resident reads alike on 4 and 16 KB pages
+        draw_text(&mut frame_arena, frame)
+        tiny(&mut frame_arena)
+        mem::temp_end(own whole)
+    }
+    let own setup        = mut frame_arena.temp_begin()
+    let mut frame_memory = mut frame_arena.allocator()
+    let table = Array[u8].with_len(&mut frame_memory, 3000)
+    mem::temp_keep(own setup)
+    println("frame peak ", frame_arena.usage().peak)
+}

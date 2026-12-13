@@ -1,0 +1,108 @@
+// What each kind of name may become in a rename, and what it must keep. test/ok/lsp_session.pmr asks.
+
+let LIMIT = 3
+let ROWS  = 2
+let spare = 1
+fn sized() -> int {
+    let table = [ROWS]int(fill = spare)
+    return table[0]
+}
+
+struct Point { x: int, y: int }
+struct Other { x: int }
+struct Taken {}
+error Lost { why: Str }
+enum Mode { Fast, Slow }
+
+own struct Tok { id: int }
+fn close(token: own Tok) { #unsafe forget(own token) }
+own enum Res { Held: own Tok, Gone }
+
+fn taken (a: int) -> int { return a + LIMIT }
+fn helper(a: int) -> int { return a + 1 }
+
+// the outer local, the arm's and the else's are one name
+fn own_arms(r: own Res) -> int {
+    let own own_copy = own r
+    if own own_copy as Res.{
+        Held => {
+            let id = own_copy.value.id
+            close(own own_copy.value)
+            return id
+        }
+        Gone => return 0
+    }
+}
+fn own_else(r: own Res) -> int {
+    let own kept = own r
+    if own kept as Res.Held {
+        close(own kept.value)
+    } else {
+        if own kept as Res.{
+            Held => close(own kept.value)
+            Gone => {}
+        }
+    }
+    return 1
+}
+
+// the same names at different depths, and a use of a function and a global from inside
+fn scopes(first: int, second: int) -> int {
+    let outer = first
+    let other = second + 1
+    if outer > 0 {
+        let inner = outer + other
+        return inner + helper(1)
+    }
+    let late = outer
+    return late + LIMIT + helper(other)
+}
+
+// two types behind one name token: a rename of one field alone would break the other
+fn read_x [T](value: *T)     -> int { return value.x }
+fn point_x   (point: *Point) -> int { return read_x(point) }
+fn other_x   (other: *Other) -> int { return read_x(other) }
+
+// the language calls these for a + b and for x in a
+struct Vec { a: int }
+#impl(op::add) fn add(a: Vec, b: Vec) -> Vec { return Vec(a = a.a + b.a) }
+#impl(op::each) fn visit(vec: *Vec, body: #block(item: int)) { body(vec.a) }
+fn sum(a: Vec, b: Vec) -> int {
+    let mut total = (a + b).a
+    for item in &a { set total += item }
+    return total
+}
+
+// nothing instantiates this one: what it means comes from its parse
+fn unused[T](count: int, thing: T) -> int {
+    let doubled = count * 2
+    if doubled > LIMIT {
+        let count = doubled + 1
+        return count
+    }
+    each_of(thing, { part => println(part, doubled) })
+    return helper(doubled) + count + weigh(&SPOT) + SPOT.weigh()
+}
+fn each_of[T](value: T, body: #block(x: T)) { body(value) }
+let SPOT: Point = Point(x = 0, y = 0)
+fn weigh(point: *Point) -> int { return point.y }
+
+// a generic nothing instantiates may name this field or argument on what no one can tell
+struct Shown { hidden: int }
+fn named_arg       (hidden: int) -> int { return hidden }
+fn unknown_field[T](value: T)    -> int { return value.hidden + value.named_arg(hidden = 1) + value.elsewhere(free = 2) }
+fn free_arg        (free: int)   -> int { return free }
+
+#link("abs") extern fn c_abs(value: i32, other_value: i32) -> i32
+extern fn labs              (value: i64) -> i64
+
+fn main() {
+    let point = Point(x = 1, y = 2)
+    let other = Other(x = 3)
+    println(point_x(&point), other_x(&other), point.y, taken(1), Mode.Fast, sized())
+    println(own_arms(own Res.Gone), own_else(own Res.Gone), scopes(1, 2), sum(Vec(a = 1), Vec(a = 2)))
+    if false {
+        let lost = Lost(why = "no")
+        println(lost.why, Taken())
+    }
+}

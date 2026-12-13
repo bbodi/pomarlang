@@ -1,0 +1,11 @@
+fn checked_allocator(memory: *mut mem::Allocator, numbers: Array[int]) -> *mut mem::Allocator {
+    assert(numbers.len() == 2, "inner array length")
+    return memory
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "nested calls")
+    let mut memory = mut arena.allocator()
+    let bytes = Array[u8].with_len(mut checked_allocator(&mut memory, Array[int].with_len(&mut memory, 2)), 3)
+    println(bytes.len())
+}

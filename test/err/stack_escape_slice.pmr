@@ -1,0 +1,68 @@
+// a view of a local [N]T is a pointer into the frame: it does not leave the function, bound, wrapped or stored
+struct Holder { view: []int }
+
+fn direct() -> []int {
+    let numbers: [4]int = [1, 2, 3, 4]
+    return numbers.slice(0, 2)   // error: this points into a local variable, which ends with the function
+}
+
+fn temporary_value(value: int) -> []int {
+    return [2]int[value, value].slice(0, 1)   // error: this points into a local variable, which ends with the function
+}
+
+fn writable() -> []mut int {
+    let mut numbers: [4]int = [1, 2, 3, 4]
+    return mut numbers.slice(0, 2)   // error: this points into a local variable, which ends with the function
+}
+
+fn bound() -> []int {
+    let numbers: [4]int = [1, 2, 3, 4]
+    let view            = numbers.slice(1, 3)
+    return view   // error: this points into a local variable, which ends with the function
+}
+
+fn again() -> []int {
+    let numbers: [4]int = [1, 2, 3, 4]
+    let view            = numbers.slice(0, 4)
+    return view.slice(1, 2)   // error: this points into a local variable, which ends with the function
+}
+
+fn wrapped() -> ?[]int {
+    let numbers: [4]int = [1, 2, 3, 4]
+    return some(numbers.slice(1, 3))   // error: this points into a local variable, which ends with the function
+}
+
+fn Holder.sliced() -> Holder {
+    let numbers: [4]int = [1, 2, 3, 4]
+    return Holder(view = numbers.slice(0, 2))   // error: this points into a local variable, which ends with the function
+}
+
+fn stored(out: *mut Holder) {
+    let numbers: [4]int = [1, 2, 3, 4]
+    set out.view        = numbers.slice(0, 2)   // error: a pointer into a local variable cannot be stored here: it would outlive the function
+}
+
+fn pushed(allocator: *mut mem::Allocator, views: *mut Array[[]int]) {
+    let numbers: [4]int = [1, 2, 3, 4]
+    mut views.push(mut allocator, numbers.slice(0, 2))   // error: this points into a local variable, which ends with the function
+}
+
+fn by_value(numbers: [4]int) -> []int {
+    return numbers.slice(0, 2)   // error: this points into a local variable, which ends with the function
+}
+
+fn temporary() -> []int {
+    return [2]int[1, 2].slice(0, 1)   // error: this points into a local variable, which ends with the function
+}
+
+fn element() -> *int {
+    let numbers = [2]int[1, 2]
+    let view    = numbers.slice(0, 2)
+    for cell in &view { return cell }   // error: this points into a local variable, which ends with the function
+    panic("empty")
+}
+
+fn main() {
+    println(direct()[0], writable()[0], bound()[0], again()[0], by_value([1, 2, 3, 4])[0])
+    println(wrapped() == none, Holder.sliced().view[0])
+}

@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pomarlang — Compiles in a blink. Hides nothing.</title>
+  <meta name="theme-color" content="#0b0d11">
+  <meta name="description" content="A small systems language that builds 50,000 lines in ~48 ms and 48 MB of RAM, with every mutation, allocation and resource hand-over marked at the call site.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="pomarlang — Compiles in a blink. Hides nothing.">
+  <meta property="og:description" content="A small systems language that builds 50,000 lines in ~48 ms and 48 MB of RAM, with every mutation, allocation and resource hand-over marked at the call site.">
+  <meta property="og:url" content="https://bbodi.github.io/pomarlang/">
+  <meta property="og:image" content="https://bbodi.github.io/pomarlang/assets/og.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://bbodi.github.io/pomarlang/assets/og.png">
+  <meta name="twitter:title" content="pomarlang — Compiles in a blink. Hides nothing.">
+  <meta name="twitter:description" content="A small systems language that builds 50,000 lines in ~48 ms and 48 MB of RAM, with every mutation, allocation and resource hand-over marked at the call site.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/favicon.svg" alt="pomarlang">
+        <span>pomarlang</span>
+        <span class="version-pill" id="nav-version">v0.1.0</span>
+      </a>
+      <nav class="nav-links" id="primary-nav" aria-label="Primary">
+        <a class="nav-link" href="#thesis">Why Pomar</a>
+        <a class="nav-link" href="#whys">Design</a>
+        <a class="nav-link" href="#speed">Speed</a>
+        <a class="nav-link" href="#learn">Learn</a>
+        <a class="nav-link" href="#start">Get Started</a>
+        <a class="nav-link" href="api.html">API Docs</a>
+        <a class="nav-link" href="wasm/index.html" title="This site as a pomarlang program, drawn by nanoui on WebGL2">WASM Demo</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-btn nav-toggle" id="nav-toggle" type="button" title="Toggle menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="primary-nav">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <button class="icon-btn" id="theme-toggle" type="button" title="Toggle theme" aria-label="Toggle color theme">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <a class="btn btn-sm btn-ghost" data-github-link href="https://github.com/bbodi/pomarlang" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            Systems language · Native &amp; Wasm32
+          </div>
+          <h1>Compiles in a blink.<br><span class="accent-grad">Hides nothing.</span></h1>
+          <p class="hero-sub">
+            A small systems language that builds 50,000 lines in ~48&nbsp;ms and 48&nbsp;MB of RAM&mdash;with every
+            mutation, allocation, and resource hand-over visible right at the call site.
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="#start">Get Started</a>
+            <a class="btn btn-ghost" href="wasm/index.html" title="This very site, compiled from pomarlang to WebAssembly and drawn with WebGL2">Try Live WASM Demo</a>
+            <a class="btn btn-ghost" href="api.html">API Docs</a>
+          </div>
+          <div class="hero-metrics">
+            <div>
+              <div class="metric-val">~48 ms</div>
+              <div class="metric-label">debug build · 50k LOC</div>
+            </div>
+            <div>
+              <div class="metric-val">48 MB</div>
+              <div class="metric-label">peak RAM · 50k LOC</div>
+            </div>
+            <div>
+              <div class="metric-val" id="hero-modules">46</div>
+              <div class="metric-label">std &amp; vendor modules</div>
+            </div>
+            <div>
+              <div class="metric-val">&lt; 1000 L</div>
+              <div class="metric-label">entire language guide</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Spotlight Code Window -->
+        <div class="code-window" aria-label="Interactive Pomarlang example">
+          <div class="code-bar">
+            <span class="code-file">
+              <span class="dots"><span></span><span></span><span></span></span>
+              main.pmr
+            </span>
+            <div class="sem-filters" role="tablist" aria-label="Spotlight semantic tokens">
+              <button class="sem-pill active" data-filter="all" type="button">All</button>
+              <button class="sem-pill" data-filter="alloc" type="button">#alloc</button>
+              <button class="sem-pill" data-filter="own" type="button">own</button>
+              <button class="sem-pill" data-filter="mut" type="button">mut / &amp;mut</button>
+              <button class="sem-pill" data-filter="set" type="button">set</button>
+              <button class="sem-pill" data-filter="orelse" type="button">orelse</button>
+              <button class="sem-pill" data-filter="naming" type="button">Naming</button>
+            </div>
+          </div>
+          <pre class="code-body" id="hero-code"></pre>
+          <div class="code-callout" id="hero-callout">
+            <strong>Click a token pill above</strong> — every semantic event in pomarlang has a greppable mark right where it happens.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- The Core Thesis -->
+    <section class="section" id="thesis">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">The Core Thesis</div>
+          <h2>Three priorities, in strict order.</h2>
+          <p>
+            Every feature in pomarlang answers to the same hierarchy: compile speed first, local call-site visibility
+            second, and zero implicit behavior third.
+          </p>
+        </div>
+
+        <div class="pillars">
+          <article class="card">
+            <div class="pillar-num">01 / SPEED &amp; FOOTPRINT</div>
+            <h3>Instant, lightweight builds</h3>
+            <p>
+              A single-binary C99 compiler with flat 16-byte AST nodes, one checking walk per function, and parallel
+              native codegen via <a class="inline-link" href="https://github.com/bbodi/tinygen" target="_blank" rel="noopener"><code>tinygen</code></a>.
+              No borrow-checker solver, no LLVM. Under 50 MB peak RAM on 50k lines, so many editors and AI agents build side by side.
+            </p>
+          </article>
+          <article class="card">
+            <div class="pillar-num">02 / LOCAL TRUTH</div>
+            <h3>Every effect is greppable</h3>
+            <p>
+              You never jump to a definition to learn whether a line mutates state, hands over a handle, touches a global,
+              or asks the OS for memory. A call with no mark changes nothing (except synchronized <code>std/thread</code> primitives).
+            </p>
+          </article>
+          <article class="card">
+            <div class="pillar-num">03 / CLARITY</div>
+            <h3>Built for humans &amp; AI agents</h3>
+            <p>
+              The whole language fits in <code>doc/guide.md</code> (&lt;1,000 lines) and <code>AGENTS.md</code> (&lt;160 lines).
+              The compiler reports every error in one pass, suggests the closest name, and flags C-style habits under <code>--deny-warnings</code>.
+              <code>pomar api</code> shows each module's <code>panics:</code> and <code>cost:</code> contracts.
+            </p>
+          </article>
+        </div>
+
+        <div class="token-strip" aria-label="Greppable semantic tokens">
+          <div class="token-chip">
+            <code class="tok-set">set</code>
+            <span>Every variable or field assignment</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-mut">&amp;mut / mut</code>
+            <span>Every mutable borrow or receiver</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-own">own</code>
+            <span>Every linear resource hand-over</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-dir">#alloc</code>
+            <span>Every OS memory or thread creation</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-unsafe">#unsafe</code>
+            <span>Every FFI call, raw op, or global write</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-orelse">orelse</code>
+            <span>Every error or optional exit path</span>
+          </div>
+          <div class="token-chip">
+            <code class="tok-mod">pkg::</code> <code class="tok-type">Camel</code> <code class="tok-fn">snake</code> <code class="tok-const">CAPS</code>
+            <span>Consistent naming: <code>package::</code>, types, values &amp; constants</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive "The Whys" Deep Dive -->
+    <section class="section" id="whys">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Design &amp; The Whys</div>
+          <h2>Why pomarlang is shaped this way.</h2>
+          <p>
+            Instead of bolting safety onto C or importing a full academic type system, pomarlang picks a small set
+            of orthogonal primitives that compose cleanly. Pick a topic to see the trade-off and the code.
+          </p>
+        </div>
+
+        <div class="why-layout">
+          <div class="why-tabs" id="why-tabs" role="tablist" aria-label="Design topics"></div>
+          <div class="why-panel" id="why-panel" role="tabpanel">
+            <div class="why-panel-head">
+              <h3 id="why-title"></h3>
+              <p id="why-desc"></p>
+            </div>
+            <pre class="code-body" id="why-code"></pre>
+            <div class="why-points" id="why-points"></div>
+          </div>
+        </div>
+
+        <div class="contrast-grid">
+          <div class="card">
+            <h3>What you get</h3>
+            <ul class="contrast-list">
+              <li><span class="mark-yes">&#10003;</span><span><strong>Explicit linear <code>own</code> handles:</strong> you close <code>File</code>, <code>Conn</code>, <code>Thread</code>, or <code>mem::Temp</code> right where it executes—never hidden in a <code>defer</code>—and the compiler guarantees no branch forgets it.</span></li>
+              <li><span class="mark-yes">&#10003;</span><span><strong>Bounded memory by construction:</strong> <code>#alloc</code> isolates OS reservations to setup; hot loops run inside fixed-cap arenas and heaps.</span></li>
+              <li><span class="mark-yes">&#10003;</span><span><strong>Compile-time + debug safety net:</strong> static stack-pointer &amp; local-slice escape checks, 4&times; debug soft caps with exit reports, and <code>PROT_NONE</code> stale-pointer traps in debug builds. Release builds drop the runtime pointer checks but keep bounds and overflow checks.</span></li>
+              <li><span class="mark-yes">&#10003;</span><span><strong>Power diagnostics:</strong> <code>assert</code> prints every evaluated sub-expression; <code>#dump e</code> inspects expressions inline; checked overflow stays on in <code>--release</code>.</span></li>
+              <li><span class="mark-yes">&#10003;</span><span><strong>Batteries-included toolchain:</strong> <code>pomar build</code>, <code>test</code>, <code>fmt</code>, <code>api</code>, <code>check --watch</code>, and a native <code>pomar-lsp</code> in one repo.</span></li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>What pomarlang leaves out — on purpose</h3>
+            <ul class="contrast-list">
+              <li><span class="mark-no">&times;</span><span><strong>No hidden destructors, RAII, or <code>defer</code>:</strong> even <code>defer</code> runs implicit, invisible code out-of-order at <code>}</code>. Nothing executes behind your back at scope exit.</span></li>
+              <li><span class="mark-no">&times;</span><span><strong>No borrow checker or lifetime annotations:</strong> arenas + debug pointer-death traps keep code simple and builds instant.</span></li>
+              <li><span class="mark-no">&times;</span><span><strong>No closures or hidden allocations:</strong> <code>#block</code> handles synchronous iteration inline; callbacks take plain <code>*fn</code>.</span></li>
+              <li><span class="mark-no">&times;</span><span><strong>No methods, inheritance, or trait solvers:</strong> UFCS dot-calls (<code>x.f(y)</code> &rarr; <code>f(x, y)</code>) and first-param overloading cover dispatch cleanly.</span></li>
+              <li><span class="mark-no">&times;</span><span><strong>No build files:</strong> a folder is a project; native deps live right in the module via <code>#library</code> and <code>#c_source</code>.</span></li>
+            </ul>
+          </div>
+        </div>
+
+        <aside class="blunt-note" aria-label="The blunt take on memory safety">
+          <div class="blunt-note-kicker">The blunt truth</div>
+          <h3>Yes, you can still shoot yourself in the foot. For most projects, it's a trade-off worth making.</h3>
+          <p>
+            Without a borrow checker, you <em>can</em> still hit a bad dereference or a double-free. If you need
+            compile-time memory-safety proofs for flight software or untrusted parsers, Rust is the right tool. For most
+            other projects, pomarlang trades those proofs for fast builds, with no lifetime plumbing, no multi-gigabyte
+            workspaces and no slow incremental builds. The bugs still matter, so pomarlang makes them loud and easy to fix: full panic
+            stack traces, <code>PROT_NONE</code> stale-pointer traps naming the store and free lines, <code>--memtrace</code>,
+            power <code>assert</code>, and <code>#dump</code>.
+          </p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Why Not Other Languages -->
+    <section class="section" id="why-not">
+      <div class="container">
+        <div class="section-head" style="margin-bottom: 20px;">
+          <div class="section-kicker">Context &amp; Trade-offs</div>
+          <h2>Why build a new language instead of using&hellip;</h2>
+          <p>
+            Many languages nail one piece of this—<strong>none of them provide all three of pomarlang's priorities at the same time</strong>:
+            sub-second native compile speed, call-site obviousness (<code>&amp;mut</code> / <code>mut</code>, <code>own</code>,
+            <code>set</code>, <code>#alloc</code>, and context-free readability you can understand without jumping to definitions),
+            and zero implicit behavior with low cognitive load for humans and AI agents.
+          </p>
+        </div>
+
+        <div class="why-not-banner" aria-label="Three combined priorities">
+          <div class="why-not-pills">
+            <span class="badge badge-type">01 · Sub-second native compiles</span>
+            <span class="badge badge-const">02 · Call-site mut &amp; context-free readability</span>
+            <span class="badge badge-fn">03 · Zero implicit behavior &amp; AI-friendly clarity</span>
+          </div>
+          <button class="btn btn-sm btn-ghost" id="why-not-toggle" type="button" aria-expanded="false" aria-controls="why-not-drawer">Read per-language notes</button>
+          <a class="inline-link why-not-link" href="why-not.txt">Raw .txt &rarr;</a>
+        </div>
+        <div class="why-not-drawer" id="why-not-drawer" hidden><div class="why-not-grid" id="why-not-content"></div></div>
+      </div>
+    </section>
+
+    <!-- Speed & Targets -->
+    <section class="section" id="speed">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Speed, Memory &amp; Reach</div>
+          <h2>Fast enough to build whole-program. Light enough to run hundreds of agents at once.</h2>
+          <p>
+            Whole-program front end (parse + check) in ~29 ms and ~29 MB RSS on 50,000 lines, paired with parallel native machine-code emission through
+            <a class="inline-link" href="https://github.com/bbodi/tinygen" target="_blank" rel="noopener"><code>tinygen</code></a>—fast
+            enough for instant CLI debug builds and a real-time language server, and lean enough that parallel AI worktrees never push your machine into OOM.
+          </p>
+        </div>
+
+        <div class="bench-grid">
+          <div class="card">
+            <h3>50,000-line benchmark (24-core Linux)</h3>
+            <p>Measured on the generated benchmark in <code>bench/</code> (reproduce with <code>bench/run.sh</code>) with parallel <a class="inline-link" href="https://github.com/bbodi/tinygen" target="_blank" rel="noopener"><code>tinygen</code></a> workers and <code>mold</code>.</p>
+            <div class="bench-rows">
+              <div>
+                <div class="bench-row-top"><span>Lex &amp; Parse <code>single thread</code></span><strong>14.2 ms</strong></div>
+                <div class="bench-track"><div class="bench-fill" style="width: 29.6%"></div></div>
+              </div>
+              <div>
+                <div class="bench-row-top"><span>Type, Ownership &amp; Lint Check <code>single walk</code></span><strong>14.3 ms</strong></div>
+                <div class="bench-track"><div class="bench-fill" style="width: 29.8%"></div></div>
+              </div>
+              <div>
+                <div class="bench-row-top"><span>Native Codegen <a class="inline-link" href="https://github.com/bbodi/tinygen" target="_blank" rel="noopener"><code>tinygen, parallel</code></a></span><strong>9.6 ms</strong></div>
+                <div class="bench-track"><div class="bench-fill amber" style="width: 20.0%"></div></div>
+              </div>
+              <div>
+                <div class="bench-row-top"><span>Link <code>mold</code></span><strong>~10 ms</strong></div>
+                <div class="bench-track"><div class="bench-fill" style="width: 20.8%"></div></div>
+              </div>
+            </div>
+            <div class="bench-total">
+              <div>
+                <div style="font-weight:600">Total debug build</div>
+                <div style="font-size:0.82rem;color:var(--text-dim)"><code>--release</code> via C at <code>-O2</code> (LTO on Linux): ~4.5 s &middot; Peak RSS: <strong>48 MB</strong> (16 worker threads on 24-core Linux)</div>
+              </div>
+              <div class="bench-total-big">~48 ms</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>One language, every target</h3>
+            <p>Direct native objects in debug, C at <code>-O2</code> for release, and zero-SDK cross builds with <code>zig cc</code>.</p>
+            <div class="targets-grid">
+              <div class="target-box">
+                <strong>Linux &amp; macOS</strong>
+                <span>x64 &amp; arm64 native + DWARF traces</span>
+              </div>
+              <div class="target-box">
+                <strong>Windows x64</strong>
+                <span>MinGW UCRT or MSVC, UTF-8 args</span>
+              </div>
+              <div class="target-box">
+                <strong>WebAssembly &amp; Web</strong>
+                <span><code>--target web</code> + WebGL2 + <code>std/fetch</code></span>
+              </div>
+              <div class="target-box">
+                <strong>Android 10+</strong>
+                <span>arm64 / x64 shared libs via NDK</span>
+              </div>
+            </div>
+            <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+              <span style="font-size:0.86rem;color:var(--text-muted)">
+                Includes JSON, Regex, Unicode 16, BearSSL TLS, HTTP/1.1, immediate-mode TUI, OpenGL/WebGL2, SDL3, raylib &amp; stb.
+              </span>
+              <a class="btn btn-sm btn-ghost" href="api.html">Browse all modules &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mem-card">
+          <div class="mem-card-grid">
+            <div class="mem-copy">
+              <div class="mem-kicker">Built for parallel AI workflows</div>
+              <h3>Megabytes per build, not gigabytes per workspace.</h3>
+              <p>
+                In the age of AI coding agents, it is common to have several agents checking, building, and testing separate
+                worktrees on the same machine at once. When toolchains and language servers need multi-gigabyte workspaces and slow incremental builds,
+                parallel agents quickly hit swap or OOM kills.
+              </p>
+              <p>
+                <code>pomar</code> treats compiler memory as a first-class budget alongside speed: compact 16-byte AST nodes,
+                sparse side tables, and dropping each compilation phase's temporary memory as soon as it finishes. There is no
+                multi-gigabyte build cache on disk, and only tens of megabytes in RAM.
+              </p>
+            </div>
+            <div class="mem-table-wrap">
+              <table class="mem-table" aria-label="Measured peak compiler RSS across workloads">
+                <thead>
+                  <tr>
+                    <th>Workload</th>
+                    <th><code>pomar check</code></th>
+                    <th><code>build -j 1</code></th>
+                    <th><code>build</code> (parallel)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong><code>pomar-lsp</code></strong><span>11k LOC &middot; 32 modules</span></td>
+                    <td>6.4 MB</td>
+                    <td>10.0 MB</td>
+                    <td>19.8 MB</td>
+                  </tr>
+                  <tr>
+                    <td><strong>50k benchmark</strong><span>53k LOC &middot; 22 modules</span></td>
+                    <td>28.9 MB</td>
+                    <td>38.8 MB</td>
+                    <td>48.0 MB</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Internal desktop app</strong><span>not in <code>bench/</code> &middot; 76k LOC &middot; 240 modules</span></td>
+                    <td>27.5 MB</td>
+                    <td>53.2 MB</td>
+                    <td>75.2 MB</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="mem-footnote">
+                Peak resident memory (Linux <code>maxRSS</code>). Full native debug build of the 76k-line internal app (16 worker threads, 24-core Linux) finishes in ~92 ms under 76 MB.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Learn -->
+    <section class="section" id="learn">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Learn &amp; Explore</div>
+          <h2>Read it in an afternoon. Run it in a minute.</h2>
+          <p>Start with a runnable lesson, skim the whole language in one file, or read real programs.</p>
+        </div>
+        <div class="learn-grid">
+          <a class="card learn-card" data-github-path="tree/main/tour" href="https://github.com/bbodi/pomarlang/tree/main/tour" target="_blank" rel="noopener">
+            <h3>14-Chapter Tour</h3>
+            <p>Bite-sized runnable lessons, from values and control flow to ownership, blocks and concurrency.</p>
+          </a>
+          <a class="card learn-card" data-github-path="blob/main/doc/guide.md" href="https://github.com/bbodi/pomarlang/blob/main/doc/guide.md" target="_blank" rel="noopener">
+            <h3>Language Guide</h3>
+            <p>The entire language in under 1,000 lines. Writing with an AI agent? Its <code>AGENTS.md</code> is under 160.</p>
+          </a>
+          <a class="card learn-card" data-github-path="tree/main/examples" href="https://github.com/bbodi/pomarlang/tree/main/examples" target="_blank" rel="noopener">
+            <h3>50+ Real Examples</h3>
+            <p>27 numbered programs, 21 TUI demos, a raytracer, physics boxes, a mini Doom and an HTTP server, all in plain pomarlang.</p>
+          </a>
+          <a class="card learn-card" href="wasm/index.html">
+            <h3>Live WASM Demo</h3>
+            <p>This site compiled from pomarlang to WebAssembly + WebGL2, running right in your browser.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section class="section" id="start">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Get Started</div>
+          <h2>Zero build files. Everything in one binary.</h2>
+          <p>Build, run, test, format, watch, cross-compile, and query module APIs from one CLI.</p>
+        </div>
+
+        <div class="download-grid">
+          <a class="card learn-card download-card" data-github-path="releases/latest" href="https://github.com/bbodi/pomarlang/releases/latest" target="_blank" rel="noopener">
+            <div class="download-head">
+              <h3>Linux</h3>
+              <span class="download-arch">x64 &middot; arm64</span>
+            </div>
+            <p>Prebuilt <code>.tar.gz</code> archives (glibc 2.28+) on GitHub Releases, or install with <code>install.sh</code> below.</p>
+            <span class="download-cta">GitHub Releases &rarr;</span>
+          </a>
+          <a class="card learn-card download-card" data-github-path="releases/latest" href="https://github.com/bbodi/pomarlang/releases/latest" target="_blank" rel="noopener">
+            <div class="download-head">
+              <h3>macOS</h3>
+              <span class="download-arch">arm64 &middot; x64</span>
+            </div>
+            <p>Prebuilt <code>.tar.gz</code> archives (macOS 13+) on GitHub Releases, or install with <code>install.sh</code> below.</p>
+            <span class="download-cta">GitHub Releases &rarr;</span>
+          </a>
+          <a class="card learn-card download-card" data-github-path="releases/latest" href="https://github.com/bbodi/pomarlang/releases/latest" target="_blank" rel="noopener">
+            <div class="download-head">
+              <h3>Windows</h3>
+              <span class="download-arch">x64</span>
+            </div>
+            <p>Prebuilt <code>.zip</code> archive on GitHub Releases. Unpack, add <code>bin\</code> to <code>PATH</code>, and run with MSVC <code>vsenv.bat</code>.</p>
+            <span class="download-cta">GitHub Releases &rarr;</span>
+          </a>
+        </div>
+
+        <div class="install-box">
+          <div class="code-window copy-wrap">
+            <div class="code-bar">
+              <span class="code-file"><span class="dots"><span></span><span></span><span></span></span>hello.pmr &mdash; your first program</span>
+            </div>
+            <button class="copy-btn" data-copy="hello" type="button">Copy</button>
+            <pre class="code-body" id="cmd-hello" data-lang="pomar">fn main() {
+    let mut nums = [4]int[5, 3, 8, 1]
+    mut nums.sort()
+    println("sorted: ", nums)
+}</pre>
+          </div>
+
+          <div class="code-window copy-wrap">
+            <div class="code-bar">
+              <span class="code-file"><span class="dots"><span></span><span></span><span></span></span>install / build from source</span>
+            </div>
+            <button class="copy-btn" data-copy="install" type="button">Copy</button>
+            <pre class="code-body" id="cmd-install"># Linux &amp; macOS prebuilt release (installs pomar &amp; pomar-lsp into ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/bbodi/pomarlang/main/install.sh | sh
+pomar doctor   # checks toolchain &amp; runs a hello build
+
+# Windows x64 prebuilt release (requires Visual Studio Build Tools / MSVC):
+# Download pomar-*-windows-x64.zip from https://github.com/bbodi/pomarlang/releases/latest
+# Unpack, add its bin\ folder to PATH, then in a terminal:
+call vsenv.bat
+pomar doctor
+
+# Requires a C compiler: build-essential / gcc (Linux), xcode-select --install (macOS),
+# or MSVC Build Tools (Windows). If pomar is not found on Unix, add ~/.local/bin to PATH.
+
+# Or build from source (requires a C99 compiler)
+git clone https://github.com/bbodi/pomarlang
+git clone https://github.com/bbodi/tinygen
+cd pomarlang &amp;&amp; make           # Linux &amp; macOS (on Windows: build.bat ..\tinygen)</pre>
+          </div>
+
+          <div class="code-window copy-wrap">
+            <div class="code-bar">
+              <span class="code-file"><span class="dots"><span></span><span></span><span></span></span>daily workflow</span>
+            </div>
+            <button class="copy-btn" data-copy="workflow" type="button">Copy</button>
+            <pre class="code-body" id="cmd-workflow">pomar doctor                          # check toolchain &amp; run hello build
+pomar build .                         # build project folder (no build file)
+pomar run . -- --port 8080            # build and run with args
+pomar check . --watch --deny-warnings # live check on every save
+pomar test .                          # Go-style *_test.pmr in isolated procs
+pomar fmt .                           # zero-config formatter (verified round-trip)
+pomar api std/os read_file            # signature, doc, panics: &amp; cost:</pre>
+          </div>
+
+          <div class="code-window copy-wrap">
+            <div class="code-bar">
+              <span class="code-file"><span class="dots"><span></span><span></span><span></span></span>release &amp; targets</span>
+            </div>
+            <button class="copy-btn" data-copy="targets" type="button">Copy</button>
+            <pre class="code-body" id="cmd-targets">pomar build . --release                  # C backend at -O2 + LTO (checked math on)
+pomar build . --release --stack-trace    # panics print the call chain in release too
+pomar build . --release --unchecked      # opt-in wrapping math &amp; truncating casts
+pomar build . --memtrace                 # trace every alloc/free/reset + leak scan
+pomar build . --target macos-arm64       # cross-compile with zig cc
+pomar build . --target web -o dist/      # index.html + pomar.js + wasm + WebGL2</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>pomarlang</strong> &mdash; Small systems language with explicit memory &amp; linear resources. Released under the zlib license.
+      </div>
+      <div class="footer-links">
+        <a data-github-path="tree/main/tour" href="https://github.com/bbodi/pomarlang/tree/main/tour" target="_blank" rel="noopener">Tour</a>
+        <a data-github-path="blob/main/doc/guide.md" href="https://github.com/bbodi/pomarlang/blob/main/doc/guide.md" target="_blank" rel="noopener">Guide</a>
+        <a data-github-path="tree/main/examples" href="https://github.com/bbodi/pomarlang/tree/main/examples" target="_blank" rel="noopener">Examples</a>
+        <a href="api.html">API Docs</a>
+        <a href="wasm/index.html">WASM Demo</a>
+        <a data-github-path="releases/latest" href="https://github.com/bbodi/pomarlang/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a data-github-path="blob/main/CHANGELOG.md" href="https://github.com/bbodi/pomarlang/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+        <a data-github-link href="https://github.com/bbodi/pomarlang" target="_blank" rel="noopener">GitHub</a>
+        <a data-github-path="blob/main/LICENSE" href="https://github.com/bbodi/pomarlang/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/highlight.js"></script>
+  <script src="assets/main.js"></script>
+</body>
+</html>

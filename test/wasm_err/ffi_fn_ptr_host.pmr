@@ -1,0 +1,6 @@
+// Under --target wasm a function pointer is a table index: a host import cannot take or return one.
+extern fn host_sort(cmp: *#unsafe fn(i32) -> i32)                                 // error: *#unsafe fn(i32) -> i32 can't cross to host_sort under --target wasm
+extern fn host_find() -> ?*#unsafe fn(i32) -> i32                                 // error: ?*#unsafe fn(i32) -> i32 can't cross to host_find under --target wasm
+#export fn take_cb(cb: *#unsafe fn(i32) -> i32) -> i32 { return #unsafe cb(1) }   // error: can't cross on #export take_cb under --target wasm
+
+fn main() {}

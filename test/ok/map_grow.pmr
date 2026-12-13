@@ -1,0 +1,27 @@
+// Explicit Map growth preserves entries for integer and string keys.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let squares = {
+        let mut table = Map[int, int].with_cap(&mut memory, 2)
+        mut table.grow(&mut memory, 128)
+        for i in 0..100 { put(&mut table, &mut memory, i, i * i) }
+        println("len ", table.len(), " cap ", table.cap())
+        for i in 0..50 { let _ = remove(&mut table, i * 2) }
+        for i in 0..100 { put(&mut table, &mut memory, i, i + 1) }
+        table
+    }
+    let mut ok = true
+    for i in 0..100 {
+        if (squares.get(i) orelse -1) != (i + 1) {
+            set ok = false
+        }
+    }
+    println("len ", squares.len(), " all there ", ok)
+    let mut counts = Map[Str, int].with_cap(&mut memory, 0)
+    mut counts.grow(&mut memory, 32)
+    set counts["a"] = 1
+    for i in 0..30 { set counts[fmt(&mut memory, "k", i)] = i }
+    set counts["a"] += 10
+    println("len ", counts.len(), " a ", counts["a"], " k29 ", counts["k29"], " has k30 ", counts.has("k30"))
+}

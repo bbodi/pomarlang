@@ -1,0 +1,29 @@
+// A busy application polls once between units of work.
+import "std/os"
+import "std/tui"
+
+#alloc fn main() {
+    let mut setup   = #alloc mem::Arena.create(4 * mem::MB, name = "poll terminal")
+    let mut storage = mut setup.allocator()
+    // Let Frame read the keys itself. Catch-up also reads pending input during show.
+    let own terminal = tui::Terminal.open(&mut storage, max_width = 80, max_height = 24, catch_up = false) orelse panic(
+        "cannot open terminal",
+    )
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "poll frame")
+    let mut memory = mut arena.allocator()
+    let mut ticks  = 0
+    let mut moved  = false
+    loop {
+        mut arena.free_all()
+        let mut frame = tui::Frame(&mut memory, &mut terminal, wait = some(0.0))
+        if tui::pressed(&mut frame, tui::Key.Q) then break
+        if tui::pressed(&mut frame, tui::Key.Down) {
+            set moved = true
+        }
+        tui::text(&mut frame, frame.area, if moved then "Moved" else if ticks > 0 then "Polling" else "Starting")
+        tui::show(&mut frame)
+        set ticks += 1
+        os::sleep(0.01)
+    }
+    tui::close(own terminal)
+}

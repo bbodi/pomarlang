@@ -1,0 +1,19 @@
+// fn Type.name: what may be declared on a type, and how it is called.
+import "lib/type_fn_lib" as tl
+
+struct P { x: int }
+fn P.zero  ()     -> P   { return P(x = 0) }
+fn P.zero  ()     -> P   { return P(x = 1) }   // error: P.zero already declared
+fn P.sum   (p: P) -> int { return p.x }        // error: fn P.sum returns int: a function declared on a type makes one
+fn Q.make  ()     -> int { return 1 }          // error: fn Q.make: Q is not a type declared in this module
+fn Str.mine()     -> Str { return "" }         // error: fn Str.mine: Str is not a type declared in this module
+
+fn main() {
+    let p = P.zero()
+    let a = zero()              // error: unknown function zero, it is declared on P: write P.zero(...)
+    let b = p.zero()            // error: it is declared on P: write P.zero(...)
+    let c = P.zreo()            // error: P has no function zreo in type_fn, did you mean zero?
+    let d = tl::origin()        // error: tl has no function origin, it is declared on Spot: write tl::Spot.origin(...)
+    let e = tl::Spot.orign()    // error: Spot has no function orign in tl, did you mean origin?
+    let f = tl::Spot.hidden()   // error: Spot.hidden is private to module tl
+}

@@ -1,0 +1,40 @@
+struct View[T, m] { p: *m T }
+
+fn at[T, m](xs: *m Array[T], i: int) -> *m T { return &m xs[i] }
+
+// a write through *m: fine in the mut instance, an error naming the ro one
+fn zero[T, m](xs: *m Array[T]) {
+    let mut p = &m xs[0]
+    set *p = 0   // error: read-only: p is a *int, which cannot be written through; take a *mut
+}
+
+fn pairs[A, B, m, n](xs: *m Array[A], ys: *n Array[B], body: #block(i: int, a: *m A, b: *n B)) {
+    for i in 0..min(xs.len(), ys.len()) { body(i, &m xs[i], &n ys[i]) }
+}
+
+fn both[T, m](a: *m Array[T], b: *m Array[T]) {}
+
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(mem::MB)
+    let mut al    = mut arena.allocator()
+    let mut xs    = Array[int].with_len(&mut al, 3)
+    let mut ys    = Array[int].with_len(&mut al, 3)
+    zero(&mut xs)
+    zero(xs)
+    let p  = at(xs, 0)
+    set *p = 1                                              // error: read-only: p needs mut to write through it
+    let mut q = at(xs, 0)
+    set *q = 1                                              // error: read-only: q is a *int, which cannot be written through; take a *mut
+    for i, a, mut b in pairs(&mut xs, &ys) { set *b = 1 }   // error: read-only: b is a *int, which cannot be written through; take a *mut
+    for i, a, b in pairs(&mut xs, &ys) { set *a = 1 }       // error: read-only: a needs mut to write through it
+    let v: View[int, int] = View(p = &xs[0])                // error: m is a mutability parameter of View: write mut or ro, not int
+    let w: View[mut, ro]  = View(p = &xs[0])                // error: T is a type parameter of View: mut is a mutability, not a type
+    let r                 = at[int, int](xs, 0)             // error: m is a mutability parameter of at: write mut or ro, not int
+    let s                 = at[mut, ro](xs, 0)              // error: T is a type parameter of at: mut is a mutability, not a type
+    both(&mut xs, ys)                                       // error: m is mut for one argument and read-only for another: mark both with mut, or neither
+    // no error: both takes *mut Array[int]
+    let a: Array[mut] = []                                  // error: mut is a mutability argument, not a type
+    let z: View[int]  = View(p = &xs[0])                    // a trailing mutability left out is ro: View[int, ro]
+}
+// The write in zero fails in its ro instance only, and the error says which one.
+// error: in zero[int, ro], instantiated here

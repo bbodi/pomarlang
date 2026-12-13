@@ -1,0 +1,1863 @@
+// Regular expressions in RE2 syntax. It is a port of the engine in mujs (Tor Andersson's regexp.c, ISC license,
+// notice below).
+// `import "std/regex"`.
+//
+//     let re = regex::Regex.compile(mut allocator, "\\b(\\w+)=(\\d+)") orelse e { panic(e.why, " at ", e.at) }
+//     if let m = re.find(mut allocator, line) { line.slice(m.start, m.end) }
+//     for m in regex::matches(&re, mut allocator, line) { }          // every match, left to right, no Array
+//     let caps = re.captures(mut allocator, line) orelse return      // 2 offsets per group, group 0 the whole match
+//     re.group(&caps, line, 1)                        // ?Str: none when the group took no part
+//     re.replace_all(mut allocator, line, "$2=$1")                   // $1, ${1}, ${name}, $$ for a dollar
+//     re.find_all(mut allocator, line)  re.is_match(mut allocator, line)  regex::quote(mut allocator, "1+1")  re.literal_prefix()
+//
+// The syntax is RE2's:
+// - literals, and . for any character (a newline only with the s flag)
+// - classes such as [a-z] and [^0-9], with \d \s \w \D \S \W and [[:alpha:]]-style names inside them
+// - groups ( ), (?: ), (?P<name> ) and (?<name> ), and alternation with |
+// - repeats * + ? {n} {n,} {n,m}, each made lazy by a trailing ?
+// - anchors ^ and $ (at every line with the m flag), \A \z \b \B
+// - flags (?imsU) and (?i:re), where a - turns a flag off
+// - escapes \n \t \r \f \v \a \xHH \x{H...} and any escaped symbol
+// A { that does not start a repeat is a literal, as in RE2.
+// Beyond RE2, the mujs engine adds lookahead (?= ) and (?! ), back-references \1 to \99, \uHHHH and \cX.
+// Not supported: lookbehind, \p{..} Unicode classes and \Q..\E.
+//
+// Matching is leftmost-first like Go, Perl and JS: the first alternative that leads to a match wins, not the
+// longest one. The text is UTF-8 and is matched by code point, and a bad byte counts as one U+FFFD.
+// Offsets are in bytes.
+// \d \s \w and \b match ASCII only, as in RE2. (?i) folds case with Unicode's simple mapping (std/unicode).
+// The matcher backtracks with a stack of its own, so a long line does not use native stack. A search that takes
+// more than MAX_STEPS steps, as (x+x+)+y does on a long line, gives up and reports no match.
+//
+// A Regex is plain data and read-only once compiled. Compiling and matching take the allocator explicitly.
+// A search frees its work buffers when the allocator is a heap. In an arena they stay until you reset the arena.
+
+// The matcher is ported from mujs's regexp.c, under this notice:
+//
+// ISC License
+//
+// Copyright (c) 2013, 2017 Artifex Software
+//
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+// REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+// AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+// INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+// LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+// OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+// PERFORMANCE OF THIS SOFTWARE.
+
+import "std/utf8"
+import "std/unicode"
+
+// The step limit of one search (find, find_at, captures and so on). Past it the search gives up and reports no match.
+pub let MAX_STEPS = 4000000
+
+// The error for a pattern that does not compile: at is the byte offset in the pattern where it went wrong, and why
+// says the reason.
+pub error BadRegex { at: int, why: Str }
+
+// A match: the bytes start..end of the text that was searched, as byte offsets.
+pub struct Match { pub start: int, pub end: int }
+
+// The literal text that every match begins with, and whether a match is exactly that literal.
+pub struct Prefix { pub lit: Str, pub complete: bool }
+
+// A compiled pattern. Free it with free. Inside, the program is a flat array of instructions, and the ranges of
+// all character classes are kept as pairs in one array.
+pub struct Regex {
+    prog:     Array[Inst],
+    sets:     Array[CharSet],
+    spans:    Array[u32],
+    names:    Array[Str],
+    nsub:     int,
+    nslots:   int,
+    prefix:   Str,
+    complete: bool,
+    anchored: bool,
+}
+
+// ---- limits and flags ----
+
+let MAX_REPEAT = 1000
+let INF        = 1001
+let MAX_PROG   = 32768
+let MAX_NEST   = 1000
+
+let FOLD  = 1
+let DOTNL = 2
+let MULTI = 4
+let LAZY  = 8
+
+// no code point: the end of the pattern
+let NO_CH: u32 = 0xFFFFFFFF
+
+// lexer tokens past the byte values; operators are their own byte ('|', '*', ...)
+let T_EOF    = -1
+let T_CHAR   = 256
+let T_CLASS  = 257
+let T_NCLASS = 258
+let T_NC     = 259
+let T_FLAGS  = 260
+let T_PLA    = 261
+let T_NLA    = 262
+let T_WORD   = 263
+let T_NWORD  = 264
+let T_REF    = 265
+let T_COUNT  = 266
+let T_BOT    = 267
+let T_EOT    = 268
+
+// run results besides an end offset
+let NO_MATCH = -1
+let TOO_LONG = -2
+
+// ---- parse tree and program ----
+
+enum Kind { Cat, Alt, Rep, Bol, Eol, Word, NWord, Par, Pla, Nla, Any, Char, Class, NClass, Ref }
+
+// flag: lazy for Rep, fold for Char, Class, NClass and Ref, newline for Any, multi-line for Bol and Eol. m..n is a
+// repeat's range; n is also the group of Par and Ref and the set of Class and NClass. x and y are the
+// children, -1 for none.
+struct Node { kind: Kind, flag: bool, min_repeat: int, max_repeat: int, code_point: u32, x: int, y: int }
+
+enum Op {
+    Match,
+    Jump,
+    Split,
+    Pla,
+    Nla,
+    Any,
+    AnyNL,
+    Char,
+    Class,
+    NClass,
+    Ref,
+    Bol,
+    Eol,
+    MBol,
+    MEol,
+    Word,
+    NWord,
+    Save,
+    Mark,
+    Check,
+}
+
+// n is the slot of Save, Mark and Check, the set of Class and NClass, the group of Ref. x and y are jump
+// targets: Split tries x first, Pla and Nla run x as a sub-program and continue at y.
+struct Inst { opcode: Op, flag: bool, operand: int, code_point: u32, x: int, y: int }
+
+// A character class: the ranges spans[from..to], in pairs lo, hi.
+struct CharSet { from: int, end: int }
+
+// An Array whose size comes from the input: a full allocator is an error, not a panic.
+fn checked_array[T](allocator: *mut mem::Allocator, cap: int) -> Array[T] | BadRegex {
+    return Array[T].try_with_cap(mut allocator, cap) orelse BadRegex(
+        at  = 0,
+        why = "expression does not fit in the allocator",
+    )
+}
+
+fn keep_checked[T](allocator: *mut mem::Allocator, a: *mut Array[T], value: T) -> Nothing | BadRegex {
+    if a.len() == a.cap() {
+        if a.cap() > 4611686018427387903 {
+            return BadRegex(at = 0, why = "expression does not fit in the allocator")
+        }
+        let mut next = checked_array[T](mut allocator, max(8, a.cap() * 2)) orelse return
+        for x in *a { mut next.push(mut allocator, x) }
+        mut a.clear()
+        (*a).free(mut allocator)
+        set *a = next
+    }
+    mut a.push(mut allocator, value)
+}
+
+struct Parser {
+    allocator:   *mut mem::Allocator,
+    src:         Str,
+    pos:         int,
+    at:          int,
+    look:        int,
+    code_point:  u32,
+    class_index: int,
+    min:         int,
+    max:         int,
+    flags_on:    int,
+    off:         int,
+    gname:       Str,
+    flags:       int,
+    depth:       int,
+    nsub:        int,
+    nodes:       Array[Node],
+    sets:        Array[CharSet],
+    spans:       Array[u32],
+    names:       Array[Str],
+    closed:      Array[bool],
+}
+
+fn bad(parser: *Parser, why: Str) -> BadRegex { return BadRegex(at = parser.at, why = why) }
+
+fn ascii_lower(letter: u32) -> u32 {
+    if (letter >= c'A') and (letter <= c'Z') then return letter + 32
+    return letter
+}
+
+fn is_word(b: u8) -> bool {
+    return (b == c'_') or is_alnum(b)
+}
+
+// The letter c stands for ignoring case, the same for every member of a case family: s, S and the long s
+// share one, so do k, K and the Kelvin sign, and the three sigmas. The Turkish dotted I and dotless i keep
+// their own, as in Unicode's simple case folding and Go.
+fn fold_key(code_point: u32) -> u32 {
+    if code_point < 0x80 {
+        if (code_point >= c'A') and (code_point <= c'Z') then return code_point + 32
+        return code_point
+    }
+    if (code_point == 0x130) or (code_point == 0x131) then return code_point
+    return unicode::lower(unicode::upper(code_point))
+}
+
+fn fold_eq(a: u32, b: u32) -> bool { return (a == b) or (fold_key(a) == fold_key(b)) }
+
+// the last code point std/unicode gives a case to
+let LAST_CASED: u32 = 0x1E943
+
+fn hex_val(b: u8) -> int {
+    if is_digit(b) then return int(b) - c'0'
+    if (b >= c'a') and (b <= c'f') then return (int(b) - c'a') + 10
+    if (b >= c'A') and (b <= c'F') then return (int(b) - c'A') + 10
+    return -1
+}
+
+// the code point at byte i, with an ASCII fast path
+fn rune_at(text: Str, offset: int) -> utf8::Decoded {
+    let b = text.as_bytes()[offset]
+    if b < 0x80 then return utf8::Decoded(code_point = u32(b), size = 1)
+    return utf8::decode(text, offset)
+}
+
+// the bytes the code point at i takes
+fn width(text: Str, offset: int) -> int {
+    if text.as_bytes()[offset] < 0x80 then return 1
+    return utf8::decode(text, offset).size
+}
+
+// ---- lexer ----
+
+// k hex digits at p.pos as one value; -1 when one is missing or not hex
+fn hex_digits(parser: *mut Parser, digit_count: int) -> int {
+    let mut value = 0
+    for _ in 0..digit_count {
+        if parser.pos >= parser.src.len() then return -1
+        let h = hex_val(parser.src.as_bytes()[parser.pos])
+        if h < 0 then return -1
+        set value = (value * 16) + h
+        set parser.pos += 1
+    }
+    return value
+}
+
+// The next code point of the pattern into p.ch, NO_CH at the end. 0: a plain one; 1: an escaped letter,
+// digit or symbol that may mean something (\d, \b, \1, \.); 2: an escaped value that is only a literal
+// (\n, \x41).
+fn next_rune(parser: *mut Parser) -> int | BadRegex {
+    let length = parser.src.len()
+    if parser.pos >= length {
+        set parser.code_point = NO_CH
+        return 0
+    }
+    let decoded = rune_at(parser.src, parser.pos)
+    set parser.pos += decoded.size
+    set parser.code_point = decoded.code_point
+    if decoded.code_point != c'\\' then return 0
+    if parser.pos >= length then return bad(parser, "trailing backslash at end of expression")
+    let escaped = rune_at(parser.src, parser.pos)
+    set parser.pos += escaped.size
+    let code_point        = escaped.code_point
+    set parser.code_point = code_point
+    if code_point == {
+        c'a' => {
+            set parser.code_point = c'\x07'
+            return 2
+        }
+        c'f' => {
+            set parser.code_point = c'\x0c'
+            return 2
+        }
+        c'n' => {
+            set parser.code_point = c'\n'
+            return 2
+        }
+        c'r' => {
+            set parser.code_point = c'\r'
+            return 2
+        }
+        c't' => {
+            set parser.code_point = c'\t'
+            return 2
+        }
+        c'v' => {
+            set parser.code_point = c'\x0b'
+            return 2
+        }
+        c'c' => {
+            if parser.pos >= length then return bad(parser, "invalid escape sequence")
+            set parser.code_point = u32(parser.src.as_bytes()[parser.pos] & 31)
+            set parser.pos += 1
+            return 2
+        }
+        c'x' => {
+            if (parser.pos < length) and (parser.src.as_bytes()[parser.pos] == c'{') {
+                // \x{10FFFF}
+                set parser.pos += 1
+                let mut value  = 0
+                let mut digits = 0
+                loop {
+                    if parser.pos >= length then return bad(parser, "invalid escape sequence")
+                    let b = parser.src.as_bytes()[parser.pos]
+                    set parser.pos += 1
+                    if b == c'}' then break
+                    let h = hex_val(b)
+                    if h < 0 then return bad(parser, "invalid escape sequence")
+                    set value = (value * 16) + h
+                    set digits += 1
+                    if value > 0x10FFFF then return bad(parser, "invalid escape sequence")
+                }
+                if digits == 0 then return bad(parser, "invalid escape sequence")
+                set parser.code_point = #cast(u32, value)
+                return 2
+            }
+            let value = hex_digits(mut parser, 2)
+            if value < 0 then return bad(parser, "invalid escape sequence")
+            set parser.code_point = #cast(u32, value)
+            return 2
+        }
+        c'u' => {
+            let value = hex_digits(mut parser, 4)
+            if value < 0 then return bad(parser, "invalid escape sequence")
+            set parser.code_point = #cast(u32, value)
+            return 2
+        }
+        c'p', c'P' => return bad(parser, "unicode classes \\p are not supported")
+        else       => {}
+    }
+    // letters with a meaning; any other letter is an error, any other symbol stands for itself
+    if (code_point < 128) and has_byte("AbBdDsSwWz", #cast(u8, code_point)) then return 1
+    if (code_point >= c'0') and (code_point <= c'9') then return 1
+    if (code_point < 128) and has_byte("^$\\.*+?()[]{}|-", #cast(u8, code_point)) then return 1
+    if ((code_point >= c'A') and (code_point <= c'Z')) or
+        ((code_point >= c'a') and (code_point <= c'z')) or
+        (code_point == c'_') {
+        return bad(parser, "invalid escape sequence")
+    }
+    return 0
+}
+
+fn has_byte(members: Str, b: u8) -> bool {
+    for member in members.as_bytes() { if member == b then return true }
+    return false
+}
+
+// a new empty class, made current
+fn new_set(parser: *mut Parser) -> Nothing | BadRegex {
+    keep_checked(mut parser.allocator, &mut parser.sets, CharSet(
+        from = parser.spans.len(),
+        end  = parser.spans.len(),
+    )) orelse return
+    set parser.class_index = parser.sets.len() - 1
+}
+
+// adds lo..hi to the current class, which is always the last one
+fn add_range(parser: *mut Parser, low: u32, high: u32) -> Nothing | BadRegex {
+    keep_checked(mut parser.allocator, &mut parser.spans, low)  orelse return
+    keep_checked(mut parser.allocator, &mut parser.spans, high) orelse return
+    set parser.sets[parser.class_index].end = parser.spans.len()
+}
+
+// the ranges of a named class, ascending; none for an unknown name
+fn named_ranges(name: Str) -> ?Array[u32] {
+    if name == {
+        "alnum"      => return some([48, 57, 65, 90, 97, 122])
+        "alpha"      => return some([65, 90, 97, 122])
+        "ascii"      => return some([0, 127])
+        "blank"      => return some([9, 9, 32, 32])
+        "cntrl"      => return some([0, 31, 127, 127])
+        "digit"      => return some([48, 57])
+        "graph"      => return some([33, 126])
+        "lower"      => return some([97, 122])
+        "print"      => return some([32, 126])
+        "punct"      => return some([33, 47, 58, 64, 91, 96, 123, 126])
+        "space"      => return some([9, 13, 32, 32])
+        "upper"      => return some([65, 90])
+        "word"       => return some([48, 57, 65, 90, 95, 95, 97, 122])
+        "xdigit"     => return some([48, 57, 65, 70, 97, 102])
+        "perl_space" => return some([9, 10, 12, 13, 32, 32])
+        else         => return none
+    }
+}
+
+// the class \d, \s or \w for its letter, ignoring case
+fn perl_name(letter: u32) -> Str {
+    let lowered = ascii_lower(letter)
+    if lowered == c'd' then return "digit"
+    if lowered == c's' then return "perl_space"
+    return "word"
+}
+
+// adds the named ranges to the current class, or every code point outside them
+fn add_named(parser: *mut Parser, name: Str, neg: bool) -> Nothing | BadRegex {
+    let r = named_ranges(name) orelse return bad(parser, "unknown class name")   // callers check has_name first
+    if not neg {
+        let mut index = 0
+        while index < r.len() {
+            add_range(mut parser, r[index], r[index + 1]) orelse return
+            set index += 2
+        }
+        return
+    }
+    let mut low: u32 = 0
+    let mut index    = 0
+    while index < r.len() {
+        if r[index] > low {
+            add_range(mut parser, low, r[index] - 1) orelse return
+        }
+        set low = r[index + 1] + 1
+        set index += 2
+    }
+    add_range(mut parser, low, utf8::MAX_CP) orelse return
+}
+
+// For (?i): adds the fold key of every member to class k, which must be the last class, as sorted ranges.
+fn fold_set(parser: *mut Parser, set_index: int) -> Nothing | BadRegex {
+    let keys = {
+        let mut keys = checked_array[u32](mut parser.allocator, 64) orelse return
+        let range_end = parser.sets[set_index].end
+        let mut span_index = parser.sets[set_index].from
+        while span_index < range_end {
+            let high = min(parser.spans[span_index + 1], LAST_CASED)
+            let mut code_point = parser.spans[span_index]
+            while code_point <= high {
+                let folded = fold_key(code_point)
+                if folded != code_point {
+                    keep_checked(mut parser.allocator, &mut keys, folded) orelse return
+                }
+                set code_point += 1
+            }
+            set span_index += 2
+        }
+        mut keys.sort()
+        keys
+    }
+    let mut key_index = 0
+    while key_index < keys.len() {
+        let low = keys[key_index]
+        let mut last = low
+        while ((key_index + 1) < keys.len()) and (keys[key_index + 1] <= (last + 1)) {
+            set key_index += 1
+            set last = keys[key_index]
+        }
+        add_range(mut parser, low, last) orelse return
+        set key_index += 1
+    }
+    keys.free(mut parser.allocator)
+}
+
+// A class after its [. Ranges, single code points, \d-style and [:name:]-style classes; a ] right after
+// the [ or [^ is a literal, so is a - at either end.
+fn lex_class(parser: *mut Parser) -> int | BadRegex {
+    new_set(mut parser) orelse return
+    let mut escape_kind = next_rune(mut parser) orelse return
+    let negated = (escape_kind == 0) and (parser.code_point == c'^')
+    if negated {
+        set escape_kind = next_rune(mut parser) orelse return
+    }
+    let kind = if negated then T_NCLASS else T_CLASS
+    let mut first     = true
+    let mut have_save = false
+    let mut have_dash = false
+    let mut save: u32 = 0
+    loop {
+        if (escape_kind == 0) and (parser.code_point == NO_CH) then return bad(parser, "missing closing ]")
+        if (escape_kind == 0) and (parser.code_point == c']') and (not first) then break
+        let posix = (escape_kind == 0) and
+            (parser.code_point == c'[') and
+            (parser.pos < parser.src.len()) and
+            (parser.src.as_bytes()[parser.pos] == c':')
+        let name_end = {
+            let mut name_end = -1
+            if posix {
+                // [:name:] or [:^name:]
+                let mut colon_at = parser.pos + 1
+                while (colon_at + 1) < parser.src.len() {
+                    if (parser.src.as_bytes()[colon_at] == c':') and (parser.src.as_bytes()[colon_at + 1] == c']') {
+                        set name_end = colon_at
+                        break
+                    }
+                    set colon_at += 1
+                }
+            }
+            name_end
+        }
+        if name_end >= 0 {
+            let mut from = parser.pos + 1
+            let neg = parser.src.as_bytes()[from] == c'^'
+            if neg {
+                set from += 1
+            }
+            let name = parser.src.slice(from, name_end)
+            if not has_name(name) then return bad(parser, "invalid character class range")
+            flush(mut parser, have_save, have_dash, save) orelse return
+            add_named(mut parser, name, neg)              orelse return
+            set have_save  = false
+            set have_dash  = false
+            set parser.pos = name_end + 2
+        } else if (escape_kind == 0) and (parser.code_point == c'-') and (not first) {
+            if have_save {
+                if have_dash {
+                    if save > c'-' then return bad(parser, "invalid character class range")
+                    add_range(mut parser, save, 45) orelse return
+                    set have_save = false
+                    set have_dash = false
+                } else {
+                    set have_dash = true
+                }
+            } else {
+                set save      = c'-'
+                set have_save = true
+            }
+        } else if (escape_kind == 1) and has_byte("DSWdsw", #cast(u8, parser.code_point)) {
+            flush(mut parser, have_save, have_dash, save) orelse return
+            let upper = (parser.code_point >= c'A') and (parser.code_point <= c'Z')
+            add_named(mut parser, perl_name(parser.code_point), upper) orelse return
+            set have_save = false
+            set have_dash = false
+        } else {
+            let code_point = if (escape_kind == 1) and (parser.code_point == c'b') {
+                8
+            } else if (escape_kind == 1) and (parser.code_point == c'0') {
+                0
+            } else {
+                parser.code_point
+            }
+            if have_save {
+                if have_dash {
+                    if save > code_point then return bad(parser, "invalid character class range")
+                    add_range(mut parser, save, code_point) orelse return
+                    set have_save = false
+                    set have_dash = false
+                } else {
+                    add_range(mut parser, save, save) orelse return
+                    set save = code_point
+                }
+            } else {
+                set save      = code_point
+                set have_save = true
+            }
+        }
+        set first       = false
+        set escape_kind = next_rune(mut parser) orelse return
+    }
+    flush(mut parser, have_save, have_dash, save) orelse return
+    return kind
+}
+
+// whether name is a [:name:] class; perl_space is \s, not a name a pattern can write
+fn has_name(name: Str) -> bool {
+    if name == "perl_space" then return false
+    if let _ = named_ranges(name) { return true }
+    return false
+}
+
+// a pending code point, and a pending - after it, become literals
+fn flush(parser: *mut Parser, have_save: bool, have_dash: bool, save: u32) -> Nothing | BadRegex {
+    if have_save {
+        add_range(mut parser, save, save) orelse return
+        if have_dash {
+            add_range(mut parser, 45, 45) orelse return
+        }
+    }
+}
+
+// The digits of {n}, {n,} or {n,m} after the {, into p.min and p.max. false, consuming nothing, when the
+// text is not a repeat: then the { is a literal.
+fn lex_count(parser: *mut Parser) -> bool | BadRegex {
+    let text = parser.src
+    let low  = Digits.scan(text, parser.pos)
+    if low.count == 0 then return false
+    let comma = (low.stop < text.len()) and (text.as_bytes()[low.stop] == c',')
+    // after a comma: the upper bound, or none (INF) when no digits follow
+    let high = if comma then Digits.scan(text, low.stop + 1) else Digits(value = low.value, count = 0, stop = low.stop)
+    let max  = if not comma then low.value else if high.count > 0 then high.value else INF
+    if (high.stop >= text.len()) or (text.as_bytes()[high.stop] != c'}') then return false
+    set parser.pos = high.stop + 1
+    if (low.value > MAX_REPEAT) or ((max != INF) and (max > MAX_REPEAT)) or (max < low.value) {
+        return bad(parser, "invalid repeat count")
+    }
+    set parser.min = low.value
+    set parser.max = max
+    return true
+}
+
+// the decimal number at from in text, its digits counted and the place after them; the value stops growing past MAX_REPEAT
+struct Digits { value: int, count: int, stop: int }
+
+fn Digits.scan(text: Str, from: int) -> Digits {
+    let mut cursor = from
+    let mut value  = 0
+    let mut count  = 0
+    while (cursor < text.len()) and is_digit(text.as_bytes()[cursor]) {
+        if value <= MAX_REPEAT {
+            set value = (value * c'\n') + (int(text.as_bytes()[cursor]) - c'0')
+        }
+        set cursor += 1
+        set count  += 1
+    }
+    return Digits(value = value, count = count, stop = cursor)
+}
+
+// After a (: a plain group, (?:, (?=, (?!, a named group, or flags (?i) and (?i:.
+fn lex_group(parser: *mut Parser) -> int | BadRegex {
+    let text         = parser.src
+    let length       = text.len()
+    set parser.gname = ""
+    if (parser.pos >= length) or (text.as_bytes()[parser.pos] != c'?') then return c'('
+    if (parser.pos + 1) >= length then return bad(parser, "missing closing )")
+    let marker = text.as_bytes()[parser.pos + 1]
+    if marker == c'=' {
+        set parser.pos += 2
+        return T_PLA
+    }
+    if marker == c'!' {
+        set parser.pos += 2
+        return T_NLA
+    }
+    let start = if (marker == c'P') and ((parser.pos + 2) < length) and (text.as_bytes()[parser.pos + 2] == c'<') {
+        parser.pos + 3
+    } else if marker == c'<' {
+        if ((parser.pos + 2) < length) and
+            ((text.as_bytes()[parser.pos + 2] == c'=') or (text.as_bytes()[parser.pos + 2] == c'!')) {
+            return bad(parser, "lookbehind is not supported")
+        }
+        parser.pos + 2
+    } else {
+        -1
+    }
+    if start >= 0 {
+        let name_end = {
+            let mut end = start
+            while (end < length) and is_word(text.as_bytes()[end]) { set end += 1 }
+            end
+        }
+        if (name_end >= length) or (text.as_bytes()[name_end] != c'>') or (name_end == start) {
+            return bad(parser, "invalid named capture")
+        }
+        set parser.gname = text.slice(start, name_end)
+        set parser.pos   = name_end + 1
+        return c'('
+    }
+    // flags up to ) or :
+    let mut on_flags = 0
+    let mut off      = 0
+    let mut neg      = false
+    let mut any      = false
+    let mut cursor   = parser.pos + 1
+    loop {
+        if cursor >= length then return bad(parser, "missing closing )")
+        let flag = text.as_bytes()[cursor]
+        set cursor += 1
+        if (flag == c')') or (flag == c':') {
+            if neg and (not any) then return bad(parser, "invalid or unsupported Perl syntax")
+            set parser.flags_on = on_flags
+            set parser.off      = off
+            set parser.pos      = cursor
+            if flag == c':' then return T_NC
+            if (on_flags == 0) and (off == 0) then return bad(parser, "invalid or unsupported Perl syntax")
+            return T_FLAGS
+        }
+        let bit = if flag == {
+            c'i' => FOLD
+            c's' => DOTNL
+            c'm' => MULTI
+            c'U' => LAZY
+            else => 0
+        }
+        if flag == c'-' {
+            if neg then return bad(parser, "invalid or unsupported Perl syntax")
+            set neg = true
+            set any = false
+        } else if bit == 0 {
+            return bad(parser, "invalid or unsupported Perl syntax")
+        } else {
+            if neg {
+                set off = off | bit
+            } else {
+                set on_flags = on_flags | bit
+            }
+            set any = true
+        }
+    }
+}
+
+fn lex(parser: *mut Parser) -> int | BadRegex {
+    set parser.at   = parser.pos
+    let escape_kind = next_rune(mut parser) orelse return
+    let code_point  = parser.code_point
+    if escape_kind == 2 then return T_CHAR
+    if escape_kind == 1 {
+        if code_point == {
+            c'b' => return T_WORD
+            c'B' => return T_NWORD
+            c'A' => return T_BOT
+            c'z' => return T_EOT
+            else => {}
+        }
+        if has_byte("dsw", #cast(u8, code_point)) {
+            new_set(mut parser) orelse return
+            add_named(mut parser, perl_name(code_point), neg = false) orelse return
+            return T_CLASS
+        }
+        if has_byte("DSW", #cast(u8, code_point)) {
+            new_set(mut parser) orelse return
+            add_named(mut parser, perl_name(code_point), neg = false) orelse return
+            return T_NCLASS
+        }
+        if code_point == c'0' {
+            set parser.code_point = 0
+            return T_CHAR
+        }
+        if (code_point >= c'1') and (code_point <= c'9') {
+            let mut g = code_point - c'0'
+            if (parser.pos < parser.src.len()) and
+                (parser.src.as_bytes()[parser.pos] >= c'0') and
+                (parser.src.as_bytes()[parser.pos] <= c'9') {
+                set g = (g * c'\n') + (u32(parser.src.as_bytes()[parser.pos]) - c'0')
+                set parser.pos += 1
+            }
+            set parser.code_point = g
+            return T_REF
+        }
+        return T_CHAR
+    }
+    if code_point == NO_CH then return T_EOF
+    if has_byte("$)*+.?^|", #cast(u8, code_point)) and (code_point < 128) then return int(code_point)
+    if code_point == {
+        c'{' => {
+            let rep = lex_count(mut parser) orelse return
+            if rep then return T_COUNT
+            return T_CHAR
+        }
+        c'[' => return lex_class(mut parser)
+        c'(' => return lex_group(mut parser)
+        else => return T_CHAR
+    }
+}
+
+// ---- parser ----
+
+fn next(parser: *mut Parser) -> Nothing | BadRegex {
+    set parser.look = lex(mut parser) orelse return
+}
+
+fn node(parser: *mut Parser, kind: Kind) -> int | BadRegex {
+    keep_checked(mut parser.allocator, &mut parser.nodes, Node(
+        kind       = kind,
+        flag       = false,
+        min_repeat = 0,
+        max_repeat = 0,
+        code_point = 0,
+        x          = -1,
+        y          = -1,
+    )) orelse return
+    return parser.nodes.len() - 1
+}
+
+fn expect_close(parser: *mut Parser) -> Nothing | BadRegex {
+    if parser.look != c')' then return bad(parser, "missing closing )")
+    next(mut parser) orelse return
+}
+
+fn parse_atom(parser: *mut Parser) -> int | BadRegex {
+    let look = parser.look
+    let fold = (parser.flags & FOLD) != 0
+    if look == {
+        T_CHAR => {
+            let node_index                          = node(mut parser, Kind.Char) orelse return
+            set parser.nodes[node_index].code_point = parser.code_point
+            set parser.nodes[node_index].flag       = fold
+            next(mut parser) orelse return
+            return node_index
+        }
+        T_CLASS, T_NCLASS => {
+            if fold {
+                fold_set(mut parser, parser.class_index) orelse return
+            }
+            let node_index = node(mut parser, if look == T_CLASS then Kind.Class else Kind.NClass) orelse return
+            set parser.nodes[node_index].max_repeat = parser.class_index
+            set parser.nodes[node_index].flag       = fold
+            next(mut parser) orelse return
+            return node_index
+        }
+        T_REF => {
+            let g = int(parser.code_point)
+            if (g == 0) or (g >= parser.nsub) or (not parser.closed[g]) {
+                return bad(parser, "invalid back-reference")
+            }
+            let node_index                          = node(mut parser, Kind.Ref) orelse return
+            set parser.nodes[node_index].max_repeat = g
+            set parser.nodes[node_index].flag       = fold
+            next(mut parser) orelse return
+            return node_index
+        }
+        c'.' => {
+            let node_index = node(mut parser, Kind.Any) orelse return
+            set parser.nodes[node_index].flag = (parser.flags & DOTNL) != 0
+            next(mut parser) orelse return
+            return node_index
+        }
+        c'(', T_NC, T_PLA, T_NLA => {
+            let name     = parser.gname
+            let on_flags = parser.flags_on
+            let off      = parser.off
+            set parser.depth += 1
+            if parser.depth > MAX_NEST then return bad(parser, "expression nests too deeply")
+            let saved = parser.flags
+            if look == T_NC {
+                set parser.flags = (parser.flags | on_flags) & (~off)
+            }
+            let g = if look == 40 {
+                let g = parser.nsub
+                set parser.nsub += 1
+                keep_checked(mut parser.allocator, &mut parser.names, name)           orelse return
+                keep_checked(mut parser.allocator, &mut parser.closed, value = false) orelse return
+                g
+            } else {
+                0
+            }
+            next(mut parser)              orelse return
+            let x = parse_alt(mut parser) orelse return
+            expect_close(mut parser)      orelse return
+            set parser.flags = saved
+            set parser.depth -= 1
+            if look == T_NC then return x
+            let mut kind = Kind.Par
+            if look == T_PLA {
+                set kind = Kind.Pla
+            }
+            if look == T_NLA {
+                set kind = Kind.Nla
+            }
+            let node_index                 = node(mut parser, kind) orelse return
+            set parser.nodes[node_index].x = x
+            if look == 40 {
+                set parser.nodes[node_index].max_repeat = g
+                set parser.closed[g] = true
+            }
+            return node_index
+        }
+        c'*', c'+', c'?', T_COUNT => return bad(parser, "missing argument to repetition operator")
+        c')' => return bad(parser, "unexpected )")
+        else => return bad(parser, "syntax error")
+    }
+}
+
+fn rep(parser: *mut Parser, atom: int, min: int, max: int) -> int | BadRegex {
+    let mut lazy = false
+    if parser.look == c'?' {
+        set lazy = true
+        next(mut parser) orelse return
+    }
+    if (parser.flags & LAZY) != 0 {
+        set lazy = not lazy
+    }
+    let node_index                          = node(mut parser, Kind.Rep) orelse return
+    set parser.nodes[node_index].flag       = lazy
+    set parser.nodes[node_index].min_repeat = min
+    set parser.nodes[node_index].max_repeat = max
+    set parser.nodes[node_index].x          = atom
+    return node_index
+}
+
+// an anchor, (?flags) (which makes no node: -1), or an atom with its repeat
+fn parse_rep(parser: *mut Parser) -> int | BadRegex {
+    let look  = parser.look
+    let multi = (parser.flags & MULTI) != 0
+    let mut anchor = Kind.Cat
+    let flag = ((look == c'^') or (look == c'$')) and multi
+    if look == {
+        c'^'    => set anchor = Kind.Bol
+        c'$'    => set anchor = Kind.Eol
+        T_BOT   => set anchor = Kind.Bol
+        T_EOT   => set anchor = Kind.Eol
+        T_WORD  => set anchor = Kind.Word
+        T_NWORD => set anchor = Kind.NWord
+        else    => {}
+    }
+    if anchor != Kind.Cat {
+        let node_index = node(mut parser, anchor) orelse return
+        set parser.nodes[node_index].flag = flag
+        next(mut parser) orelse return
+        return node_index
+    }
+    if look == T_FLAGS {
+        set parser.flags = (parser.flags | parser.flags_on) & (~parser.off)
+        next(mut parser) orelse return
+        return -1
+    }
+    let atom = parse_atom(mut parser) orelse return
+    if parser.look == {
+        T_COUNT => {
+            let min = parser.min
+            let max = parser.max
+            next(mut parser) orelse return
+            return rep(mut parser, atom, min, max)
+        }
+        c'*' => {
+            next(mut parser) orelse return
+            return rep(mut parser, atom, 0, INF)
+        }
+        c'+' => {
+            next(mut parser) orelse return
+            return rep(mut parser, atom, 1, INF)
+        }
+        c'?' => {
+            next(mut parser) orelse return
+            return rep(mut parser, atom, 0, 1)
+        }
+        else => return atom
+    }
+}
+
+fn ends_cat(look: int) -> bool {
+    return if look == {
+        T_EOF, c'|', c')' => true
+        else              => false
+    }
+}
+
+// a right-leaning chain of Cat nodes, built by splicing each new one in at the tail
+fn parse_cat(parser: *mut Parser) -> int | BadRegex {
+    if ends_cat(parser.look) then return -1
+    let mut head = parse_rep(mut parser) orelse return
+    let mut tail = -1
+    while not ends_cat(parser.look) {
+        let cat                 = node(mut parser, Kind.Cat) orelse return
+        set parser.nodes[cat].x = if tail < 0 then head else parser.nodes[tail].y
+        let y                   = parse_rep(mut parser) orelse return
+        set parser.nodes[cat].y = y
+        if tail < 0 {
+            set head = cat
+        } else {
+            set parser.nodes[tail].y = cat
+        }
+        set tail = cat
+    }
+    return head
+}
+
+fn parse_alt(parser: *mut Parser) -> int | BadRegex {
+    let mut alt = parse_cat(mut parser) orelse return
+    while parser.look == c'|' {
+        next(mut parser) orelse return
+        let x                   = alt
+        let y                   = parse_cat(mut parser)      orelse return
+        set alt                 = node(mut parser, Kind.Alt) orelse return
+        set parser.nodes[alt].x = x
+        set parser.nodes[alt].y = y
+    }
+    return alt
+}
+
+// ---- compiler ----
+
+// whether the node can match the empty string
+fn empty(nodes: []Node, start: int) -> bool {
+    let mut position = start
+    loop {
+        if position < 0 then return true
+        let current = nodes[position]
+        if current.kind as Kind.{
+            Cat => {
+                if not empty(nodes, current.x) then return false
+                set position = current.y
+            }
+            Alt    => return empty(nodes, current.x) or empty(nodes, current.y)
+            Rep    => return (current.min_repeat == 0) or empty(nodes, current.x)
+            Par    => set position = current.x
+            Any    => return false
+            Char   => return false
+            Class  => return false
+            NClass => return false
+            else   => return true
+        }
+    }
+}
+
+// The instructions the node compiles to, at most: an unbounded repeat counts its Mark and Check.
+fn count(nodes: []Node, start: int) -> int {
+    let mut position = start
+    let mut total    = 0
+    loop {
+        if position < 0 then return total
+        let current = nodes[position]
+        if current.kind as Kind.{
+            Cat => {
+                set total += count(nodes, current.x)
+                set position = current.y
+            }
+            Alt => return total + count(nodes, current.x) + count(nodes, current.y) + 2
+            Rep => {
+                let body_count = count(nodes, current.x)
+                if current.min_repeat == current.max_repeat then return total + (body_count * current.min_repeat)
+                if current.max_repeat < INF {
+                    return total + (body_count * current.max_repeat) + (current.max_repeat - current.min_repeat)
+                }
+                return total + (body_count * (current.min_repeat + 1)) + 8
+            }
+            Par  => return total + count(nodes, current.x) + 2
+            Pla  => return total + count(nodes, current.x) + 2
+            Nla  => return total + count(nodes, current.x) + 2
+            else => return total + 1
+        }
+    }
+}
+
+fn emit(prog: *mut Array[Inst], opcode: Op) -> int {
+    if not mut prog.try_push(Inst(opcode = opcode, flag = false, operand = 0, code_point = 0, x = -1, y = -1)) {
+        panic("prog full")
+    }
+    return prog.len() - 1
+}
+
+// a Split to body (split + 1) and to what follows, in the order the repeat wants
+fn aim(prog: *mut Array[Inst], split: int, lazy: bool) {
+    if lazy {
+        set prog[split].y = split + 1
+        set prog[split].x = prog.len()
+    } else {
+        set prog[split].x = split + 1
+        set prog[split].y = prog.len()
+    }
+}
+
+fn compile_node(prog: *mut Array[Inst], nodes: []Node, start: int, slot: *mut int) {
+    let mut position = start
+    loop {
+        if position < 0 then return
+        let current = nodes[position]
+        if current.kind as Kind.{
+            Cat => {
+                compile_node(mut prog, nodes, current.x, mut slot)
+                set position = current.y
+            }
+            Alt => {
+                let split = emit(mut prog, Op.Split)
+                compile_node(mut prog, nodes, current.x, mut slot)
+                let jump = emit(mut prog, Op.Jump)
+                compile_node(mut prog, nodes, current.y, mut slot)
+                set prog[split].x = split + 1
+                set prog[split].y = jump + 1
+                set prog[jump].x  = prog.len()
+                return
+            }
+            Rep => {
+                for _ in 0..current.min_repeat { compile_node(mut prog, nodes, current.x, mut slot) }
+                if current.min_repeat == current.max_repeat then return
+                if current.max_repeat < INF {
+                    for _ in current.min_repeat..current.max_repeat {
+                        let split = emit(mut prog, Op.Split)
+                        compile_node(mut prog, nodes, current.x, mut slot)
+                        aim(mut prog, split, current.flag)
+                    }
+                    return
+                }
+                if not empty(nodes, current.x) {
+                    let split = emit(mut prog, Op.Split)
+                    compile_node(mut prog, nodes, current.x, mut slot)
+                    let jump         = emit(mut prog, Op.Jump)
+                    set prog[jump].x = split
+                    aim(mut prog, split, current.flag)
+                    return
+                }
+                // x* where x can match empty, as Go runs it: Go compiles it as (x+)? and its backtracker
+                // fails on coming back to the same instruction at the same place. Here that is two checks:
+                // reaching the loop's Split where it was last passed (a pass that moved nowhere is undone)
+                // and re-entering the body where it was last entered. (a*)* ends; (a|b|)*c keeps the b.
+                let split_at = *slot
+                let body_at  = *slot + 1
+                set *slot += 2
+                let enter              = emit(mut prog, Op.Split)
+                let body               = emit(mut prog, Op.Mark)
+                set prog[body].operand = body_at
+                compile_node(mut prog, nodes, current.x, mut slot)
+                let check_split               = emit(mut prog, Op.Check)
+                set prog[check_split].operand = split_at
+                let mark_split                = emit(mut prog, Op.Mark)
+                set prog[mark_split].operand  = split_at
+                let again                     = emit(mut prog, Op.Split)
+                let check_body                = emit(mut prog, Op.Check)
+                set prog[check_body].operand  = body_at
+                let jump                      = emit(mut prog, Op.Jump)
+                set prog[jump].x              = body
+                aim(mut prog, enter, current.flag)
+                aim(mut prog, again, current.flag)
+                return
+            }
+            Bol => {
+                emit(mut prog, if current.flag then Op.MBol else Op.Bol)
+                return
+            }
+            Eol => {
+                emit(mut prog, if current.flag then Op.MEol else Op.Eol)
+                return
+            }
+            Word => {
+                emit(mut prog, Op.Word)
+                return
+            }
+            NWord => {
+                emit(mut prog, Op.NWord)
+                return
+            }
+            Par => {
+                let a               = emit(mut prog, Op.Save)
+                set prog[a].operand = current.max_repeat * 2
+                compile_node(mut prog, nodes, current.x, mut slot)
+                let b               = emit(mut prog, Op.Save)
+                set prog[b].operand = (current.max_repeat * 2) + 1
+                return
+            }
+            Pla => {
+                let split = emit(mut prog, Op.Pla)
+                compile_node(mut prog, nodes, current.x, mut slot)
+                emit(mut prog, Op.Match)
+                set prog[split].x = split + 1
+                set prog[split].y = prog.len()
+                return
+            }
+            Nla => {
+                let split = emit(mut prog, Op.Nla)
+                compile_node(mut prog, nodes, current.x, mut slot)
+                emit(mut prog, Op.Match)
+                set prog[split].x = split + 1
+                set prog[split].y = prog.len()
+                return
+            }
+            Any => {
+                emit(mut prog, if current.flag then Op.AnyNL else Op.Any)
+                return
+            }
+            Char => {
+                let instruction                  = emit(mut prog, Op.Char)
+                set prog[instruction].code_point = current.code_point
+                set prog[instruction].flag       = current.flag
+                return
+            }
+            Class => {
+                let instruction               = emit(mut prog, Op.Class)
+                set prog[instruction].operand = current.max_repeat
+                set prog[instruction].flag    = current.flag
+                return
+            }
+            NClass => {
+                let instruction               = emit(mut prog, Op.NClass)
+                set prog[instruction].operand = current.max_repeat
+                set prog[instruction].flag    = current.flag
+                return
+            }
+            Ref => {
+                let instruction               = emit(mut prog, Op.Ref)
+                set prog[instruction].operand = current.max_repeat
+                set prog[instruction].flag    = current.flag
+                return
+            }
+        }
+    }
+}
+
+fn Regex.build(allocator: *mut mem::Allocator, pattern: Str) -> Regex | BadRegex {
+    if pattern.len() > MAX_PROG then return BadRegex(at = 0, why = "expression too large")
+    let parsed = Parsed.parse(mut allocator, pattern) orelse return
+    return Regex.from_parsed(mut allocator, pattern, &parsed.parser, parsed.root)
+}
+
+// a parsed pattern: the parser, which holds the tree, and the tree's root node
+struct Parsed { parser: Parser, root: int }
+
+fn Parsed.parse(allocator: *mut mem::Allocator, pattern: Str) -> Parsed | BadRegex {
+    let cap    = (pattern.len() * 2) + 8
+    let nodes  = checked_array[Node](mut allocator, cap)  orelse return
+    let sets   = checked_array[CharSet](mut allocator, 8) orelse return
+    let spans  = checked_array[u32](mut allocator, 32)    orelse return
+    let names  = checked_array[Str](mut allocator, 4)     orelse return
+    let closed = checked_array[bool](mut allocator, 4)    orelse return
+    let mut parser = Parser(
+        allocator   = allocator,
+        src         = pattern,
+        pos         = 0,
+        at          = 0,
+        look        = T_EOF,
+        code_point  = 0,
+        class_index = -1,
+        min         = 0,
+        max         = 0,
+        flags_on    = 0,
+        off         = 0,
+        gname       = "",
+        flags       = 0,
+        depth       = 0,
+        nsub        = 1,
+        nodes       = nodes,
+        sets        = sets,
+        spans       = spans,
+        names       = names,
+        closed      = closed,
+    )
+    keep_checked(mut parser.allocator, &mut parser.names, "")            orelse return
+    keep_checked(mut parser.allocator, &mut parser.closed, value = true) orelse return
+    next(&mut parser)                                                    orelse return
+    let root = parse_alt(&mut parser)                                    orelse return
+    return Parsed(parser = parser, root = root)
+}
+
+// the program for a parsed pattern; the parse tree is freed
+fn Regex.from_parsed(allocator: *mut mem::Allocator, pattern: Str, parser: *Parser, root: int) -> Regex | BadRegex {
+    if parser.look == c')' then return bad(parser, "unexpected )")
+    if parser.look != T_EOF then return bad(parser, "syntax error")
+    let size = 1 + count(parser.nodes, root)
+    if size > MAX_PROG then return BadRegex(at = 0, why = "expression too large")
+    let built = {
+        let mut prog = checked_array[Inst](mut allocator, size) orelse return
+        let mut slot = parser.nsub * 2
+        compile_node(&mut prog, parser.nodes, root, &mut slot)
+        emit(&mut prog, Op.Match)
+        struct(code = prog, slots = slot)
+    }
+    // the literal every match starts with: the Char instructions before the first anything else
+    let literal = {
+        let mut lit = String.try_with_cap(mut allocator, pattern.len() + 4) orelse return BadRegex(
+            at  = 0,
+            why = "expression does not fit in the allocator",
+        )
+        let mut cursor = 0
+        while cursor < built.code.len() {
+            let inst = built.code[cursor]
+            if inst.opcode == Op.Save {
+                set cursor += 1
+            } else if (inst.opcode == Op.Char) and (not inst.flag) {
+                utf8::encode(&mut lit, mut allocator, inst.code_point)
+                set cursor += 1
+            } else {
+                break
+            }
+        }
+        struct(text = lit, complete = (built.code[cursor].opcode == Op.Match) and (lit.len() > 0))
+    }
+    let save_count = {
+        let mut save_count = 0
+        while built.code[save_count].opcode == Op.Save { set save_count += 1 }
+        save_count
+    }
+    // the parse tree served its purpose
+    parser.nodes.free(mut allocator)
+    parser.closed.free(mut allocator)
+    return Regex(
+        prog     = built.code,
+        sets     = parser.sets,
+        spans    = parser.spans,
+        names    = parser.names,
+        nsub     = parser.nsub,
+        nslots   = built.slots,
+        prefix   = literal.text.as_str(),
+        complete = literal.complete,
+        anchored = built.code[save_count].opcode == Op.Bol,
+    )
+}
+
+// ---- compiling: the public face ----
+
+// pattern compiled into a Regex, or a BadRegex saying where and why it does not compile.
+// A repeat count above 1000 does not compile.
+// The Regex keeps views of pattern for its group names, so pattern must stay alive while the Regex is used.
+// cost: the program and its character classes in allocator; free gives them back
+pub fn Regex.compile(allocator: *mut mem::Allocator, pattern: Str) -> Regex | BadRegex {
+    return Regex.build(mut allocator, pattern)
+}
+
+// pattern compiled into a Regex, for patterns written in the program itself.
+// panics: the pattern does not compile; the message gives the reason, the offset and the pattern
+// cost: as compile
+pub fn Regex.must(allocator: *mut mem::Allocator, pattern: Str) -> Regex {
+    let compiled = Regex.compile(mut allocator, pattern) orelse err {
+        panic("regex: ", err.why, " at offset ", err.at, " in ", pattern)
+    }
+    return compiled
+}
+
+// Gives regex's buffers back to allocator, which compiled it. The group names are views of the pattern, so the
+// pattern text is not freed.
+pub fn free(regex: Regex, allocator: *mut mem::Allocator) {
+    regex.prog.free(mut allocator)
+    regex.sets.free(mut allocator)
+    regex.spans.free(mut allocator)
+    regex.names.free(mut allocator)
+    regex.prefix.free(mut allocator)
+}
+
+// ---- matching ----
+
+struct Frame { program_counter: int, position: int, trail: int }
+
+// What one search works in: the capture and loop slots, the undo trail of slot writes (slot, old value
+// pairs) and the stack of choice points.
+struct Work {
+    allocator: *mut mem::Allocator,
+    slots:     Array[int],
+    trail:     Array[int],
+    stack:     Array[Frame],
+    steps:     int,
+}
+
+fn set_slot(w: *mut Work, slot: int, value: int) {
+    keep(mut w.allocator, &mut w.trail, slot)
+    keep(mut w.allocator, &mut w.trail, w.slots[slot])
+    set w.slots[slot] = value
+}
+
+// undoes slot writes back to trail length t
+fn unwind(w: *mut Work, length: int) {
+    while w.trail.len() > length {
+        let old           = mut w.trail.pop() orelse 0
+        let slot          = mut w.trail.pop() orelse 0
+        set w.slots[slot] = old
+    }
+}
+
+// class k holds c, or under (?i) its fold key (a folded class holds the key of every member)
+fn in_set_fold(compiled: *Regex, set_index: int, code_point: u32, fold: bool) -> bool {
+    if in_set(compiled, set_index, code_point) then return true
+    if not fold then return false
+    let folded = fold_key(code_point)
+    return (folded != code_point) and in_set(compiled, set_index, folded)
+}
+
+fn in_set(compiled: *Regex, set_index: int, code_point: u32) -> bool {
+    let char_set = compiled.sets[set_index]
+    let mut span_index = char_set.from
+    while span_index < char_set.end {
+        if (code_point >= compiled.spans[span_index]) and (code_point <= compiled.spans[span_index + 1]) {
+            return true
+        }
+        set span_index += 2
+    }
+    return false
+}
+
+// The bytes at sp that repeat group text s[a..b], or -1: the same bytes, or under fold the same code points
+// ignoring case, which may take a different number of bytes (k and the Kelvin sign).
+fn ref_len(text: Str, position: int, a: int, b: int, fold: bool) -> int {
+    let text_length = text.len()
+    if not fold {
+        let len = b - a
+        if (position + len) > text_length then return -1
+        for offset in 0..len { if text.as_bytes()[position + offset] != text.as_bytes()[a + offset] then return -1 }
+        return len
+    }
+    let mut group_cursor = a
+    let mut text_cursor  = position
+    while group_cursor < b {
+        if text_cursor >= text_length then return -1
+        let x = rune_at(text, group_cursor)
+        let y = rune_at(text, text_cursor)
+        if not fold_eq(x.code_point, y.code_point) then return -1
+        set group_cursor += x.size
+        set text_cursor  += y.size
+    }
+    return text_cursor - position
+}
+
+// Runs the program from pc at byte sp, backtracking through the choice points it pushes. The end of the
+// match, NO_MATCH, or TOO_LONG when the step limit is spent. A failed run leaves the slots as it found them;
+// a successful one drops its choice points and keeps its slot writes on the trail.
+fn run(compiled: *Regex, text: Str, pc0: int, sp0: int, w: *mut Work) -> int {
+    let base   = w.stack.len()
+    let trail0 = w.trail.len()
+    let length = text.len()
+    let mut program_counter = pc0
+    let mut position        = sp0
+    loop {
+        set w.steps += 1
+        if w.steps > MAX_STEPS {
+            unwind(mut w, trail0)
+            mut w.stack.resize(mut w.allocator, base)
+            return TOO_LONG
+        }
+        let inst = &compiled.prog[program_counter]
+        let mut fail = false
+        if inst.opcode as Op.{
+            Match => {
+                mut w.stack.resize(mut w.allocator, base)
+                return position
+            }
+            Jump  => set program_counter = inst.x
+            Split => {
+                keep(mut w.allocator, &mut w.stack, Frame(
+                    program_counter = inst.y,
+                    position        = position,
+                    trail           = w.trail.len(),
+                ))
+                set program_counter = inst.x
+            }
+            Pla => {
+                let r = run(compiled, text, inst.x, position, mut w)
+                if r == TOO_LONG {
+                    unwind(mut w, trail0)
+                    mut w.stack.resize(mut w.allocator, base)
+                    return TOO_LONG
+                }
+                if r >= 0 {
+                    set program_counter = inst.y
+                } else {
+                    set fail = true
+                }
+            }
+            Nla => {
+                let trail_length = w.trail.len()
+                let r            = run(compiled, text, inst.x, position, mut w)
+                if r == TOO_LONG {
+                    unwind(mut w, trail0)
+                    mut w.stack.resize(mut w.allocator, base)
+                    return TOO_LONG
+                }
+                unwind(mut w, trail_length)
+                if r >= 0 {
+                    set fail = true
+                } else {
+                    set program_counter = inst.y
+                }
+            }
+            Any => {
+                if (position >= length) or (text.as_bytes()[position] == c'\n') {
+                    set fail = true
+                } else {
+                    set position        += width(text, position)
+                    set program_counter += 1
+                }
+            }
+            AnyNL => {
+                if position >= length {
+                    set fail = true
+                } else {
+                    set position        += width(text, position)
+                    set program_counter += 1
+                }
+            }
+            Char => {
+                if position >= length {
+                    set fail = true
+                } else if (not inst.flag) and (text.as_bytes()[position] < 0x80) {
+                    if u32(text.as_bytes()[position]) == inst.code_point {
+                        set position        += 1
+                        set program_counter += 1
+                    } else {
+                        set fail = true
+                    }
+                } else {
+                    let decoded = rune_at(text, position)
+                    if (decoded.code_point == inst.code_point) or
+                        (inst.flag and fold_eq(decoded.code_point, inst.code_point)) {
+                        set position        += decoded.size
+                        set program_counter += 1
+                    } else {
+                        set fail = true
+                    }
+                }
+            }
+            Class => {
+                if position >= length {
+                    set fail = true
+                } else {
+                    let decoded = rune_at(text, position)
+                    if in_set_fold(compiled, inst.operand, decoded.code_point, inst.flag) {
+                        set position        += decoded.size
+                        set program_counter += 1
+                    } else {
+                        set fail = true
+                    }
+                }
+            }
+            NClass => {
+                if position >= length {
+                    set fail = true
+                } else {
+                    let decoded = rune_at(text, position)
+                    if in_set_fold(compiled, inst.operand, decoded.code_point, inst.flag) {
+                        set fail = true
+                    } else {
+                        set position        += decoded.size
+                        set program_counter += 1
+                    }
+                }
+            }
+            Ref => {
+                // a group that took no part matches empty, as in JS
+                let a              = w.slots[inst.operand * 2]
+                let b              = w.slots[(inst.operand * 2) + 1]
+                let matched_length = if (a >= 0) and (b >= a) then ref_len(text, position, a, b, inst.flag) else 0
+                if matched_length >= 0 {
+                    set position        += matched_length
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            Bol => {
+                if position == 0 {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            Eol => {
+                if position == length {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            MBol => {
+                if (position == 0) or (text.as_bytes()[position - 1] == c'\n') {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            MEol => {
+                if (position == length) or (text.as_bytes()[position] == c'\n') {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            Word => {
+                let before = (position > 0) and is_word(text.as_bytes()[position - 1])
+                let after  = (position < length) and is_word(text.as_bytes()[position])
+                if before != after {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            NWord => {
+                let before = (position > 0) and is_word(text.as_bytes()[position - 1])
+                let after  = (position < length) and is_word(text.as_bytes()[position])
+                if before == after {
+                    set program_counter += 1
+                } else {
+                    set fail = true
+                }
+            }
+            Save => {
+                set_slot(mut w, inst.operand, position)
+                set program_counter += 1
+            }
+            Mark => {
+                set_slot(mut w, inst.operand, position)
+                set program_counter += 1
+            }
+            Check => {
+                if w.slots[inst.operand] == position {
+                    set fail = true
+                } else {
+                    set program_counter += 1
+                }
+            }
+        }
+        if fail {
+            if w.stack.len() == base {
+                unwind(mut w, trail0)
+                return NO_MATCH
+            }
+            let frame = mut w.stack.pop() orelse Frame(program_counter = 0, position = 0, trail = 0)
+            unwind(mut w, frame.trail)
+            set program_counter = frame.program_counter
+            set position        = frame.position
+        }
+    }
+}
+
+// The leftmost match starting at or after from, its group offsets copied into caps when caps is not empty.
+fn search(compiled: *Regex, allocator: *mut mem::Allocator, text: Str, from: int, mut caps: []mut int) -> ?Match {
+    if (from < 0) or (from > text.len()) then panic("regex: start ", from, " outside 0..", text.len())
+    let mut found: ?Match = none
+    {
+        let mut w = Work(
+            allocator = allocator,
+            slots     = Array[int].with_len(mut allocator, compiled.nslots),
+            trail     = Array[int].with_cap(mut allocator, 32),
+            stack     = Array[Frame].with_cap(mut allocator, 32),
+            steps     = 0,
+        )
+        for i in 0..compiled.nslots { set w.slots[i] = -1 }
+        let text_length = text.len()
+        let mut cursor = from
+        loop {
+            if compiled.anchored and (cursor > 0) then break
+            if compiled.prefix.len() > 0 {
+                let skip = text.slice(cursor, text_length).index_of(compiled.prefix) orelse break
+                set cursor += skip
+            }
+            let end = run(compiled, text, 0, cursor, &mut w)
+            if end >= 0 {
+                set found = some(Match(start = cursor, end = end))
+                if caps.len() > 0 {
+                    set caps[0] = cursor
+                    set caps[1] = end
+                    for i in 2..(compiled.nsub * 2) { set caps[i] = w.slots[i] }
+                }
+                break
+            }
+            if (end == TOO_LONG) or (cursor >= text_length) then break
+            set cursor += width(text, cursor)
+        }
+        w.slots.free(mut allocator)
+        w.trail.free(mut allocator)
+        w.stack.free(mut allocator)
+    }
+    return found
+}
+
+// Whether regex matches anywhere in text.
+// cost: matching work buffers in allocator; freed on a heap, retained until reset on an arena
+pub fn is_match(regex: *Regex, allocator: *mut mem::Allocator, text: Str) -> bool {
+    if let _ = find(regex, mut allocator, text) { return true }
+    return false
+}
+
+// The leftmost match of regex in text, or none when there is none.
+// cost: matching work buffers in allocator, as is_match
+pub fn find(regex: *Regex, allocator: *mut mem::Allocator, text: Str) -> ?Match {
+    return find_at(regex, mut allocator, text, 0)
+}
+
+// The leftmost match that starts at or after byte from, or none when there is none.
+// The text before from still counts for ^, \b and \A, because they see all of text, not text.slice(from, len).
+// panics: from is outside 0..len(text)
+pub fn find_at(regex: *Regex, allocator: *mut mem::Allocator, text: Str, from: int) -> ?Match {
+    let mut no_caps = Array[int].with_cap(mut allocator, 0)
+    return search(regex, mut allocator, text, from, &mut no_caps)
+}
+
+// The groups of the leftmost match as byte offsets, or none when nothing matches.
+// The Array holds 2 * (groups(regex) + 1) offsets: the start and end of group 0 (the whole match), then of each
+// group in the order its ( appears in the pattern. A group that took no part has -1, -1.
+// cost: one Array in allocator
+pub fn captures(regex: *Regex, allocator: *mut mem::Allocator, text: Str) -> ?Array[int] {
+    return captures_at(regex, mut allocator, text, 0)
+}
+
+// Like captures, but for the leftmost match that starts at or after byte from, as find_at does.
+// panics: from is outside 0..len(text)
+// cost: one Array in allocator
+pub fn captures_at(regex: *Regex, allocator: *mut mem::Allocator, text: Str, from: int) -> ?Array[int] {
+    let mut caps = Array[int].with_len(mut allocator, regex.nsub * 2)
+    if let _ = search(regex, mut allocator, text, from, &mut caps) { return some(caps) }
+    return none
+}
+
+// The text of group index, taken from a captures result over text. It is none when the group took no part or does not exist.
+// cost: no allocation; the result shares the bytes of text
+pub fn group(regex: *Regex, caps: []int, text: Str, index: int) -> ?Str {
+    if (index < 0) or (index >= regex.nsub) or (caps[index * 2] < 0) then return none
+    return some(text.slice(caps[index * 2], caps[(index * 2) + 1]))
+}
+
+// The number of capturing groups in regex, not counting group 0, the whole match.
+pub fn groups(regex: *Regex) -> int { return regex.nsub - 1 }
+
+// The number of the group that (?P<name>...) or (?<name>...) names name, or none when no group has that name.
+pub fn group_index(regex: *Regex, name: Str) -> ?int {
+    for i in 1..regex.nsub { if regex.names[i] == name then return some(i) }
+    return none
+}
+
+// Every match from left to right with their group offsets in caps, as Go finds them: after a match the
+// search goes on at its end, and an empty match right where the previous one ended is skipped.
+fn each_caps(
+    compiled:  *Regex,
+    allocator: *mut mem::Allocator,
+    text:      Str,
+    mut caps:  []mut int,
+    body:      #block(found: Match),
+) {
+    let length = text.len()
+    let mut pos      = 0
+    let mut prev_end = -1
+    while pos <= length {
+        let found = search(compiled, mut allocator, text, pos, mut caps) orelse break
+        let mut take = true
+        if found.end == pos {
+            if found.start == prev_end {
+                set take = false
+            }
+            if pos < length {
+                set pos += width(text, pos)
+            } else {
+                set pos = length + 1
+            }
+        } else {
+            set pos = found.end
+        }
+        set prev_end = found.end
+        if take {
+            body(found)
+        }
+    }
+}
+
+// Calls body with every match in text, left to right, without overlap.
+// Used as `for found in regex::matches(&regex, mut allocator, text) { }`.
+// An empty match right after another match is skipped, as in Go.
+pub fn matches(regex: *Regex, allocator: *mut mem::Allocator, text: Str, body: #block(found: Match)) {
+    let mut no_caps = Array[int].with_cap(mut allocator, 0)
+    for found in each_caps(regex, mut allocator, text, &mut no_caps) { body(found) }
+}
+
+// Every match in text as an Array, left to right and without overlap, found as matches finds them.
+// cost: one Array in allocator
+pub fn find_all(regex: *Regex, allocator: *mut mem::Allocator, text: Str) -> Array[Match] {
+    let mut out = Array[Match].with_cap(mut allocator, 8)
+    for found in matches(regex, mut allocator, text) { keep(mut allocator, &mut out, found) }
+    return out
+}
+
+// text with every match replaced by template, as new text.
+// In the template, $1 or ${1} is the text of group 1, $name or ${name} is the text of a named group, and $$ is a
+// dollar sign. A name takes every letter, digit and _ it can, so write ${1}x for group 1 followed by x.
+// A group that took no part, or does not exist, gives empty text.
+// cost: new text in allocator
+pub fn replace_all(regex: *Regex, allocator: *mut mem::Allocator, text: Str, template: Str) -> Str {
+    let mut out  = Array[u8].with_cap(mut allocator, text.len() + 16)
+    let mut caps = Array[int].with_len(mut allocator, regex.nsub * 2)
+    let mut last = 0
+    for found in each_caps(regex, mut allocator, text, &mut caps) {
+        append(mut allocator, &mut out, text.slice(last, found.start))
+        expand(regex, mut allocator, &mut out, template, text, caps)
+        set last = found.end
+    }
+    append(mut allocator, &mut out, text.slice(last, text.len()))
+    return Str.from_bytes(out)
+}
+
+fn append(allocator: *mut mem::Allocator, out: *mut Array[u8], text: Str) {
+    for byte in text.as_bytes() { keep(mut allocator, mut out, byte) }
+}
+
+// the group a template names: digits are a number, anything else a group name; -1 when there is none
+fn group_named(compiled: *Regex, name: Str) -> int {
+    let mut num    = 0
+    let mut digits = true
+    for byte in name.as_bytes() {
+        if (byte < c'0') or (byte > c'9') {
+            set digits = false
+            break
+        }
+        if num < 100000 {
+            set num = (num * 10) + (int(byte) - c'0')
+        }
+    }
+    if digits then return num
+    let g = group_index(compiled, name) orelse -1
+    return g
+}
+
+fn expand(
+    compiled:  *Regex,
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[u8],
+    template:  Str,
+    text:      Str,
+    caps:      []int,
+) {
+    let template_length = template.len()
+    let mut cursor = 0
+    while cursor < template_length {
+        if template.as_bytes()[cursor] != c'$' {
+            let mut literal_end = cursor
+            while (literal_end < template_length) and (template.as_bytes()[literal_end] != c'$') {
+                set literal_end += 1
+            }
+            append(mut allocator, mut out, template.slice(cursor, literal_end))
+            set cursor = literal_end
+        } else if ((cursor + 1) < template_length) and (template.as_bytes()[cursor + 1] == c'$') {
+            append(mut allocator, mut out, "$")
+            set cursor += 2
+        } else {
+            // a name is written $name or ${name}; none means the $ is a lone dollar
+            let name = {
+                let mut name = ""
+                if ((cursor + 1) < template_length) and (template.as_bytes()[cursor + 1] == c'{') {
+                    let name_end = {
+                        let mut end = cursor + 2
+                        while (end < template_length) and is_word(template.as_bytes()[end]) { set end += 1 }
+                        end
+                    }
+                    if (name_end < template_length) and
+                        (template.as_bytes()[name_end] == c'}') and
+                        (name_end > (cursor + 2)) {
+                        set name   = template.slice(cursor + 2, name_end)
+                        set cursor = name_end + 1
+                    }
+                } else {
+                    let mut name_end = cursor + 1
+                    while (name_end < template_length) and is_word(template.as_bytes()[name_end]) { set name_end += 1 }
+                    if name_end > (cursor + 1) {
+                        set name   = template.slice(cursor + 1, name_end)
+                        set cursor = name_end
+                    }
+                }
+                name
+            }
+            if name.len() == 0 {
+                // a $ with no name after it is just a dollar
+                append(mut allocator, mut out, "$")
+                set cursor += 1
+            } else {
+                let g = group_named(compiled, name)
+                if (g >= 0) and (g < compiled.nsub) and (caps[g * 2] >= 0) {
+                    append(mut allocator, mut out, text.slice(caps[g * 2], caps[(g * 2) + 1]))
+                }
+            }
+        }
+    }
+}
+
+// text with every regex metacharacter escaped, so the result is a pattern that matches text literally.
+// cost: new text in allocator
+pub fn quote(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = Array[u8].with_cap(mut allocator, (text.len() * 2) + 1)
+    for byte in text.as_bytes() {
+        if has_byte("\\.+*?()|[]{}^$", byte) {
+            mut out.push(mut allocator, c'\\')
+        }
+        mut out.push(mut allocator, byte)
+    }
+    return Str.from_bytes(out)
+}
+
+// The literal text that every match begins with, and whether the whole pattern is that literal.
+// The literal is "" when there is none, which is also the case under (?i). If complete is true, a plain text
+// search could stand in for the regex.
+pub fn literal_prefix(regex: *Regex) -> Prefix { return Prefix(lit = regex.prefix, complete = regex.complete) }
+
+// Explicit growth for parser and matcher work arrays.
+fn keep[T](allocator: *mut mem::Allocator, a: *mut Array[T], value: T) {
+    if a.len() == a.cap() {
+        mut a.grow(mut allocator, max(8, a.cap() * 2))
+    }
+    mut a.push(mut allocator, value)
+}

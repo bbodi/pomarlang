@@ -1,0 +1,67 @@
+// Untyped integer constants take the type of the value they meet; chains of literals fold
+// first. Every width, mixed chains, if/else both orders, comparisons, unary minus.
+struct Pix { r: u8, g: i8, w: u16, h: i16 }
+
+fn take_u8(value: u8)                    -> u8  { return value }
+fn ret_i16()                             -> i16 { return 100 * 300 }
+fn ret_u64()                             -> u64 { return 4294967296 * 4294967295 }
+fn pick   (flag: bool, value: u8)        -> u8  { return if flag then value else 2 * 100 }
+fn pick2  (flag: bool, value: u8)        -> u8  { return if flag then 5 * 5 else value }
+fn deep   (a: bool, b: bool, value: i16) -> i16 { return if a then value else if b then 100 * 100 else -(100 * 100) }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let b: u8            = 10
+    let value_i8: i8     = 3
+    let h: u16           = 7
+    let value_i16: i16   = 7
+    let w: u32           = 7
+    let value_i32: i32   = 7
+    let value_u64: u64   = 7
+    let value_i64: i64   = 7
+    let value_int: int   = 7
+    let value_uint: uint = 7
+    println(2 * 3 * b, " ", b * 2 * 3, " ", (2 * 3) + b)
+    println((10 * 2) + value_i8, " ", 2 * 3 * value_i8, " ", (60 - 100) * value_i8)
+    println(((200 * 200) - 40000) + h, " ", value_i16 + (100 * 300), " ", value_i16 - (100 * 300))
+    println(w * 1000 * 1000, " ", value_i32 * 1000 * -1000, " ", value_u64 * 1000000 * 1000000)
+    println(value_i64 * (1 << 40), " ", value_int * 1000000 * 1000000, " ", value_uint * 3 * 7)
+    println((7 / 2) * b, " ", (7 % 4) * b, " ", (7 / 2) * (7 / 2) * b)
+    println((6 & 3) | 8, " ", 1 << 3, " ", 255 >> 4)
+
+    // expected types
+    let product_u8: u8 = 20 * 12
+    let product_i8: i8 = -(10 * 12)
+    println(product_u8, " ", product_i8, " ", take_u8(5 * 50), " ", ret_i16())
+    println(ret_u64())
+    let pixel = Pix(r = 25 * 10, g = -(2 * 64), w = 200 * 300, h = -200 * 100)
+    println(pixel.r, " ", pixel.g, " ", pixel.w, " ", pixel.h)
+    let mut arr = Array[u8].with_cap(&mut memory, 2)
+    push(&mut arr, &mut memory, 15 * 17)
+    push(&mut arr, &mut memory, 255 - (5 * 5))
+    println(arr[0], " ", arr[1])
+    let inverted: u8 = ~0
+    let nt2          = ~(1 << 3)
+    println(inverted, " ", nt2)
+
+    // comparisons
+    println(b < (2 * 6), " ", b >= (2 * 5), " ", (4 * 4) > b)
+    println(value_i8 == (6 - (1 * 3)), " ", value_i8 < (100 * 1))
+
+    // no context: int
+    let product = 3 * 4 * 5
+    let z       = -(3 * 4)
+    println(product, " ", z)
+
+    // if/else both orders, nested
+    println(pick(true, b), " ", pick(false, b), " ", pick2(true, b), " ", pick2(false, b))
+    println(deep(true, true, value_i16), " ", deep(false, true, value_i16), " ", deep(false, false, value_i16))
+    let mix  = if b > 5  then b   else 255
+    let mix2 = if b > 50 then 255 else b
+    println(mix, " ", mix2)
+    let kind   = 2
+    let chosen = if kind == 2 then b else 3 * 80
+    println(chosen)
+}

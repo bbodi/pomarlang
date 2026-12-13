@@ -1,0 +1,415 @@
+// ---- motion ----
+
+// Asks for the next frame on a steady pace of fps frames a second (1 to 240), for something that moves. Call it
+// in every frame while the motion lasts: a frame that does not call it waits for input again, at no cost.
+// Called more than once in a frame, the fastest pace wins.
+pub fn animate(frame: *mut Frame, fps: int = 60) { set frame.fps = max(frame.fps, clamp(fps, 1, 240)) }
+
+// Whether animate was called so far in this frame: the next frame then comes without input.
+pub fn animating(frame: *Frame) -> bool { return frame.fps > 0 }
+
+// progress (0 to 1) eased, quick at the start and slow at the end (cubic). Outside 0 to 1 it is clamped.
+pub fn ease_out_cubic(progress: f64) -> f64 {
+    let rest = 1.0 - clamp(progress, 0.0, 1.0)
+    return 1.0 - (rest * rest * rest)
+}
+
+// progress (0 to 1) eased, very quick at the start and coming to rest slowly (exponential). Outside 0 to 1 it is
+// clamped.
+pub fn ease_out_expo(progress: f64) -> f64 {
+    let x = clamp(progress, 0.0, 1.0)
+    return if x >= 1.0 then 1.0 else 1.0 - pow(2.0, -10.0 * x)
+}
+
+// ---- springs ----
+
+// A value that follows its target as a damped spring does: pos is where it is, vel how fast it moves, per second.
+// It keeps no time of its own: step moves it by the frame's dt. Small and plain, so a program keeps one per
+// moving thing in its state.
+pub struct Spring { pub pos: f64, pub vel: f64 }
+
+// A spring at rest at pos.
+pub fn Spring(pos: f64 = 0.0) -> Spring { return Spring.with_fields(pos = pos, vel = 0.0) }
+
+// how close to the target, and how slow, a spring must be to come to rest there
+let SETTLE_POS = 0.002
+let SETTLE_VEL = 0.02
+
+// Moves the spring dt seconds towards target. Returns true while it still moves, and false once it has come to
+// rest: then pos is target and vel 0.
+// freq is the stiffness, in radians a second: a critically damped spring covers 99% of the way in about
+// 6.6 / freq seconds (0.37 s at 18). damping is 1 for the quickest stop with no overshoot, below 1 to overshoot
+// and bounce (0 never stops), above 1 to creep in.
+// The motion is the oscillator's exact solution, not a numeric step, so it is stable at any dt.
+pub fn step(spring: *mut Spring, target: f64, dt: f64, freq: f64 = 18.0, damping: f64 = 1.0) -> bool {
+    if (abs(spring.pos - target) < SETTLE_POS) and (abs(spring.vel) < SETTLE_VEL) {
+        mut spring.snap(target)
+        return false
+    }
+    if dt <= 0.0 then return true
+    let motion     = SpringMotion.oscillate(spring.pos - target, spring.vel, max(freq, 0.001), max(damping, 0.0), dt)
+    set spring.pos = target + motion.offset
+    set spring.vel = motion.vel
+    if (abs(motion.offset) < SETTLE_POS) and (abs(motion.vel) < SETTLE_VEL) {
+        mut spring.snap(target)
+        return false
+    }
+    return true
+}
+
+// Puts the spring at rest at pos, with no motion.
+pub fn snap(spring: *mut Spring, pos: f64) {
+    set spring.pos = pos
+    set spring.vel = 0.0
+}
+
+// where a spring is relative to its target, and its speed
+struct SpringMotion { offset: f64, vel: f64 }
+
+// the damped oscillator x'' + 2 damping freq x' + freq² x = 0 from offset and vel, elapsed seconds later
+fn SpringMotion.oscillate(offset: f64, vel: f64, freq: f64, damping: f64, elapsed: f64) -> SpringMotion {
+    if abs(damping - 1.0) < 0.0001 {
+        let decay = exp(-freq * elapsed)
+        let slope = vel + (freq * offset)
+        return SpringMotion(
+            offset = (offset + (slope * elapsed)) * decay,
+            vel    = (vel - ((freq * slope) * elapsed)) * decay,
+        )
+    }
+    if damping < 1.0 {
+        let rate    = damping * freq
+        let angular = freq * sqrt(1.0 - (damping * damping))
+        let decay   = exp(-rate * elapsed)
+        let swing   = (vel + (rate * offset)) / angular
+        let cosine  = cos(angular * elapsed)
+        let sine    = sin(angular * elapsed)
+        return SpringMotion(
+            offset = decay * ((offset * cosine) + (swing * sine)),
+            vel    = decay * ((vel * cosine) - (((rate * swing) + (offset * angular)) * sine)),
+        )
+    }
+    // overdamped: two decaying parts, at the rates root_fast and root_slow
+    let spread    = freq * sqrt((damping * damping) - 1.0)
+    let root_slow = (-damping * freq) + spread
+    let root_fast = (-damping * freq) - spread
+    let fast_part = (vel - (root_slow * offset)) / (root_fast - root_slow)
+    let slow_part = offset - fast_part
+    let slow      = exp(root_slow * elapsed)
+    let fast      = exp(root_fast * elapsed)
+    return SpringMotion(
+        offset = (slow_part * slow) + (fast_part * fast),
+        vel    = (root_slow * slow_part * slow) + (root_fast * fast_part * fast),
+    )
+}
+
+// Two springs, for a point on the screen: x and y move on their own, with the same stiffness and damping.
+pub struct Spring2D { pub x: Spring, pub y: Spring }
+
+// A point at rest at x, y.
+pub fn Spring2D(x: f64 = 0.0, y: f64 = 0.0) -> Spring2D {
+    return Spring2D.with_fields(x = Spring(pos = x), y = Spring(pos = y))
+}
+
+// Moves the point dt seconds towards target_x, target_y, as Spring's step does. Returns true while either
+// spring still moves.
+pub fn step(
+    spring:   *mut Spring2D,
+    target_x: f64,
+    target_y: f64,
+    dt:       f64,
+    freq:    f64 = 18.0,
+    damping: f64 = 1.0,
+) -> bool {
+    let moving_x = mut spring.x.step(target_x, dt, freq = freq, damping = damping)
+    let moving_y = mut spring.y.step(target_y, dt, freq = freq, damping = damping)
+    return moving_x or moving_y
+}
+
+// Puts the point at rest at x, y.
+pub fn snap(spring: *mut Spring2D, x: f64, y: f64) {
+    mut spring.x.snap(x)
+    mut spring.y.snap(y)
+}
+
+// ---- sub-cell drawing ----
+
+// Blends bg into the background of the glyph at x, y as blend_oklab does, alpha of the way (0 to 1), and fg into
+// its foreground when fg is not DEFAULT. The character stays. Cut to the frame's clip, under popups.
+// Blending needs the cell's color: on a cell in the terminal's own color, bg takes over from alpha 0.5 on, so
+// draw a 24-bit background first where blends must be smooth.
+pub fn tint_cell(frame: *mut Frame, x: int, y: int, bg: u32, fg: u32 = DEFAULT, alpha: f64 = 1.0) {
+    if not contains(frame.clip, x, y) or covered(frame, x, y) then return
+    restyle(mut frame, Rect(x = glyph_column(frame, x, y), y = y, w = 1, h = 1), { held =>
+        Style.of_cell(
+            fg    = if fg == DEFAULT then held.fg else blend_oklab(held.fg, fg, alpha),
+            bg    = if bg == DEFAULT then held.bg else blend_oklab(held.bg, bg, alpha),
+            attrs = held.attrs,
+        )
+    })
+}
+
+// Tints as tint_cell does where a cell-sized box at x, y (in cells, fractional) lies: each of the up to 4 cells
+// it overlaps takes alpha times the share of it the box covers. A box that slides by fractions of a cell so moves
+// smoothly over the text, which stays sharp.
+pub fn tint_subcell(frame: *mut Frame, x: f64, y: f64, bg: u32, fg: u32 = DEFAULT, alpha: f64 = 1.0) {
+    let left         = floor(x)
+    let top          = floor(y)
+    let right_share  = x - left
+    let bottom_share = y - top
+    for row in 0..2 {
+        let row_share = if row == 0 then 1.0 - bottom_share else bottom_share
+        let row_y     = int(top) + row
+        // Both horizontal shares can fall on the same wide glyph.
+        if (row_share > 0.001) and
+            contains(frame.clip, int(left) + 1, row_y) and
+            not covered(frame, int(left) + 1, row_y) and
+            (glyph_column(frame, int(left) + 1, row_y) == int(left)) {
+            tint_cell(mut frame, int(left), row_y, bg, fg = fg, alpha = alpha * row_share)
+            continue
+        }
+        for column in 0..2 {
+            let share = row_share * (if column == 0 then 1.0 - right_share else right_share)
+            if share > 0.001 {
+                tint_cell(mut frame, int(left) + column, int(top) + row, bg, fg = fg, alpha = alpha * share)
+            }
+        }
+    }
+}
+
+// the blocks that fill a cell from the left, and from the bottom, by eighths: index 8 is the full block
+let LEFT_EIGHTHS: Array[u32]   = [c' ', 0x258F, 0x258E, 0x258D, 0x258C, 0x258B, 0x258A, 0x2589, 0x2588]
+let BOTTOM_EIGHTHS: Array[u32] = [c' ', 0x2581, 0x2582, 0x2583, 0x2584, 0x2585, 0x2586, 0x2587, 0x2588]
+
+// Fills row y in color from x = start to x = end, in cells, to an eighth of a cell: a selection bar, a scrollbar
+// thumb or a beam that slides smoothly. An edge inside a cell is a block of eighths; the one that fills from the
+// right is a left block in reverse, which shows the cell's own background, also the terminal's own.
+// A cell where the bar both starts and ends shows the larger of its two ends.
+pub fn hbar(frame: *mut Frame, y: int, start: f64, end: f64, color: u32) {
+    if end <= start then return
+    for x in int(floor(start))..int(ceil(end)) {
+        let first = int(round(max(start - f64(x), 0.0) * 8.0))
+        let last  = int(round(min(end - f64(x), 1.0) * 8.0))
+        eighths(mut frame, x, y, first, last, LEFT_EIGHTHS, color)
+    }
+}
+
+// Fills column x in color from y = start to y = end, as hbar does along a row: a scrollbar or a line marker that
+// slides smoothly.
+pub fn vbar(frame: *mut Frame, x: int, start: f64, end: f64, color: u32) {
+    if end <= start then return
+    for y in int(floor(start))..int(ceil(end)) {
+        // eighths count from the bottom of the cell, the blocks' way
+        let first = 8 - int(round(min(end - f64(y), 1.0) * 8.0))
+        let last  = 8 - int(round(max(start - f64(y), 0.0) * 8.0))
+        eighths(mut frame, x, y, first, last, BOTTOM_EIGHTHS, color)
+    }
+}
+
+// one cell filled from eighth first to eighth last (0 to 8) of blocks, which fill from eighth 0
+fn eighths(frame: *mut Frame, x: int, y: int, first: int, last: int, blocks: []u32, color: u32) {
+    if last <= first then return
+    // a block from eighth 0 to last, which fills the gap before first too; when that gap is the larger error, ...
+    if first <= (8 - last) {
+        set_cell(mut frame, x, y, blocks[last], style = Style().fg(color))
+        return
+    }
+    // ... the reversed block up to first: that gap in the cell's background, the rest to the edge in color
+    set_cell(mut frame, x, y, blocks[first], style = Style().fg(color).reverse())
+}
+
+// ---- the animated cursor ----
+
+// the trail's samples kept, and how fast a sample fades (seconds to 1/e); how strong the trail starts, and how
+// faint a part is left out
+let TRAIL_MAX   = 32
+let TRAIL_FADE  = 0.05
+let TRAIL_ALPHA = 0.8
+let TRAIL_MIN   = 0.06
+// when a sample has faded below TRAIL_MIN, so the frames stop: TRAIL_FADE * ln(TRAIL_ALPHA / TRAIL_MIN)
+let TRAIL_LIFE = 0.13
+
+// where the cursor was, and when
+struct TrailPoint { x: f64, y: f64, time: f64 }
+
+// The state of animated_cursor: where the cursor is on its way to its target, and the trail behind it.
+// Fixed in size: it allocates nothing.
+pub struct AnimatedCursor {
+    pub spring: Spring2D,
+    // a ring of the last trail_n samples, the oldest at trail_start
+    trail:       [TRAIL_MAX]TrailPoint,
+    trail_start: int,
+    trail_n:     int,
+    // the first draw puts the cursor at its target at once
+    placed: bool,
+}
+
+// A cursor not drawn yet: its first draw puts it at its target.
+pub fn AnimatedCursor() -> AnimatedCursor {
+    return AnimatedCursor.with_fields(
+        spring      = Spring2D(),
+        trail       = [TRAIL_MAX]TrailPoint(fill = TrailPoint(x = 0.0, y = 0.0, time = 0.0)),
+        trail_start = 0,
+        trail_n     = 0,
+        placed      = false,
+    )
+}
+
+// the defaults of animated_cursor: a light block and dark text on it
+let CURSOR_COLOR: u32 = 0x1E6E6E6
+let CURSOR_TEXT: u32  = 0x1161616
+
+// Draws a cursor of its own that glides to target_x, target_y on a spring, cut to r, with a smear behind it on
+// a jump. Draw it after the widget that has the text: caret(f) gives that widget's cursor and its text's rect.
+// The cursor tints the cells it passes over, color behind the text and text_color for the text on its head, so
+// the characters stay sharp; an empty cell on the way shows a block that thins as the trail fades.
+// It calls animate(f, fps = fps) while it moves or its trail fades, and nothing once it rests. Resting, it is a
+// plain block at the target, or with hide_native false the terminal's own cursor, which it hides while it moves.
+// freq and damping are the spring's (see step). On 16 colors the trail is left out and the cursor moves a cell at
+// a time; with no colors it is reversed text.
+pub fn animated_cursor(
+    frame:    *mut Frame,
+    r:        Rect,
+    target_x: int,
+    target_y: int,
+    state:    *mut AnimatedCursor,
+    color:       u32  = CURSOR_COLOR,
+    text_color:  u32  = CURSOR_TEXT,
+    trail:       bool = true,
+    freq:        f64  = 24.0,
+    damping:     f64  = 1.0,
+    fps:         int  = 60,
+    hide_native: bool = true,
+) {
+    if not state.placed {
+        mut state.spring.snap(f64(target_x), f64(target_y))
+        set state.placed = true
+    }
+    let moving = mut state.spring.step(f64(target_x), f64(target_y), frame.dt, freq = freq, damping = damping)
+    let head_x = state.spring.x.pos
+    let head_y = state.spring.y.pos
+    let colors = frame.terminal.colors
+    let smears = trail and ((colors == Colors.Rgb) or (colors == Colors.Ansi256))
+    if smears and moving {
+        mut state.remember(head_x, head_y, frame.time)
+    }
+    mut state.forget_before(frame.time - TRAIL_LIFE)
+    if moving or (state.trail_n > 0) {
+        animate(mut frame, fps = fps)
+    }
+    let native = (not hide_native) and (not moving)
+    if not native {
+        set frame.cursor_x = -1
+        set frame.cursor_y = -1
+    }
+    clipped(mut frame, r, {
+        if smears {
+            draw_trail(mut frame, state, head_x, head_y, color)
+        }
+        if not native {
+            draw_head(mut frame, head_x, head_y, moving, color, text_color)
+        }
+    })
+}
+
+// keeps the head's place as the newest sample, over the oldest when the ring is full
+fn remember(cursor: *mut AnimatedCursor, x: f64, y: f64, time: f64) {
+    if cursor.trail_n == TRAIL_MAX {
+        set cursor.trail_start = (cursor.trail_start + 1) % TRAIL_MAX
+        set cursor.trail_n -= 1
+    }
+    set cursor.trail[(cursor.trail_start + cursor.trail_n) % TRAIL_MAX] = TrailPoint(x = x, y = y, time = time)
+    set cursor.trail_n += 1
+}
+
+// drops the samples older than oldest
+fn forget_before(cursor: *mut AnimatedCursor, oldest: f64) {
+    while (cursor.trail_n > 0) and (cursor.trail[cursor.trail_start].time < oldest) {
+        set cursor.trail_start = (cursor.trail_start + 1) % TRAIL_MAX
+        set cursor.trail_n -= 1
+    }
+}
+
+fn draw_head(frame: *mut Frame, head_x: f64, head_y: f64, moving: bool, color: u32, text_color: u32) {
+    let x = int(floor(head_x + 0.5))
+    let y = int(floor(head_y + 0.5))
+    if frame.terminal.colors == {
+        Colors.Mono => {
+            if not contains(frame.clip, x, y) or covered(frame, x, y) then return
+            let col  = glyph_column(frame, x, y)
+            let held = cell(frame, col, y) orelse return
+            let flip = if held.style.attrs.has(Attr.Reverse) {
+                held.style.attrs.without(Attr.Reverse)
+            } else {
+                held.style.attrs.with(Attr.Reverse)
+            }
+            restyle(mut frame, Rect(x = col, y = y, w = 1, h = 1), { held_cell =>
+                Style.of_cell(fg = held_cell.fg, bg = held_cell.bg, attrs = flip)
+            })
+        }
+        Colors.Rgb => {
+            if moving {
+                tint_subcell(mut frame, head_x, head_y, color, fg = text_color)
+            } else {
+                tint_cell(mut frame, x, y, color, fg = text_color)
+            }
+        }
+        else => tint_cell(mut frame, x, y, color, fg = text_color)
+    }
+}
+
+// Walk newest first so a crossing takes its most recent strength and direction.
+fn draw_trail(frame: *mut Frame, cursor: *AnimatedCursor, head_x: f64, head_y: f64, color: u32) {
+    if cursor.trail_n == 0 then return
+    let mut terminal = frame.terminal
+    if terminal.trail_stamp == 255 {
+        for mut held in &mut terminal.back { set held.trail_stamp = 0 }
+        set terminal.trail_stamp = 0
+    }
+    set terminal.trail_stamp += 1
+    let head_row = int(floor(head_y + 0.5))
+    let head_col = glyph_column(frame, int(floor(head_x + 0.5)), head_row)
+    let mut newer = TrailPoint(x = head_x, y = head_y, time = frame.time)
+    for offset in 0..cursor.trail_n {
+        let older   = cursor.trail[(cursor.trail_start + cursor.trail_n - 1 - offset) % TRAIL_MAX]
+        let dx      = newer.x - older.x
+        let dy      = newer.y - older.y
+        let across  = abs(dx) >= abs(dy)
+        let samples = max(int(ceil(max(abs(dx), abs(dy)) * 2.0)), 1)
+        for k in 0..samples {
+            let part = f64(samples - 1 - k) / f64(samples)
+            let x    = int(floor(older.x + (dx * part) + 0.5))
+            let y    = int(floor(older.y + (dy * part) + 0.5))
+            if not contains(frame.clip, x, y) or covered(frame, x, y) then continue
+            let col = glyph_column(frame, x, y)
+            if (col == head_col) and (y == head_row) then continue
+            let index = (y * terminal.w) + col
+            if terminal.back[index].trail_stamp == terminal.trail_stamp then continue
+            let age      = frame.time - (older.time + ((newer.time - older.time) * part))
+            let strength = TRAIL_ALPHA * exp(-max(age, 0.0) / TRAIL_FADE)
+            if strength < TRAIL_MIN then return
+            paint_trail(mut frame, col, y, color, strength, across)
+            set terminal.back[index].trail_stamp = terminal.trail_stamp
+        }
+        set newer = older
+    }
+}
+
+// Both halves of a wide glyph display the style of its leading cell.
+fn glyph_column(frame: *Frame, x: int, y: int) -> int {
+    if contains(frame.area, x, y) and (frame.terminal.back[(y * frame.terminal.w) + x].code_point == WIDE_REST) {
+        return x - 1
+    }
+    return x
+}
+
+fn paint_trail(frame: *mut Frame, x: int, y: int, color: u32, strength: f64, across: bool) {
+    let held = cell(frame, x, y) orelse return
+    if (held.code_point != c' ') and (held.code_point != 0) {
+        tint_cell(mut frame, x, y, color, alpha = strength * 0.6)
+        return
+    }
+    let thickness = clamp(int(round(strength * 8.0)), 1, 8)
+    let block     = if across then BOTTOM_EIGHTHS[thickness] else LEFT_EIGHTHS[thickness]
+    let shade     = blend_oklab(held.style.bg, color, 0.35 + (0.65 * strength))
+    set_cell(mut frame, x, y, block, style = Style().fg(shade))
+}

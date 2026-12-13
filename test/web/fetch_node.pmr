@@ -1,0 +1,33 @@
+// Run by test/web.sh under --target wasm in node (rt/wasm/host.mjs), against fetch_server.mjs at the
+// address in its argument: the host sends each request as it starts, so it is done at once.
+import "std/fetch"
+import "std/http"
+import "std/os"
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "requests")
+    let mut allocator = mut arena.allocator()
+    let base = os::args()[0]
+    let own state = fetch::Request.get(fmt(&mut allocator, base, "/state"))
+    println("done at once: ", state.done())
+    show("state", fetch::finish(own state, &mut allocator))
+    let own post = fetch::Request.post(fmt(&mut allocator, base, "/cmd"), "application/json", "{\"stop\":1}")
+    show("post",     fetch::finish(own post, &mut allocator))
+    show("relative", fetch::finish(own fetch::Request.get("/state"), &mut allocator))
+    show("refused",  fetch::finish(own fetch::Request.get("http://127.0.0.1:1/"), &mut allocator))
+    fetch::abort(own fetch::Request.get(fmt(&mut allocator, base, "/state")))
+}
+
+fn show(label: Str, got: http::Response | http::HttpError) {
+    if let resp = got {
+        let kind = http::header(resp.headers, "content-type") orelse "-"
+        println(label, ": ", resp.status, " type=", kind, " [", Str.from_bytes(resp.body), "]")
+    } else failure {
+        if failure as http::HttpError.{
+            BadUrl        => println(label, ": bad url ", failure.url)
+            ConnectFailed => println(label, ": no answer from ", failure.addr)
+            TimedOut      => println(label, ": timed out")
+            else          => println(label, ": other error")
+        }
+    }
+}

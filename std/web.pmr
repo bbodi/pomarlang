@@ -1,0 +1,232 @@
+// A program that runs in a browser, as a frame loop that reads input by polling.
+// Build it with `pomar build prog.pmr --target web -o outdir/`.
+// The same code also runs natively and under --target wasm, where it receives no events.
+
+import "std/collections"
+
+#link("rt_web_poll")     extern fn rt_web_poll    (out: *mut RawEvent) -> int
+#link("rt_web_canvas_w") extern fn rt_web_canvas_w()                   -> int
+#link("rt_web_canvas_h") extern fn rt_web_canvas_h()                   -> int
+#link("rt_web_scale")    extern fn rt_web_scale   ()                   -> f64
+#link("rt_now")          extern fn rt_now         ()                   -> f64
+#link("rt_web_detach")   extern fn rt_web_detach  (step: *u8)          -> int
+
+// The loop's parts, where step reaches them when the page calls it on every animation frame.
+struct Loop {
+    state: ?*mut u8,   // none until run sets both
+    arena: ?*mut mem::Arena,
+    // run's frame, its state type erased: so a call through it is #unsafe
+    frame: *#alloc #unsafe fn(*mut u8, *mut mem::Allocator, f64) -> bool,
+    last:  Frame,
+}
+fn no_frame(state: *mut u8, allocator: *mut mem::Allocator, delta: f64) -> bool { return false }
+#unsafe let mut LOOP = Loop(state = none, arena = none, frame = no_frame, last = Frame.with_fields(
+    ms     = 0.0,
+    bytes  = 0,
+    allocs = 0,
+))
+
+// Calls frame(state, allocator, dt) until it returns false, and frees everything in arena after each call.
+// In a browser, run returns at once and the page calls frame on every animation frame. Natively and under
+// --target wasm, run loops right here until frame returns false.
+// The callback may be #alloc. In a browser all the work after main runs in it, GPU uploads included.
+// Values kept in state must be allocated in a different, longer-lived memory, because arena is freed every frame.
+pub #alloc fn run[S](
+    state: *mut S,
+    arena: *mut mem::Arena,
+    frame: *#alloc fn(*mut S, *mut mem::Allocator, f64) -> bool,
+) {
+    let mut frame_loop = #unsafe &mut LOOP
+    set frame_loop.state = #cast(*mut u8, state)
+    set frame_loop.arena = arena
+    set frame_loop.frame = #bitcast(*#alloc #unsafe fn(*mut u8, *mut mem::Allocator, f64) -> bool, frame)
+    if (#unsafe rt_web_detach(#bitcast(*u8, step))) != 0 then return
+    let mut last  = #unsafe rt_now()
+    let mut delta = 0.0
+    while #alloc step(delta) {
+        let now   = #unsafe rt_now()
+        set delta = now - last
+        set last  = now
+    }
+}
+
+// one frame, measured, then its memory freed
+#alloc fn step(delta: f64) -> bool {
+    let mut frame_loop = #unsafe &mut LOOP
+    let mut arena      = frame_loop.arena orelse return false
+    let mut state      = frame_loop.state orelse return false
+    let before  = mem::usage(arena)
+    let started = #unsafe rt_now()
+    let mut allocator = mem::allocator(mut arena)
+    let keep_going      = #alloc #unsafe frame_loop.frame(mut state, &mut allocator, delta)
+    let after           = mem::usage(arena)
+    set frame_loop.last = Frame.with_fields(
+        ms     = (#unsafe rt_now() - started) * 1000.0,
+        bytes  = after.used,
+        allocs = after.allocations - before.allocations,
+    )
+    mem::free_all(mut arena, loc = SourceCodeLocation(file = "web::run", line = 0))
+    return keep_going
+}
+
+// The stage of a touch: just put down, moving, or lifted.
+pub enum TouchPhase { Start, Move, End }
+
+// A modifier key. An Event.Key's mods holds the modifiers held down with the key.
+// The order is the page's: it writes bit int(m) for modifier m.
+pub enum Mod { Shift, Ctrl, Alt, Meta }
+
+// Key codes for Event.Key's code. They are the browser's keyCode values.
+// A letter or digit key's code is the uppercase ASCII code of that character.
+pub let KEY_BACKSPACE = 8
+pub let KEY_TAB       = 9
+pub let KEY_ENTER     = 13
+pub let KEY_SHIFT     = 16
+pub let KEY_CTRL      = 17
+pub let KEY_ALT       = 18
+pub let KEY_ESCAPE    = 27
+pub let KEY_SPACE     = 32
+pub let KEY_LEFT      = 37
+pub let KEY_UP        = 38
+pub let KEY_RIGHT     = 39
+pub let KEY_DOWN      = 40
+
+// An input event of the page, as Event.poll returns it.
+pub enum Event {
+    Key { code: int, down: bool, mods: collections::BitSet[Mod] },
+    MouseMove { x: f64, y: f64 },
+    // button: 0 left, 1 middle, 2 right
+    MouseButton { button: int, down: bool, x: f64, y: f64 },
+    Wheel { dx: f64, dy: f64 },
+    Touch { id: int, phase: TouchPhase, x: f64, y: f64 },
+    // the canvas's new size in pixels
+    Resize { w: int, h: int },
+    // the page gained (true) or lost (false) the keyboard
+    Focus: bool,
+    // a code point the user typed, as the keyboard layout makes it; the Key down event comes just before it.
+    // Ctrl and Meta shortcuts type nothing.
+    Text: u32,
+    // text pasted into the page (Ctrl+V, the browser's menu); read it with text
+    Paste: Pasted,
+}
+
+// One record of the runtime's ring, as the page writes it
+struct RawEvent { kind: i32, a: i32, b: i32, mods: i32, x: f64, y: f64 }
+
+// The next input event, or none when this frame has no more.
+// Mouse and touch positions are in canvas pixels. The page keeps up to 256 events between polls, merges
+// mouse moves, and drops events that do not fit.
+// Natively and under node there are no events, so the result is always none.
+pub fn Event.poll() -> ?Event {
+    let mut event = RawEvent(kind = 0, a = 0, b = 0, mods = 0, x = 0.0, y = 0.0)
+    loop {
+        if (#unsafe rt_web_poll(&mut event)) == 0 then return none
+        if event.kind == {
+            1 => return some(Event.Key(
+                code = int(event.a),
+                down = event.b != 0,
+                mods = collections::BitSet[Mod].from_bits(u64(event.mods)),
+            ))
+            2 => return some(Event.MouseMove(x = event.x, y = event.y))
+            3 => return some(Event.MouseButton(button = int(event.a), down = event.b != 0, x = event.x, y = event.y))
+            4 => return some(Event.Wheel(dx = event.x, dy = event.y))
+            5 => {
+                let phase = if event.b == 0 {
+                    TouchPhase.Start
+                } else if event.b == 1 {
+                    TouchPhase.Move
+                } else {
+                    TouchPhase.End
+                }
+                return some(Event.Touch(id = int(event.a), phase = phase, x = event.x, y = event.y))
+            }
+            6 => return some(Event.Resize(w = int(event.a), h = int(event.b)))
+            7 => return some(Event.Focus(event.a != 0))
+            8 => return some(Event.Text(u32(event.a)))
+            9 => return some(Event.Paste(Pasted(id = int(event.a), bytes = int(event.b))))
+            // an unknown kind from a newer page: skip it
+            else => {}
+        }
+    }
+}
+
+// A size in pixels, w wide and h high.
+pub struct Size { pub w: int, pub h: int }
+
+// What the last frame cost: its time in milliseconds, the bytes its arena held at the end, and its allocations.
+// All fields are zero before the first frame has run.
+pub struct Frame { pub ms: f64, pub bytes: int, pub allocs: int }
+
+// The cost of the frame that ran last, as web::run measured it.
+// Read it at the start of the next frame, or, natively, after run returns.
+pub fn Frame() -> Frame {
+    return LOOP.last
+}
+
+// The canvas's size in pixels. This is the size of its backing store: its CSS size times devicePixelRatio.
+// Natively and under node the size is 0 by 0.
+pub fn Size.canvas() -> Size {
+    return Size(w = #unsafe rt_web_canvas_w(), h = #unsafe rt_web_canvas_h())
+}
+
+// How many canvas pixels make one CSS pixel. This is the browser's devicePixelRatio, 2 on most HiDPI screens.
+// Natively it is 1.
+pub fn scale() -> f64 { return #unsafe rt_web_scale() }
+
+// The time in seconds on a monotonic clock, the same as os::now.
+pub fn now() -> f64 { return #unsafe rt_now() }
+
+// ---- the page: the cursor, the title, the clipboard, the theme ----
+// Natively and under node these functions do nothing, and prefers_dark gives false.
+
+#link("rt_web_set_cursor")      extern fn rt_web_set_cursor(which: int)
+#link("rt_web_set_title")       extern fn rt_web_set_title(p: *u8, n: int)
+#link("rt_web_clipboard_write") extern fn rt_web_clipboard_write(p: *u8, n: int)
+#link("rt_web_prefers_dark")    extern fn rt_web_prefers_dark() -> int
+#link("rt_web_paste")           extern fn rt_web_paste       (id: int, dst: ?*mut u8, cap: int) -> int
+
+// A mouse cursor shape for the canvas. The variants are named after the CSS cursors.
+pub enum Cursor {
+    Default,
+    Text,
+    Pointer,
+    ColResize,
+    RowResize,
+    Move,
+    Grab,
+    Grabbing,
+    NotAllowed,
+    Wait,
+    Crosshair,
+    None,
+}
+
+// Shows cursor over the canvas until the next call.
+pub fn set_cursor(cursor: Cursor) { #unsafe rt_web_set_cursor(int(cursor)) }
+
+// Sets the page's title, which the browser tab shows.
+pub fn set_title(title: Str) { #unsafe rt_web_set_title(title.ptr(), title.len()) }
+
+// Puts text on the system clipboard. The browser allows this only shortly after a key press or a click, so call
+// it in the frame that handles the user's copy.
+pub fn clipboard_write(text: Str) { #unsafe rt_web_clipboard_write(text.ptr(), text.len()) }
+
+// Whether the system asks for dark colors, as the page's prefers-color-scheme says.
+pub fn prefers_dark() -> bool { return (#unsafe rt_web_prefers_dark()) != 0 }
+
+// A paste, as Event.Paste carries it. bytes is the length of its text in UTF-8.
+// A browser lets a page read the clipboard only during a paste, so this is the way to get the clipboard's text.
+pub struct Pasted { id: int, pub bytes: int }
+
+// The pasted text, copied into allocator. It can be read only once, so the result is none on a second call,
+// and also when the paste came more than 16 pastes ago.
+pub fn text(pasted: *Pasted, allocator: *mut mem::Allocator) -> ?Str {
+    if pasted.bytes == 0 {
+        if (#unsafe rt_web_paste(pasted.id, none, 0)) < 0 then return none
+        return some("")
+    }
+    let mut bytes = Array[u8].with_len(mut allocator, pasted.bytes)
+    let length = #unsafe rt_web_paste(pasted.id, &mut bytes[0], bytes.len())
+    if length < 0 then return none
+    return some(Str.from_bytes(bytes.slice(0, length)))
+}

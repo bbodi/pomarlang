@@ -1,0 +1,12 @@
+own struct Handle { id: int }
+struct Pair[plain T] { value: T }
+fn copy[plain T](value: T) -> T { return value }
+fn discard[own T](value: own T) { #unsafe forget(own value) }
+fn bad(handle: own Handle) {
+    discard(7)                      // error: discard requires own T, found int
+    discard[int](8)                 // error: discard requires own T, found int
+    let broken = copy(own handle)   // error: copy requires plain T, found own Handle
+    #unsafe forget(own handle)
+}
+fn wrapped(value: Pair[own Handle]) {}   // error: Pair requires plain T, found own Handle
+fn main() {}

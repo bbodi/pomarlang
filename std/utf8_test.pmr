@@ -1,0 +1,14 @@
+fn test_encoded_lengths() {
+    assert(encoded_len(0) == some(1))
+    assert(encoded_len(0x7FF) == some(2))
+    assert(encoded_len(0xFFFF) == some(3))
+    assert(encoded_len(MAX_CP) == some(4))
+    assert(encoded_len(0xD800) == none)
+    assert(encoded_len(MAX_CP + 1) == none)
+}
+
+fn test_count_invalid_bytes() {
+    let bytes: [5]u8 = [0x80, c'a', 0xC2, 0xA2, 0xC0]
+    assert(count(Str.from_bytes(bytes)) == 4)
+    assert(Str.from_bytes(bytes).chars_count() == 4)
+}

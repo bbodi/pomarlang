@@ -1,0 +1,98 @@
+// for mut x in a binds a copy to write through. A copy with no *mut in it, a container read read-only,
+// and a write that lands in the copy itself are errors.
+struct Group {
+    distance: int,
+}
+
+struct Band {
+    first: int,
+    cells: [2]int,
+    items: Array[int],
+    group: *mut Group,
+}
+
+import "std/thread"
+
+struct Holder {
+    groups: Array[*mut Group],
+    bands:  Array[Band],
+    maybe:  Array[?*mut Group],
+    views:  Array[[]mut int],
+    plain:  Array[int],
+    queue:  thread::Channel[*mut Group],
+    table:  Map[*mut Group, *mut Group],
+}
+
+fn nothing_to_write(holder: *mut Holder, numbers: *mut Array[int]) {
+    for mut number in holder.plain { println(number) }   // error: for mut needs &mut a: a copy of int holds no *mut to write through
+    // one error: the set of a copy that was rejected says nothing more
+    // no error: number is the loop
+    for mut number in numbers { set number = 3 }   // error: for mut needs mut a: a copy of int holds no *mut to write through
+}
+
+// a Channel is exempt from read-only, but its message copy still loses a set, and an int message holds no *mut
+fn channel_errors(reader: *Holder, numbers: *thread::Channel[int], holder: *mut Holder) {
+    for mut group in reader.queue { set group = holder.groups[0] }   // error: group is the loop's copy of an element: this set is lost
+    for mut number in numbers { println(number) }                     // error: for mut needs mut a: a copy of int holds no *mut to write through
+}
+
+// mut goes on the element: a key or an index behind a read-only place does not lend its *mut
+fn mut_not_last(reader: *Holder) {
+    for mut key, value in reader.table { println(value.distance) }   // error: only the last loop variable takes mut: write for key, mut value in ...
+    for mut index, group in reader.groups { println(index) }          // error: only the last loop variable takes mut: write for index, mut group in ...
+}
+
+fn read_only_source(reader: *Holder, view: []*mut Group, by_value: Array[*mut Group], holder: *mut Holder) {
+    for mut group in reader.groups { set group.distance = 1 }   // error: reader.groups is read-only here, and so is what its elements point at
+    for mut group in view { set group.distance = 1 }            // error: view is read-only here
+    for mut group in by_value { set group.distance = 1 }        // error: by_value is read-only here
+    let kept = holder.groups
+    for mut group in kept { set group.distance = 1 }            // error: kept is read-only here
+}
+
+fn lost_writes(holder: *mut Holder, groups: *mut Array[*mut Group]) {
+    for mut group in groups {
+        set group = groups[0]   // error: group is the loop's copy of an element: this set is lost. To write the element itself: for mut p in mut a
+    }
+    for mut group in holder.groups {
+        set group = holder.groups[0]   // error: group is the loop's copy of an element: this set is lost. To write the element itself: for mut p in &mut a
+    }
+    for mut band in holder.bands {
+        set band.first          = 1   // error once: band is the loop's copy of an element: this set is lost. To write the element itself: for mut p in &mut a, set *p = ...
+        set band.group.distance = 2
+    }
+    for mut cells in holder.bands {
+        set cells.cells[0] += 1   // error: cells is the loop's copy of an element
+    }
+    for mut slot in holder.maybe {
+        set slot = none   // error: slot is the loop's copy of an element
+    }
+}
+
+// the copy is no writable place: what it holds by value stays, a view is written through a let mut of it
+fn copy_stays(holder: *mut Holder, memory: *mut mem::Allocator) {
+    for mut view in holder.views {
+        set view[0] = 1   // error: view is the loop's copy and stays as it is: to write what it views, bind it first, let mut writable = view
+    }
+    for mut band in holder.bands {
+        mut band.items.push(mut memory, 1)   // error: band is the loop's copy of an element: a write through this &mut is lost
+    }
+    for mut group in holder.groups {
+        swap(&mut group, &mut group)   // error: group is the loop's copy of an element: a write through this &mut is lost
+    }
+    for mut band in holder.bands {
+        bump(&mut band.first)   // error: band is the loop's copy of an element: a write through this &mut is lost
+    }
+}
+
+fn bump(number: *mut int) {
+    set *number += 1
+}
+
+fn swap(left: *mut *mut Group, right: *mut *mut Group) {
+    let kept   = *left
+    set *left  = *right
+    set *right = kept
+}
+
+fn main() {}

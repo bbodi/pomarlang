@@ -1,0 +1,9 @@
+// Another module's private op::eq serves neither == here nor a std generic called from here.
+import "lib/private_op_shape"
+
+fn main() {
+    let shapes = [private_op_shape::Shape.Dot, private_op_shape::Shape.Box(w = 1, h = 2)]
+    let same   = shapes[0] == shapes[1]                                  // error: Shape has no == here: its #impl(op::eq) is not pub, and this is another module
+    let found  = shapes.contains(private_op_shape::Shape.Box(w = 1, h = 2))   // error: in contains[Shape], here
+    println(same, found)                                                 // no error: Shape has payloads, so no ==
+}

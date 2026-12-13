@@ -1,0 +1,35 @@
+// and/or skip the right operand when the left decides (the zero-guard idiom); not on bool.
+#unsafe let mut calls = 0
+
+fn yes() -> bool {
+    #unsafe set calls += 1
+    return true
+}
+
+fn says_no() -> bool {
+    #unsafe set calls += 1
+    return false
+}
+
+fn safe_div(a: int, b: int) -> bool {
+    return (b != 0) and ((a / b) > 1)
+}
+
+fn main() {
+    println(says_no() and yes(), " ", calls)
+    println(yes() or says_no(), " ", calls)
+    println(yes() and yes(), " ", calls)
+    println(says_no() or says_no(), " ", calls)
+    println(safe_div(10, 0), " ", safe_div(10, 2), " ", safe_div(1, 2))
+    let numbers = [1, 2, 3]
+    let index   = 7
+    println("guarded ", (index < numbers.len()) and (numbers[index] == 2))
+    println("not ", not yes(), " ", not says_no())
+    println("calls ", calls)
+    if says_no() and yes() {
+        println("wrong")
+    } else {
+        println("else")
+    }
+    println("final ", calls)
+}

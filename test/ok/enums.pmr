@@ -1,0 +1,69 @@
+// Named variants, matching with narrowing, payload-less enums, nesting.
+enum Packet {
+    Empty,
+    Ping: int,
+    Welcome { id: int, nick: Str },
+}
+
+enum Dir { North, East, South, West }
+
+enum Event { Net: Packet, Key: int, Quit }
+
+fn describe(packet: Packet) -> Str {
+    return if packet as Packet.{
+        Empty   => "empty"
+        Ping    => "ping"
+        Welcome => packet.nick
+    }
+}
+
+fn rename(packet: *mut Packet, nick: Str) {
+    let mut edited = *packet
+    if edited as Packet.Welcome {
+        set edited.nick = nick
+        set *packet     = edited
+    }
+}
+
+fn turn(direction: Dir) -> Dir {
+    return if direction as Dir.{
+        North => Dir.East
+        East  => Dir.South
+        South => Dir.West
+        West  => Dir.North
+    }
+}
+
+fn main() {
+    let w: Packet = {
+        let mut w: Packet = Packet.Welcome(id = 7, nick = "bob")
+        println(describe(w))
+        rename(&mut w, "alice")
+        w
+    }
+    println(describe(w))
+    println(describe(Packet.Ping(42)))
+    println(describe(Packet.Empty))
+    let mut direction = Dir.North
+    for i in 0..5 { set direction = turn(direction) }
+    println("dir ", direction, " ", direction == Dir.East)
+    let evs = [Event.Net(Packet.Ping(3)), Event.Key(65), Event.Net(Packet.Empty), Event.Quit]
+    for event in evs {
+        if event as Event.{
+            Net => {
+                let packet = event.value
+                if packet as Packet.{
+                    Ping => println("net ping ", packet.value)
+                    else => println("net other")
+                }
+            }
+            Key  => println("key ", event.value)
+            Quit => println("quit")
+        }
+    }
+    if w as Packet.Welcome {
+        println("welcome ", w.id, " ", w.nick)
+    } else {
+        println("not welcome")
+    }
+}

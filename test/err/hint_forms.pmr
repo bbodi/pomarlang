@@ -1,0 +1,13 @@
+// The fixes errors print, each in the form that compiles; test/lint/hint_forms.pmr has the warnings
+#unsafe let mut rows: Array[int] = []
+#unsafe let mut counts: [4]int   = [1, 2, 3, 4]
+
+// error: counts is a global: write for mut x in #unsafe &mut counts
+fn reset() {
+    for mut count in &mut counts { set *count = 0 }
+}
+
+fn main() {
+    push(#unsafe &mut rows, 3)   // error: write #unsafe mut rows.push(mut allocator, x); #unsafe mut rows.try_push(x) never allocates
+    println(reset)
+}

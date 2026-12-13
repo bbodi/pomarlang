@@ -1,0 +1,10 @@
+// A buffer freed through an allocator that did not make it panics in a debug build.
+import "std/heap"
+#alloc fn main() {
+    let mut scratch_arena  = #alloc mem::Arena.create(64 * mem::KB, name = "scratch")
+    let mut scratch        = mut scratch_arena.allocator()
+    let mut documents_heap = #alloc heap::Heap.create(64 * mem::KB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let numbers = Array[int].with_cap(&mut scratch, 4)
+    numbers.free(&mut documents)
+}

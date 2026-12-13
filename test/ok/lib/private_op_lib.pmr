@@ -1,0 +1,31 @@
+// A private enum with private operators: the std generics this module calls on it find them.
+import "std/json"
+
+enum Shape { Dot, Box { w: int, h: int } }
+
+#impl(op::eq) fn equals(a: Shape, b: Shape) -> bool {
+    if a as Shape.Box {
+        if b as Shape.Box then return (a.w == b.w) and (a.h == b.h)
+        return false
+    }
+    if b as Shape.Box then return false
+    return true
+}
+
+#impl(json::to_json) fn write_json(shape: Shape, w: *mut json::Writer) {
+    if shape as Shape.Box {
+        json::write(mut w, shape.w * shape.h)
+        return
+    }
+    json::write(mut w, "dot")
+}
+
+pub fn has_box(w: int, h: int) -> bool {
+    let shapes = [Shape.Dot, Shape.Box(w = 1, h = 2)]
+    return shapes.contains(Shape.Box(w = w, h = h))
+}
+
+pub fn shapes_json(allocator: *mut mem::Allocator, w: int, h: int) -> Str {
+    let shapes = [Shape.Dot, Shape.Box(w = w, h = h)]
+    return json::encode(mut allocator, &shapes)
+}

@@ -1,0 +1,74 @@
+// ---- accordion ----
+
+// Sections one under another in r, each a header row and, while open[i] is true, a body of heights[i] rows under
+// it. Returns the rect of each section's body, for the program to draw it in: h is 0 for a closed section, and
+// the rect is cut where r ends.
+// The program owns the flags; open needs an entry per title, and a missing height counts as 0.
+// While the accordion has the focus, up and down (k, j) move the lit header *sel, and enter or space opens or
+// closes its section. A click on a header lights it and opens or closes its section.
+// Headers show ▾ when open and ▸ when closed, in style (the theme's strong by default); the lit one is reversed while the accordion has the focus.
+// cost: an Array of len(titles) Rects in allocator; scratch remains until the allocator is reset or freed
+pub fn accordion(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    titles:    []Str,
+    mut open:  []mut bool,
+    heights:   []int,
+    sel:       *mut int,
+    style: ?Style = none,
+) -> Array[Rect] {
+    let style   = style orelse frame.theme.strong
+    let focused = focusable(mut frame, r)
+    let count   = len(titles)
+    set *sel    = clamp(*sel, 0, max(count - 1, 0))
+    // a click on a header, found with the sections as they were drawn
+    let bottom = r.y + r.h
+    let mut y = r.y
+    for i in 0..count {
+        if y >= bottom then break
+        if clicked(mut frame, Rect(x = r.x, y = y, w = r.w, h = 1)) {
+            set *sel = i
+            flip(mut open, i)
+            break
+        }
+        set y += 1 + section_height(open, heights, i)
+    }
+    if focused {
+        if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+            set *sel = max(*sel - 1, 0)
+        } else if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+            set *sel = min(*sel + 1, max(count - 1, 0))
+        } else if pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space) {
+            flip(mut open, *sel)
+        }
+    }
+    let mut bodies = Array[Rect].with_cap(mut allocator, count)
+    set y = r.y
+    for i, title in titles {
+        let header = Rect(x = r.x, y = y, w = r.w, h = 1)
+        let look   = if focused and (i == *sel) then style.reverse() else style
+        if y < bottom {
+            fill(mut frame, header, look)
+            let after = put_in(mut frame, r.x, y, if i < len(open) and open[i] then "▾ " else "▸ ", look, header)
+            put_in(mut frame, after, y, title, look, header)
+        }
+        let body_h = section_height(open, heights, i)
+        let top    = min(y + 1, bottom)
+        mut bodies.push(mut allocator, Rect(x = r.x, y = top, w = r.w, h = max(min(body_h, bottom - top), 0)))
+        set y += 1 + body_h
+    }
+    return bodies
+}
+
+// the rows of section i's body: its height while it is open, else 0
+fn section_height(open: []bool, heights: []int, i: int) -> int {
+    if (i >= len(open)) or (not open[i]) or (i >= len(heights)) then return 0
+    return max(heights[i], 0)
+}
+
+fn flip(mut open: []mut bool, i: int) {
+    if i < len(open) {
+        set open[i] = not open[i]
+    }
+}

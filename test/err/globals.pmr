@@ -1,0 +1,54 @@
+// A global that changes is #unsafe let mut, and every write to it says #unsafe; reads need nothing.
+struct Buf { x: int }
+struct Holder { buf: *mut Buf, n: int }
+
+let LIMIT               = 10
+#unsafe let mut counter = 0
+#unsafe let mut items: Array[int] = []
+#unsafe let mut holder  = Holder(buf = #cast(*mut Buf, 0), n = 0)
+
+fn grow(a: *mut Array[int]) { push(mut a, 1) }
+
+fn writes() {
+    set counter = 1       // error: counter is a global, write #unsafe set
+    set counter += 1      // error: counter is a global, write #unsafe set
+    set holder.n = 2      // error: holder is a global, write #unsafe set
+    set items[0] = 3      // error: items is a global, write #unsafe set
+    grow(&mut items)      // error: items is a global, write #unsafe &mut
+    push(&mut items, 4)   // error: items is a global, write #unsafe &mut
+    set LIMIT = 11        // error: LIMIT is a global let, it does not change
+}
+
+fn marked_ok() {
+    #unsafe set counter = 1
+    #unsafe set counter += 1
+    #unsafe set holder.n = 2
+    #unsafe set items[0] = 3
+    grow(#unsafe &mut items)
+    push(#unsafe &mut items, 4)
+    if counter > 2 {
+        #unsafe set counter = 0
+    }
+    println(counter, LIMIT, items.len())   // reads: no mark
+}
+
+fn marks_on_locals() {
+    let mut n = 0
+    #unsafe set n = 1      // error: #unsafe set marks a write to a global let mut
+    let mut a = Array[int].with_cap(1)
+    grow(#unsafe &mut a)   // error: #unsafe &mut marks a write to a global let mut
+}
+
+fn through_a_read() {
+    let mut b = holder.buf            // a *Buf: a read gives no write access
+    set b.x = 1                       // error: read-only
+    let mut c = #unsafe &mut holder   // the mark is on the pointer, writes through it need none
+    set c.buf.x = 1
+}
+
+fn main() {
+    writes()
+    marked_ok()
+    marks_on_locals()
+    through_a_read()
+}

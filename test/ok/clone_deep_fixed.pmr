@@ -1,0 +1,25 @@
+// clone() follows memory inside [N]T fields.
+struct Named { names: [2]Str, grid: [2][2]Str, tags: Array[Str] }
+
+#alloc fn main() {
+    let mut memory_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory        = mut memory_arena.allocator()
+    let mut scratch_arena = #alloc mem::Arena.create(1 * mem::MB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+
+    let mut keep = Named(names = ["", ""], grid = [["", ""], ["", ""]], tags = Array[Str].with_len(&mut memory, 0))
+    {
+        let mut tag_items = Array[Str].with_len(&mut scratch, 1)
+        set tag_items[0] = fmt(&mut scratch, "tag", 7).as_str()
+        let named        = Named(
+            names = [fmt(&mut scratch, "a", 1).as_str(), fmt(&mut scratch, "b", 2).as_str()],
+            grid  = [[fmt(&mut scratch, "g", 0).as_str(), "x"], ["y", fmt(&mut scratch, "g", 3).as_str()]],
+            tags  = tag_items,
+        )
+        set keep = clone(&mut memory, named)
+    }
+    mut scratch_arena.free_all()
+    // reuse the freed memory so a shallow copy would read garbage
+    let junk = Array[u8].with_len(&mut scratch, 65536)
+    println(keep.names[0], " ", keep.names[1], " ", keep.grid[0][0], " ", keep.grid[1][1], " ", keep.tags[0])
+}

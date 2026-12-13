@@ -1,0 +1,38 @@
+// What thread::spawn accepts: a *fn of one parameter, a name or a value, and an argument that fits it.
+import "std/thread"
+
+own struct Ticket { id: int }
+#link("abs") extern fn c_abs(x: i32) -> i32
+fn each_twice(body: #block(x: int)) {
+    body(1)
+    body(2)
+}
+fn ident[T](x: T)           -> T   { return x }
+fn two     (a: int, b: int) -> int { return a + b }
+fn zero    ()               -> int { return 0 }
+#unsafe fn raw(p: *u8) -> int { return 0 }
+fn take(t: own Ticket) -> int {
+    let id = t.id
+    #unsafe forget(own t)
+    return id
+}
+fn bump(p: *mut int) { set *p += 1 }
+fn work(x: int) -> int { return x }
+
+fn main() {
+    let f = 3
+    thread::spawn(f,          1)                    // error: spawn runs a *fn with one parameter, not int
+    thread::spawn(c_abs,      1)                    // error: c_abs is an extern: a C function has no address here
+    thread::spawn(each_twice, 1)                    // error: each_twice is an inline function and has no address
+    thread::spawn(ident,      1)                    // error: ident is generic: write a function that calls one instance
+    thread::spawn(two,        1)                    // error: spawn passes one argument, the function takes 2
+    thread::spawn(zero,       1)                    // error: spawn passes one argument, the function takes 0
+    thread::spawn(raw,        1)                    // error: spawn requires a plain *fn: an #unsafe fn cannot start a thread
+    thread::join(own thread::spawn(work, "text"))   // error: expected int, found Str
+    let own tk = Ticket(id = 1)
+    thread::join(own thread::spawn(take, tk))       // error: Ticket is own, write own tk
+    let mut n = 0
+    thread::join(own thread::spawn(bump, n))        // error: the function takes *mut int, write
+    thread::spawn(work)                             // error: spawn takes 2 arguments
+    thread::spawn(nowhere, 1)                       // error: unknown name nowhere
+}

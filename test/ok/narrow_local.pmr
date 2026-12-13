@@ -1,0 +1,94 @@
+// Narrowing works on locals; a field, an element, a global or *p is copied into one first.
+
+enum Kind  { Mesh: int, Light { lumen: int }, Empty }
+struct Obj { name: Str, kind: Kind }
+
+own struct Tok { id: int }
+fn close(token: own Tok) { #unsafe forget(own token) }
+own enum Res      { Held: own Tok, Gone }
+own struct Holder { res: own Res }
+
+fn by_value(kind: Kind) -> int {
+    if kind as Kind.{
+        Mesh  => return kind.value
+        Light => return kind.lumen
+        Empty => return 0
+    }
+}
+
+// a copy, matched, and written back
+fn bump(kind_ptr: *mut Kind) {
+    let mut kind = *kind_ptr
+    if kind as Kind.Mesh {
+        set kind.value += 1
+        set *kind_ptr = kind
+    }
+}
+
+fn bump_field(obj: *mut Obj) {
+    let mut kind = obj.kind
+    if kind as Kind.Light {
+        set kind.lumen *= 2
+        set obj.kind = kind
+    }
+}
+
+fn drop_res(r: own Res) {
+    if own r as Res.{
+        Held => close(own r.value)
+        Gone => {}
+    }
+}
+
+// an own enum moves out with mem::replace, is matched with if own, and goes back
+fn renumber(h: *mut Holder, id: int) {
+    let own r = mem::replace(&mut h.res, own Res.Gone)
+    if own r as Res.{
+        Held => {
+            println("held ", r.value.id)
+            set r.value.id = id
+            drop_res(own mem::replace(&mut h.res, own r))
+        }
+        Gone => drop_res(own mem::replace(&mut h.res, own r))
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println(by_value(Kind.Mesh(3)), " ", by_value(Kind.Light(lumen = 5)), " ", by_value(Kind.Empty))
+
+    let mut mesh = Kind.Mesh(1)
+    bump(&mut mesh)
+    if mesh as Kind.Mesh {
+        set mesh.value += 10   // a write to the payload keeps the variant
+        println("m ", mesh.value)
+    }
+
+    let mut objs = clone(&mut memory, [
+        Obj(name = "lamp", kind = Kind.Light(lumen = 4)),
+        Obj(name = "cube", kind = Kind.Mesh(7)),
+    ])
+    bump_field(&mut objs[0])
+    for obj in objs {
+        let kind = obj.kind
+        if kind as Kind.{
+            Mesh  => println(obj.name, " mesh ", kind.value)
+            Light => println(obj.name, " light ", kind.lumen)
+            Empty => println(obj.name, " empty")
+        }
+    }
+
+    let found: ?Kind = some(Kind.Mesh(9))
+    if let kind = found {
+        if (kind as Kind.Mesh) and kind.value > 5 {
+            println("found ", kind.value)
+        }
+    }
+
+    let own h = Holder(res = Res.Held(Tok(id = 1)))
+    renumber(&mut h, 2)
+    renumber(&mut h, 3)
+    drop_res(own h.res)
+}

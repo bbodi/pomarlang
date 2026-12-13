@@ -1,0 +1,281 @@
+// Latency as a landscape: each slice of traffic is a ridge, its histogram of request times from fast at the left
+// to slow at the right. New slices rise at the front and move back, the far ones hidden behind the near ones, on a
+// braille tui::Canvas. The numbers on top follow the newest slice on springs. Every few seconds the slow requests
+// come back as an amber crest.
+//
+//     build/pomar run examples/tui/ridgeline.pmr --release
+//
+// s sends a burst of slow requests now, x shows the hidden lines, space pauses, q, esc or ctrl+c quit.
+import "std/tui"
+
+use tui
+
+// slices of traffic a second, and how many ridges the landscape holds
+let RATE: f64 = 8.0
+let RIDGES    = 34
+// when the slow requests first come, in seconds, for how long, and how often they come back
+let SPIKE_AT: f64    = 1.9
+let SPIKE_FOR: f64   = 0.5
+let SPIKE_EVERY: f64 = 9.0
+// where on the latency axis the slow requests pile up, 0 to 1
+let SPIKE_AT_U: f64 = 0.8
+// how many grades of grey, and of amber, the ridges fade through from front to back
+let SHADES = 14
+
+let BACKGROUND: u32 = tui::hex_rgb(0x0A0D12)
+let AMBER: u32      = tui::hex_rgb(0xFFB454)
+
+// The latency axis's marks: where they sit, 0 to 1, and their names.
+struct Tick { at: f64, name: Str }
+
+let TICKS: Array[Tick] = [
+    Tick(at = 0.02,       name = "1ms"),
+    Tick(at = 0.36,       name = "40ms"),
+    Tick(at = 0.62,       name = "200ms"),
+    Tick(at = SPIKE_AT_U, name = "1s"),
+    Tick(at = 0.97,       name = "5s"),
+]
+
+// The numbers on top, each on a spring towards what the newest slice measured.
+struct Stats { p50: Spring, p99: Spring, rate: Spring }
+
+struct App {
+    // seconds of traffic shown so far; it stands still while paused
+    clock:  f64,
+    paused: bool,
+    xray:   bool,
+    // when the last burst asked for with s came, on clock
+    burst: ?f64,
+    stats: Stats,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, mouse = false) orelse err {
+        eprintln("ridgeline: ", err.why)
+        return
+    }
+    let mut app = App(clock = 0.0, paused = false, xray = false, burst = none, stats = Stats(
+        p50  = Spring(pos = 38.0),
+        p99  = Spring(pos = 182.0),
+        rate = Spring(pos = 12400.0),
+    ))
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    if pressed(mut frame, Key.Space) {
+        set app.paused = not app.paused
+    }
+    if pressed(mut frame, Key.X) {
+        set app.xray = not app.xray
+    }
+    if pressed(mut frame, Key.S) {
+        set app.burst = some(app.clock)
+    }
+    animate(mut frame, fps = 60)
+    if not app.paused {
+        set app.clock += min(frame.dt, 0.1)
+    }
+    measure(mut app, frame.dt)
+    let area = frame.area
+    fill(mut frame, area, Style().bg(BACKGROUND))
+    if area.h < 5 then return false
+    let stage = Rect(x = 0, y = 2, w = area.w, h = area.h - 4)
+    let mut canvas = Canvas(mut allocator, stage.w, stage.h)
+    landscape(mut allocator, &mut canvas, app)
+    draw_canvas(mut frame, stage, &canvas, style = Style().bg(BACKGROUND))
+    numbers(mut allocator, mut frame, app)
+    axis(mut frame, app, area.h - 1)
+    let keys = ["s", "burst", "x", "x-ray", "space", if app.paused then "go on" else "pause", "q", "quit"]
+    help(
+        mut frame,
+        Rect(x = 1, y = 1, w = area.w - 2, h = 1),
+        keys,
+        style = Style().fg(tui::hex_rgb(0x4A505A)).bg(BACKGROUND),
+        key   = Style().fg(tui::hex_rgb(0x7D838C)).bg(BACKGROUND),
+    )
+    return false
+}
+
+// A few times a second the numbers take the newest slice's measure; in between they glide there.
+fn measure(app: *mut App, dt: f64) {
+    let newest = int(floor(app.clock * RATE))
+    let tick   = int(floor(app.clock * 5.0))
+    let hot    = slow(app, newest)
+    let mut stats = &mut app.stats
+    step(&mut stats.p50, 36.0 + round(hash(tick, 11) * 6.0) + (hot * 9.0), dt, freq = 10.0)
+    step(&mut stats.p99, 176.0 + round(hash(tick, 12) * 18.0) + (hot * 790.0), dt, freq = 9.0)
+    step(&mut stats.rate, 12100.0 + round(hash(tick, 13) * 700.0) - (hot * 2600.0), dt, freq = 10.0)
+}
+
+// The ridges, from the front back. Each column remembers the highest dot drawn in it so far, and a farther ridge
+// is drawn only above that, so the near ones hide what is behind them.
+fn landscape(allocator: *mut mem::Allocator, canvas: *mut Canvas, app: *App) {
+    let width  = canvas.dots_w
+    let height = canvas.dots_h
+    let mut horizon = Array[int].with_len(mut allocator, width)
+    for x in 0..width {
+        set horizon[x] = height
+    }
+    let newest = int(floor(app.clock * RATE))
+    // how far the newest slice has moved back since it came, 0 to 1
+    let phase = (app.clock * RATE) - f64(newest)
+    let front = f64(height - 3)
+    let back  = f64(height) * 0.17
+    for ridge in 0..(RIDGES + 1) {
+        let id    = newest - ridge
+        let depth = (f64(ridge) + phase) / f64(RIDGES)
+        if depth > 1.0 then break
+        // farther ridges sit higher, closer together, narrower and lower
+        let far   = (1.0 - (1.0 / (1.0 + (0.6 * depth)))) / (1.0 - (1.0 / 1.6))
+        let base  = front - ((front - back) * far)
+        let size  = 1.0 / (1.0 + (0.7 * depth))
+        let half  = f64(width) * 0.485 * size
+        let left  = int(ceil((f64(width) / 2.0) - half))
+        let right = int(floor((f64(width) / 2.0) + half))
+        // a slice rises as it comes, and sinks away at the back
+        let arrive = min(1.0, (f64(ridge) + phase) / 1.2)
+        let leave  = min(1.0, (1.0 - depth) * 9.0)
+        let tall   = f64(height) * 0.3 * size * arrive * arrive * (3.0 - (2.0 * arrive)) * leave
+        let shade  = min(SHADES - 1, int(depth * f64(SHADES)))
+        let grey   = Style().fg(ridge_color(shade, warm = false))
+        let crest  = Style().fg(ridge_color(shade, warm = true))
+        let hot    = slow(app, id) > 0.12
+        let mut last: ?int = none
+        for x in left..(right + 1) {
+            let across = f64(x - left) / f64(max(1, right - left))
+            let y      = int(round(base - (histogram(app, id, across) * tall)))
+            let limit  = if app.xray then height else horizon[x]
+            let look   = if hot and (abs(across - SPIKE_AT_U) < 0.1) then crest else grey
+            // the line runs from the last column's height, a dot towards this one, to this one's
+            let toward = if let was = last then (if y > was then was + 1 else was - 1) else y
+            for dot in max(min(y, toward), 0)..min(max(y, toward) + 1, limit) {
+                plot(mut canvas, x, dot, style = look)
+            }
+            if y < horizon[x] {
+                set horizon[x] = y
+            }
+            set last = some(y)
+        }
+    }
+}
+
+// The color of a ridge shade steps back, 0 at the front: white to grey, or amber to dim amber.
+fn ridge_color(shade: int, warm: bool) -> u32 {
+    let light = 1.0 - (0.8 * pow(f64(shade) / f64(SHADES - 1), 0.8))
+    if not warm {
+        let grey = int(round(235.0 * light))
+        return tui::rgb(grey, grey, min(255, grey + 8))
+    }
+    let amber = min(1.0, light + 0.15)
+    return tui::rgb(int(round(255.0 * amber)), int(round(180.0 * amber)), int(round(84.0 * amber)))
+}
+
+// How much of a slice's traffic was slow, 0 to 1, by the slice's number: the crest that comes back every few
+// seconds, or a burst sent with s.
+fn slow(app: *App, id: int) -> f64 {
+    let at       = f64(id) / RATE
+    let since    = (at + (SPIKE_EVERY / 2.0)) - SPIKE_AT
+    let offset   = (since - (floor(since / SPIKE_EVERY) * SPIKE_EVERY) - (SPIKE_EVERY / 2.0)) / SPIKE_FOR
+    let periodic = exp(0.0 - (offset * offset))
+    let burst    = app.burst orelse return periodic
+    let late     = (at - burst) / SPIKE_FOR
+    return max(periodic, exp(0.0 - (late * late)))
+}
+
+// A slice's histogram at a point of the latency axis, 0 to 1 across: about 0 to 1 high.
+fn histogram(app: *App, id: int, across: f64) -> f64 {
+    let center = 0.36 + (0.05 * sin(f64(id) * 0.23)) + (0.05 * (hash(id, 1) - 0.5))
+    let spread = 0.085 + (0.03 * hash(id, 2))
+    let offset = (across - center) / spread
+    let body   = (0.62 + (0.3 * hash(id, 3))) * exp(0.0 - (offset * offset))
+    // a long tail to the right, and the texture of real traffic, only where there is traffic
+    let tail  = if across > center then 0.2 * exp(0.0 - ((across - center) * 7.0)) else 0.0
+    let cover = exp(0.0 - pow((across - 0.47) / 0.3, 2.0))
+    let noise = (0.085 * sin((across * 37.0) + (hash(id, 4) * 6.3))) +
+        (0.06 * sin((across * 71.0) + (hash(id, 5) * 6.3))) +
+        (0.04 * sin((across * 113.0) + (hash(id, 6) * 6.3)))
+    let late  = (across - SPIKE_AT_U) / 0.045
+    let spike = slow(app, id) * (0.9 + (0.2 * hash(id, 7))) * exp(0.0 - (late * late))
+    return max(0.0, body + tail + (noise * cover * (0.5 + body))) + spike
+}
+
+// a number from 0 to 1 that looks random but is always the same for x, y
+fn hash(x: int, y: int) -> f64 {
+    let mixed = wrapping_add(wrapping_mul(u32(x & 0xFFFFFFFF), 374761393), wrapping_mul(u32(y & 0xFFFFFFFF), 668265263))
+    let value = wrapping_mul(mixed ^ (mixed >> 13), 1274126177)
+    return f64(value ^ (value >> 16)) / 4294967296.0
+}
+
+// p50, p99 and the request rate across the top row; p99 turns amber while the slow requests are in.
+fn numbers(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
+    let width  = frame.area.w
+    let bright = Style().fg(tui::rgb(255, 255, 255)).bg(BACKGROUND).bold()
+    let dim    = Style().fg(tui::hex_rgb(0x7D838C)).bg(BACKGROUND)
+    let warm   = Style().fg(AMBER).bg(BACKGROUND).bold()
+    let hot    = slow(app, int(floor(app.clock * RATE))) > 0.2
+    let third  = (width - 2) / 3
+    tui::put(mut frame, 1, 0, "p50", style = dim)
+    tui::put(mut frame, 5, 0, fmt(mut allocator, "${int(round(app.stats.p50.pos))} ms"), style = bright)
+    tui::put(mut frame, 1 + third, 0, "p99", style = if hot then warm else dim)
+    tui::put(
+        mut frame,
+        5 + third,
+        0,
+        fmt(mut allocator, "${int(round(app.stats.p99.pos))} ms"),
+        style = if hot then warm else bright,
+    )
+    let flow = fmt(mut allocator, "${commas(mut allocator, int(round(app.stats.rate.pos)))} req/s")
+    tui::put(mut frame, width - str_width(flow) - 1, 0, flow, style = bright)
+    let state = if app.paused then "paused" else if app.xray then "x-ray" else ""
+    tui::put(mut frame, 1 + (2 * third), 0, state, style = warm)
+}
+
+// 12400 as "12,400"
+fn commas(allocator: *mut mem::Allocator, value: int) -> Str {
+    let digits = fmt(mut allocator, "${value}")
+    let mut out = String.with_cap(mut allocator, digits.len() + 4)
+    for i, digit in digits.as_bytes() {
+        if (i > 0) and (digit != c'-') and (((digits.len() - i) % 3) == 0) {
+            mut out.push(mut allocator, c',')
+        }
+        mut out.push(mut allocator, digit)
+    }
+    return out.as_str()
+}
+
+// the latency axis under the nearest ridge; 1s lights up while the slow requests are in
+fn axis(frame: *mut Frame, app: *App, row: int) {
+    let width = frame.area.w
+    let span  = f64(width) * 0.97
+    let start = (f64(width) - span) / 2.0
+    let hot   = slow(app, int(floor(app.clock * RATE))) > 0.2
+    let dim   = Style().fg(tui::hex_rgb(0x7D838C)).bg(BACKGROUND)
+    let warm  = Style().fg(AMBER).bg(BACKGROUND).bold()
+    for tick in TICKS {
+        let x   = int(round(start + (tick.at * span) - (f64(str_width(tick.name)) / 2.0)))
+        let lit = hot and (tick.at == SPIKE_AT_U)
+        tui::put(
+            mut frame,
+            clamp(x, 0, width - str_width(tick.name)),
+            row,
+            tick.name,
+            style = if lit then warm else dim,
+        )
+    }
+}

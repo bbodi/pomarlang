@@ -1,0 +1,168 @@
+// std/tui styled text and layout helpers on a headless terminal: spans wrapped across span edges, aligned and
+// measured; pad, place; wide symbols
+import "std/tui"
+
+fn screen(allocator: *mut mem::Allocator, terminal: *tui::Terminal) {
+    println("+--------------------+")
+    println(tui::dump(terminal, mut allocator))
+    println("+--------------------+")
+}
+
+fn show_rect(label: Str, r: tui::Rect) { println(label, ": ", r.x, ",", r.y, " ", r.w, "x", r.h) }
+
+fn wrapping(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 6, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let red   = tui::Style().fg(tui::RED).bold()
+    let items = [
+        tui::span("Hello "),
+        tui::span("beautiful", style = red),
+        tui::span(" world, this is a long line"),
+        tui::span("\nsecond line", style = tui::Style().italic()),
+    ]
+    // the word "beautiful" and the one after the span edge break where they must
+    let used = tui::spans(&mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 12, h = 6), items)
+    println(
+        "rows used ",
+        used,
+        " height at 12: ",
+        tui::spans_height(mut allocator, items, 12),
+        " at 30: ",
+        tui::spans_height(mut allocator, items, 30),
+        " at -1: ",
+        tui::spans_height(mut allocator, items, -1),
+    )
+    println("widest ", tui::spans_width(mut allocator, items))
+    tui::show(&mut frame)
+    screen(mut allocator, &terminal)
+    // the style follows the letters: the red bold run is "beautiful"
+    println(describe(mut allocator, tui::output(&terminal)))
+    tui::close(own terminal)
+}
+
+fn describe(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, text.len() * 4)
+    for byte in text.as_bytes() {
+        if (byte < 32) or (byte == 127) {
+            mut out.push_str(mut allocator, fmt(mut allocator, "<", byte, ">"))
+        } else {
+            mut out.push(mut allocator, byte)
+        }
+    }
+    return out.as_str()
+}
+
+fn aligning(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 7, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let items = [tui::span("ab "), tui::span("cd\nlonger line"), tui::span(" x")]
+    let a     = tui::spans(
+        &mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 0, w = 20, h = 2),
+        items,
+        align = tui::Align.Center,
+    )
+    let b = tui::spans(
+        &mut frame,
+        mut allocator,
+        tui::Rect(x = 0, y = 2, w = 20, h = 2),
+        items,
+        align = tui::Align.Right,
+    )
+    // no wrap: cut at the edge, \n still breaks
+    let used = tui::spans(&mut frame, mut allocator, tui::Rect(x = 0, y = 4, w = 8, h = 3), items, wrap = false)
+    println("rows ", a, " ", b, " ", used)
+    tui::show(&mut frame)
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+fn long_words(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 10, 5, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    // a word wider than the rect is cut, spaces at a break go, a blank line stays, 日本 takes 2 cells each
+    let items = [tui::span("abcdefghijklmn  op\n\n"), tui::span("日本語日本")]
+    let used  = tui::spans(&mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 6, h = 5), items)
+    println(
+        "rows ",
+        used,
+        " empty ",
+        tui::spans_height(mut allocator, none_spans(mut allocator), 5),
+        " one ",
+        tui::spans_height(mut allocator, [tui::span("x\n")], 5),
+    )
+    tui::show(&mut frame)
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+}
+
+fn layout() {
+    let r = tui::Rect(x = 2, y = 1, w = 30, h = 10)
+    show_rect("pad all",            tui::pad(r, top = 1, right = 2, bottom = 3, left = 4))
+    show_rect("pad left",           tui::pad(r, left = 5))
+    show_rect("pad too much",       tui::pad(r, left = 20, right = 20))
+    show_rect("place center",       tui::place(r, 10, 4))
+    show_rect("place top left",     tui::place(r, 10, 4, horizontal = tui::Align.Left, vertical = tui::VAlign.Top))
+    show_rect("place bottom right", tui::place(r, 10, 4, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom))
+    show_rect("place bigger",       tui::place(r, 50, 20))
+    show_rect("place right middle", tui::place(r, 7, 3, horizontal = tui::Align.Right))
+}
+
+fn widths() {
+    // ☰ to ☷ (the trigrams) are wide since Unicode 16, with the symbols around them narrow
+    println("trigram ", tui::width(0x2630), " ", tui::width(0x2637), " ", tui::width(0x262F), " ", tui::width(0x2638))
+    println(
+        "hexagram ",
+        tui::width(0x4DC0),
+        " ",
+        tui::width(0x4DFF),
+        " ",
+        tui::width(0x268A),
+        " ",
+        tui::width(0x268F),
+        " ",
+        tui::width(0x2690),
+    )
+    println(
+        "others ",
+        tui::width(0x1F7F0),
+        " ",
+        tui::width(0x1D300),
+        " ",
+        tui::width(0x1F260),
+        " ",
+        tui::width(0x2328),
+        " ",
+        tui::width(0x1F600),
+    )
+    println("str ", tui::str_width("☰a"), " ", tui::str_width("䷀"))
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    wrapping(&mut memory)
+    aligning(&mut memory)
+    long_words(&mut memory)
+    layout()
+    widths()
+    narrow(&mut memory)
+}
+
+// no width, or a character wider than the line: no hang, nothing past the edge
+fn narrow(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 4, 3, max_width = 80, max_height = 32)
+    let mut frame    = tui::Frame(mut allocator, &mut terminal)
+    let zero_width = tui::text(&mut frame, tui::Rect(x = 0, y = 0, w = 0, h = 3), "a few words", wrap = true)
+    let wide       = tui::text(&mut frame, tui::Rect(x = 0, y = 0, w = 1, h = 3), "日本x", wrap = true)
+    tui::show(&mut frame)
+    println("== narrow: ", zero_width, " rows in no width, ", wide, " in one cell")
+    println(tui::dump(&terminal, mut allocator))
+    tui::close(own terminal)
+}
+
+fn none_spans(allocator: *mut mem::Allocator) -> Array[tui::Span] {
+    return Array[tui::Span].with_cap(mut allocator, 1)
+}

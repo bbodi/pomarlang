@@ -1,0 +1,50 @@
+// The terminal under std/tui on linux and macos. It is C code in c/tui.c, which uses termios and poll.
+#c_source("../c/tui.c")
+
+#link("pmr_tui_open")       extern fn c_open(modes: u64) -> int
+#link("pmr_tui_close")      extern fn c_close()
+#link("pmr_tui_error")      extern fn c_error() -> *u8
+#link("pmr_tui_size")       extern fn c_size(w: *mut int, h: *mut int)
+#link("pmr_tui_pixel_size") extern fn c_pixel_size(w: *mut int, h: *mut int)
+#link("pmr_tui_read")       extern fn c_read (buf: *mut u8, cap: int, ms: int) -> int
+#link("pmr_tui_write")      extern fn c_write(p: *u8, n: int) -> int
+#link("pmr_tui_rows_below") extern fn c_rows_below(n: int)
+#link("pmr_tui_touched")    extern fn c_touched(what: u64)
+
+fn sys_open(modes: collections::BitSet[TermMode]) -> ?Str {
+    if (#unsafe c_open(modes.bits())) == 0 then return none
+    return some(#unsafe Str.from_cstr(#unsafe c_error(), 200))
+}
+
+fn sys_close() { #unsafe c_close() }
+
+// how many rows of an inline UI are below the cursor, for the C side to step over when it gives the terminal back
+fn sys_rows_below(count: int) { #unsafe c_rows_below(count) }
+
+// what the program changed, for the C side to put back when it gives the terminal back
+fn sys_touched(what: collections::BitSet[Touched]) { #unsafe c_touched(what.bits()) }
+
+fn Size2.sys_size() -> Size2 {
+    let mut w = 0
+    let mut h = 0
+    #unsafe c_size(&mut w, &mut h)
+    return Size2(w = w, h = h)
+}
+
+// the window's size in pixels; 0 by 0 when the terminal does not say
+fn Size2.sys_pixels() -> Size2 {
+    let mut w = 0
+    let mut h = 0
+    #unsafe c_pixel_size(&mut w, &mut h)
+    return Size2(w = w, h = h)
+}
+
+fn sys_read(buf: *mut u8, cap: int, milliseconds: int) -> int { return #unsafe c_read(mut buf, cap, milliseconds) }
+
+// whether a read with a wait gives nothing only when the wait ran out, or when a resize woke it
+fn sys_read_waits() -> bool { return true }
+
+fn sys_write(bytes: *u8, length: int) -> bool { return (#unsafe c_write(bytes, length)) == 0 }
+
+// The colors to guess when TERM is not set.
+fn Colors.sys() -> Colors { return Colors.Ansi16 }

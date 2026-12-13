@@ -1,0 +1,133 @@
+// a laid-out line's text
+fn line_text(allocator: *mut mem::Allocator, line: MdLine) -> Str {
+    let mut text = String.with_cap(mut allocator, 64)
+    for span in line.spans { mut text.push_str(mut allocator, span.text) }
+    return text.as_str()
+}
+
+// the laid-out document's text, a line per line
+fn doc_text(allocator: *mut mem::Allocator, lines: []MdLine) -> Str {
+    let mut text = String.with_cap(mut allocator, 256)
+    for i, line in lines {
+        if i > 0 {
+            mut text.push(mut allocator, c'\n')
+        }
+        mut text.push_str(mut allocator, line_text(mut allocator, line))
+    }
+    return text.as_str()
+}
+
+// the first span of the line whose text is text
+fn span_of(line: MdLine, text: Str) -> MdSpan {
+    let at = line.spans.index_of_where({ span => span.text == text }) orelse panic("no span ${text}")
+    return line.spans[at]
+}
+
+#alloc fn test_paragraphs_wrap_between_words() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md wrap")
+    let mut memory = mut arena.allocator()
+    let lines = markdown_lines(&mut memory, "one two three\nfour five six\n\nseven", 10)
+    assert(doc_text(&mut memory, lines) == "one two\nthree four\nfive six\n\nseven")
+    // a heading and a blank after it; no blank before the first block
+    let headed = markdown_lines(&mut memory, "# Title\n## Part two\ntext", 40)
+    assert(doc_text(&mut memory, headed) == " Title \n\n## Part two\n\ntext")
+    let look = MarkdownStyle()
+    assert(span_of(headed[0], " Title ").style.bg == look.title.bg)
+}
+
+#alloc fn test_inline_styles() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md inline")
+    let mut memory = mut arena.allocator()
+    let look  = MarkdownStyle()
+    let lines = markdown_lines(&mut memory, "a **b** *c* ~~d~~ `e` [f](https://x.org) <https://y.org> snake_case", 80)
+    assert(len(lines) == 1)
+    let line = lines[0]
+    assert(line_text(&mut memory, line) == "a b c d e f https://y.org snake_case")
+    assert(span_of(line, "b").style.attrs.has(tui::Attr.Bold) and (span_of(line, "b").style.fg == look.strong))
+    assert(span_of(line, "c").style.attrs.has(tui::Attr.Italic))
+    assert(span_of(line, "d").style.attrs.has(tui::Attr.Strike))
+    assert(span_of(line, "e").style.bg == look.inline_code.bg)
+    assert(span_of(line, "f").url == some("https://x.org"))
+    assert(span_of(line, "https://y.org").url == some("https://y.org"))
+    assert(span_of(line, "a ").url == none)
+    // an image is its alt text
+    let image = markdown_lines(&mut memory, "![a cat](cat.png)", 80)
+    assert(line_text(&mut memory, image[0]) == "Image: a cat")
+}
+
+#alloc fn test_a_wrapped_link_keeps_its_url() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md link wrap")
+    let mut memory = mut arena.allocator()
+    let lines = markdown_lines(&mut memory, "see [the long manual](https://m.org) now", 12)
+    assert(doc_text(&mut memory, lines) == "see the long\nmanual now")
+    assert(span_of(lines[0], "the long").url == some("https://m.org"))
+    assert(span_of(lines[1], "manual").url == some("https://m.org"))
+    assert(span_of(lines[1], " now").url == none)
+}
+
+#alloc fn test_lists_nest_and_wrap_under_their_text() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md lists")
+    let mut memory = mut arena.allocator()
+    let src   = "- one\n  - inner item that wraps\n- two\n1. first\n10. tenth"
+    let lines = markdown_lines(&mut memory, src, 20)
+    let want  = "  • one\n    • inner item\n      that wraps\n  • two\n  1. first\n  10. tenth"
+    assert(doc_text(&mut memory, lines) == want)
+    assert(span_of(lines[0], "• ").style.fg == MarkdownStyle().bullet.fg)
+}
+
+#alloc fn test_code_fences_fill_and_color() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md code")
+    let mut memory = mut arena.allocator()
+    let look  = MarkdownStyle()
+    let src   = "```pomar\nlet x = f(\"s\") // note\n```\n~~~sh\necho hi # there\n~~~\nafter"
+    let lines = markdown_lines(&mut memory, src, 30)
+    let want  = "\n  let x = f(\"s\") // note\n\n\n\n  echo hi # there\n\n\nafter"
+    assert(doc_text(&mut memory, lines) == want)
+    assert((lines[0].fill == look.code_bg) and (lines[1].fill == look.code_bg) and (lines[3].fill == tui::DEFAULT))
+    let code = lines[1]
+    assert(span_of(code, "let").style.fg == look.code_keyword.fg)
+    assert(span_of(code, "f").style.fg == look.code_call.fg)
+    assert(span_of(code, "\"s\"").style.fg == look.code_string.fg)
+    assert(span_of(code, "// note").style.fg == look.code_comment.fg)
+    assert(span_of(lines[5], "# there").style.fg == look.code_comment.fg)
+    // a fence never closed runs to the end
+    let open = markdown_lines(&mut memory, "```\na\nb", 30)
+    assert(doc_text(&mut memory, open) == "\n  a\n  b\n\n")
+    // a longer fence holds a shorter one, and its language comes after all its backticks
+    let nested = markdown_lines(&mut memory, "````sh\n```\necho # x\n````\nafter", 30)
+    assert(doc_text(&mut memory, nested) == "\n  ```\n  echo # x\n\n\nafter")
+    assert(span_of(nested[2], "# x").style.fg == look.code_comment.fg)
+}
+
+#alloc fn test_tables_line_up_and_fit() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md table")
+    let mut memory = mut arena.allocator()
+    let src   = "| a | bb | c |\n|:--|:--:|--:|\n| 1 | 2 | 333 |"
+    let lines = markdown_lines(&mut memory, src, 40)
+    assert(doc_text(&mut memory, lines) == "a │ bb │   c\n──┼────┼────\n1 │ 2  │ 333")
+    assert(span_of(lines[0], "a").style.attrs.has(tui::Attr.Bold))
+    // too wide: the widest column gives way, cut with an ellipsis
+    let wide = markdown_lines(&mut memory, "| key | a long description |\n|---|---|\n| k | value |", 14)
+    assert(doc_text(&mut memory, wide) == "key │ a long …\n────┼─────────\nk   │ value   ")
+}
+
+#alloc fn test_quotes_and_rules() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "md quote")
+    let mut memory = mut arena.allocator()
+    let lines = markdown_lines(&mut memory, "> to be or\n> not to be\n\n---", 12)
+    assert(doc_text(&mut memory, lines) == "│ to be or\n│ not to be\n\n────────────")
+}
+
+#alloc fn test_draw_markdown_shows_the_rows_and_links() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "md draw")
+    let mut memory = mut arena.allocator()
+    let lines = markdown_lines(&mut memory, "first\n\nsecond [go](https://g.org)\n\nthird", 20)
+    let own terminal = tui::Terminal.headless(&mut memory, 12, 2, max_width = 16, max_height = 4)
+    let mut frame    = tui::Frame(&mut memory, &mut terminal)
+    // from the third line on, two rows, cut to 8 cells
+    draw_markdown(&mut frame, tui::Rect(x = 1, y = 0, w = 8, h = 2), lines, top = 2)
+    tui::show(&mut frame)
+    assert(tui::dump(&terminal, &mut memory) == " second g\n")
+    assert(tui::output(&terminal).contains("\x1b]8;;https://g.org\x1b\\"))
+    tui::close(own terminal)
+}

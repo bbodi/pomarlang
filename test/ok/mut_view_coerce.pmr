@@ -1,0 +1,42 @@
+// &mut buf is a []mut T wherever one is wanted: a let, a struct field, a set and a return, not only an argument
+struct Holder { view: []mut int }
+struct Ref    { target: *mut [4]int }
+
+fn first_of(view: []mut int)     -> int       { return view[0] }
+fn whole   (p: *mut [4]int)      -> []mut int { return p }
+fn held_in (target: *mut [4]int) -> Ref       { return Ref(target = target) }
+
+#alloc fn main() {
+    let mut arena           = #alloc mem::Arena.create(4096, name = "main")
+    let mut allocator       = mut arena.allocator()
+    let mut buf             = [4]int(fill = 1)
+    let mut view: []mut int = &mut buf
+    set view[2] = 9
+    println(buf[2], " ", view.len())
+    let mut list = Array[int].with_len(&mut allocator, 3)
+    let mut held = Holder(view = &mut list)
+    set held.view[1] = 5
+    println(list[1], " ", held.view.len())
+    set held.view = &mut buf
+    println(first_of(&mut held.view), " ", held.view.len())
+    let mut back = whole(&mut buf)
+    set back[3] = 7
+    println(buf[3])
+    let mut part             = mut list.slice(0, 2)
+    let mut again: []mut int = &mut part
+    set again[0] = 4
+    println(list[0], " ", again.len())
+    // a *mut [N]T that is itself held somewhere: a local, a field, an element, a call's result, an optional
+    let mut pointer: *mut [4]int  = &mut buf
+    let mut from_local: []mut int = pointer
+    set from_local[0] = 2
+    let mut refs = [2]Ref(fill = Ref(target = &mut buf))
+    let mut from_field: []mut int = refs[1].target
+    set from_field[1] = 3
+    let mut from_call: []mut int = held_in(&mut buf).target
+    set from_call[2] = 4
+    let mut maybe               = [1]?*mut [4]int(fill = some(&mut buf))
+    let mut from_opt: []mut int = maybe[0] orelse return
+    set from_opt[3] = 5
+    println(buf[0], buf[1], buf[2], buf[3])
+}

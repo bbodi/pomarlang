@@ -1,0 +1,81 @@
+// [a, b, c] is a []T wherever one is wanted: a parameter, a let, a set, a field, the arms of an if or a match
+// (of different lengths), a block. Runtime elements make a [N]T on the stack, which the []T views in place.
+struct Request { parts: []Str }
+struct Row     { names: []Str, width: int }
+
+// a constant table whose rows hold []T fields: data in the object
+let ROWS         = [Row(names = ["a", "b"], width = 1), Row(names = ["c"], width = 2)]
+let WORDS: []Str = ["x", "y"]
+let PAIR         = [2]int[4, 5]
+let STARTED      = [WORDS.len(), 7]   // runtime values: the global is the [2]int itself
+
+fn count(parts: []Str) -> int { return parts.len() }
+fn total(numbers: []int) -> int {
+    let mut sum = 0
+    for x in numbers { set sum += x }
+    return sum
+}
+fn byte_count(bytes: []u8) -> int { return bytes.len() }
+// a global [N]T, or one behind the caller's pointer, outlives the call: its view may be returned
+fn pair_view()              -> []int { return PAIR }
+fn view_of  (pair: *[2]int) -> []int { return *pair }
+fn joined   (parts: []Str)  -> Str   { return if parts.len() == 0 then "-" else parts[parts.len() - 1] }
+// a list takes its element type from a ?[]T or a []T | E too
+fn no_parts()              -> ?[]Str { return [] }
+fn header  ()              -> ?[]u8  { return [1, 2] }
+fn triple  ()              -> ?[3]u8 { return [1, 2, 3] }
+fn present (parts: ?[]Str) -> int    { return if let found = parts then found.len() else -1 }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let root: Str = "root"
+    let depth     = 3
+    let deep      = depth > 2
+
+    println(count([root, "bin", fmt(&mut memory, "v", depth)]))
+    let parts: []Str = [root, "bin", "tool"]
+    println(count(parts), " ", parts[2])
+    let mut current: []Str = [root]
+    println(joined(current))
+    set current = [root, "lib"]
+    println(joined(current))
+
+    let request = Request(parts = [root, "etc", "hosts"])
+    println(request.parts.len(), " ", request.parts[1])
+
+    let chosen: []Str = if deep then [root, "a", "b"] else [root]
+    println(chosen.len())
+    println(count(if deep then [root] else [root, "x"]))
+    println(total(if depth == {
+        1    => [1]
+        3    => [depth, depth, depth]
+        else => []
+    }))
+    println(byte_count(if deep then "abc" else "d"))
+    println(byte_count(if deep then [1, 2] else [3]))
+    let three = [depth, 1, 2]
+    let two   = [depth, 1]
+    println(total(if deep then three else two))
+    let built: []int = {
+        let mut cells = [depth, depth]
+        set cells[1] = 10
+        cells
+    }
+    println(total(built))
+    println(count({ if deep then [root] else [root, "x"] }), " ", byte_count({ [1, 2] }), " ", byte_count({ "abcd" }))
+    let maybe: ?[]Str = [fmt(&mut memory, "v", depth), root]
+    let head          = header() orelse panic("no header")
+    let three         = triple() orelse panic("no triple")
+    println(present(maybe), " ", present(no_parts()), " ", head.len(), " ", total(STARTED), " ", three[2])
+    println(byte_count(if deep then (header() orelse [1]) else [3, 4, 5]))   // a list after orelse is a list arm
+
+    let empty: []int = []
+    println(empty.len())
+    println(total(pair_view()), " ", total(view_of(&PAIR)), " ", WORDS[1])
+
+    let numbers: Array[int] = Array.from(&mut memory, [depth, 2, 1])
+    let held: *Array[int]   = &numbers
+    println(total(held), " ", total(numbers))
+    for row in ROWS { println(row.names[0], " ", row.names.len(), " ", row.width) }
+}

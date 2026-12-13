@@ -1,0 +1,61 @@
+// The arena and the heap of std/mem and std/heap: alignment, zeroed memory, temporary memory, a heap that
+// reuses and merges its blocks, resize, and an allocator that forwards to another.
+import "std/heap"
+
+struct Forward { parent: mem::Allocator, calls: int }
+fn forward(state: *mut u8, request: mem::Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut forwarder = #cast(*mut Forward, state)
+    set forwarder.calls += 1
+    return forwarder.parent.handler(mut forwarder.parent.state, request, loc)
+}
+
+#alloc fn main() {
+    let mut scratch_arena = #alloc mem::Arena.create(64 * mem::KB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+    let x = {
+        let mut x = #unsafe mem::alloc[u8](&mut scratch, 7)
+        println("arena: aligned ", (#cast(int, x) % 16) == 0, ", zero ", *x == 0)
+        #unsafe mem::write(x, 42)
+        x
+    }
+    let own temp = mut scratch_arena.temp_begin()
+    let mut y    = #unsafe mem::alloc[u8](&mut scratch, 33)
+    #unsafe mem::write(y, 9)
+    let used = scratch_arena.usage().used
+    mem::temp_end(own temp)
+    let after = scratch_arena.usage().used
+    let again = #unsafe mem::alloc[u8](&mut scratch, 33)
+    println("temp: kept ", *x, ", freed ", after < used, ", zero again ", *again == 0)
+
+    let mut documents_heap = #alloc heap::Heap.create(1 * mem::MB, name = "documents")
+    let mut documents      = mut documents_heap.allocator()
+    let mut buffer         = mem::alloc_bytes(&mut documents, 32)
+    assert(mem::owns(&mut documents, buffer))
+    assert(not mem::owns(&mut documents, #unsafe mem::at(buffer, 1)))
+    mem::free_bytes(&mut documents, mut buffer)
+    for cycle in 0..10000 {
+        let mut a = Array[u8].with_len(&mut documents, 111)
+        set a[0] = 27
+        let b    = Array[u8].with_len(&mut documents, 333)
+        mut a.grow(&mut documents, 222)
+        resize(&mut a, &mut documents, 222)
+        assert(a[0] == 27, "grow keeps the bytes")
+        assert(a[200] == 0, "grow zeroes the new ones")
+        b.free(&mut documents)
+        a.free(&mut documents)
+    }
+    println("heap cycles: used ", documents_heap.usage().used)
+    // free every other block, reuse the holes with smaller ones, then free all: the blocks merge back
+    let mut blocks = [100]Array[u8](fill = Array[u8].with_len(&mut scratch, 0))
+    for i in 0..100 { set blocks[i] = Array[u8].with_len(&mut documents, 200) }
+    for i in 0..50 { blocks[2 * i].free(&mut documents) }
+    for i in 0..50 { set blocks[2 * i] = Array[u8].with_len(&mut documents, 100) }
+    for i in 0..100 { blocks[99 - i].free(&mut documents) }
+    println("heap merged: used ", documents_heap.usage().used)
+
+    let mut forwarder = Forward(parent = mut documents_heap.allocator(), calls = 0)
+    let mut wrapped   = mem::Allocator(handler = forward, state = #cast(*mut u8, &mut forwarder))
+    let numbers = Array[int].with_cap(&mut wrapped, 8)
+    numbers.free(&mut wrapped)
+    println("forwarded ", forwarder.calls >= 2)
+}

@@ -1,0 +1,19 @@
+// Run by test/web.sh in headless Firefox when there is one: three frames, then a panic the page shows.
+import "std/web"
+
+struct Frames { count: int }
+
+fn frame(frame_state: *mut Frames, allocator: *mut mem::Allocator, elapsed: f64) -> bool {
+    set frame_state.count += 1
+    let size = web::Size.canvas()
+    println("frame ", frame_state.count, " canvas ", (size.w > 0) and (size.h > 0))
+    if frame_state.count == 3 then panic("smoke done")
+    return true
+}
+
+#alloc fn main() {
+    let mut frames_arena = #alloc mem::Arena.create(1 * mem::MB, name = "frames")
+    println("main")
+    let mut frame_state = Frames(count = 0)
+    #alloc web::run(&mut frame_state, &mut frames_arena, frame)
+}

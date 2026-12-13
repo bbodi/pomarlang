@@ -1,0 +1,11 @@
+// Temporary memory ends inner first: ending the outer one frees the inner one's start, so ending the
+// inner one after it panics.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let own outer        = mut memory_arena.temp_begin()
+    let kept = fmt(&mut memory, "x")
+    let own inner = mut memory_arena.temp_begin()
+    mem::temp_end(own outer)
+    mem::temp_end(own inner)
+}

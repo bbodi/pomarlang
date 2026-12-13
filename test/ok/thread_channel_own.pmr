@@ -1,0 +1,78 @@
+// A value or an error crosses a channel as T | E: plain when their parts are, so the channel is plain too.
+// A channel of own messages: send hands one over, a received one must be consumed, and the channel
+// itself is own, shared as a pointer and ended with consume.
+import "std/thread"
+
+error Odd    { number: int }
+error TooBig { number: int, limit: int }
+error HalfError = Odd | TooBig
+
+own struct Ticket { number: int }
+
+fn redeem(ticket: own Ticket) -> int {
+    let number = ticket.number
+    #unsafe forget(own ticket)
+    return number
+}
+
+fn half(number: int) -> int | HalfError {
+    if number > 6 then return TooBig(number = number, limit = 6)
+    if number % 2 != 0 then return Odd(number = number)
+    return number / 2
+}
+
+struct Job { numbers: thread::Channel[int], halves: *thread::Channel[int | HalfError] }
+
+fn work(job: Job) -> int {
+    let mut sent = 0
+    for number in job.numbers {
+        job.halves.send(half(number))
+        set sent += 1
+    }
+    return sent
+}
+
+fn show(result: int | HalfError) {
+    let value = result orelse err {
+        if err as HalfError.{
+            Odd    => println("odd ${err.number}")
+            TooBig => println("too big ${err.number} > ${err.limit}")
+        }
+        return
+    }
+    println("half ${value}")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // results from a worker: every job is queued before it starts, so this also runs where threads do not
+    let numbers = thread::Channel[int].make(&mut memory, 8)
+    let halves  = thread::Channel[int | HalfError].make(&mut memory, 8)
+    for number in 1..=8 { numbers.send(number) }
+    numbers.close()
+    let own worker = #alloc thread::spawn(work, Job(numbers = numbers, halves = &halves))
+    println("sent ${thread::join(own worker)}")
+    println("waiting ${halves.len()}")
+    let first = halves.recv() orelse panic("empty")
+    show(first)
+    if let second = halves.try_recv() {
+        show(second)
+    }
+    halves.close()
+    for result in halves { show(result) }
+
+    // own structs: the plain loop hands each one over and may stop early, consume takes the rest
+    let own tickets = thread::Channel[own Ticket].make(&mut memory, 4)
+    for number in 0..4 { tickets.send(own Ticket(number = number + 10)) }
+    tickets.close()
+    for ticket in tickets {
+        let number = redeem(own ticket)
+        println("ticket ${number}")
+        if number == 11 then break
+    }
+    let mut left = 0
+    for ticket in consume(own tickets) { set left += redeem(own ticket) }
+    println("left ${left}")
+}

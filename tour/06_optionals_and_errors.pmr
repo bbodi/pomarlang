@@ -1,0 +1,73 @@
+// 06: optionals and errors
+//
+// pomar run tour/06_optionals_and_errors.pmr
+
+error EmptyHost
+error BadPort   { raw: Str }
+error PortRange { port: int }
+
+// Errors combine with `|` into sets.
+error ParseError = BadPort | PortRange
+error EndpointError = EmptyHost | ParseError
+
+struct Endpoint {
+    host: Str,
+    port: int,
+}
+
+fn main() {
+    // `?T` holds either `some(value)` or `none`.
+    let scores = [3]int[10, 25, 40]
+    let found  = find_above(scores, 20) orelse -1
+    println("first score > 20: ${found}")
+
+    // `T | E` returns a value or an error. `orelse err { ... }` handles the error.
+    let inputs = [4]Str["localhost:8080", ":8080", "db:abc", "api:99999"]
+    for input in inputs {
+        let endpoint = parse_endpoint(input) orelse err {
+            if err as EndpointError.{
+                EmptyHost => println("${input} -> empty host")
+                BadPort   => println("${input} -> bad port '${err.raw}'")
+                PortRange => println("${input} -> port ${err.port} out of range")
+            }
+            continue
+        }
+        println("${input} -> ok (${endpoint.host}, ${endpoint.port})")
+    }
+
+    // A function that only reports failure returns `Nothing | E`; orelse handles the error.
+    require_unprivileged(443) orelse err {
+        println("port 443 rejected: ${err}")
+    }
+
+    // `?*T` is a nullable pointer with no extra tag byte: `none` is NULL.
+    let maybe_ptr: ?*int = none
+    if maybe_ptr == none {
+        println("nullable pointer is none")
+    }
+}
+
+fn find_above(values: *[]int, threshold: int) -> ?int {
+    for value in values {
+        if value > threshold { return some(value) }
+    }
+    return none
+}
+
+fn parse_endpoint(text: Str) -> Endpoint | EndpointError {
+    let parts = text.split_once(":") orelse return BadPort(raw = text)
+    if parts.before.len() == 0 { return EmptyHost }
+    // `orelse return` widens `ParseError` into `EndpointError` and returns it.
+    let port = parse_port(parts.after) orelse return
+    return Endpoint(host = parts.before, port = port)
+}
+
+fn parse_port(raw: Str) -> int | ParseError {
+    let port = raw.parse_int() orelse return BadPort(raw = raw)
+    if (port < 1) or (port > 65535) { return PortRange(port = port) }
+    return port
+}
+
+fn require_unprivileged(port: int) -> Nothing | PortRange {
+    if port < 1024 { return PortRange(port = port) }
+}

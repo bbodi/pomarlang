@@ -1,0 +1,75 @@
+// #link attributes line up their extern fns, apart from the lets around them
+let EVENT_ALLOC = 1
+let EVENT_FREE_ALL = 2
+let _=cleanup(EVENT_ALLOC)
+#link("rt_memory_zero") extern fn rt_memory_zero(p: *mut u8, n: int)
+#link("rt_memory_report_mode") extern fn rt_memory_report_mode(mode: int)
+#link("rt_memory_head") extern fn rt_memory_head(i: int) -> int
+
+// a line far wider than the rest of its run stays where it is
+let AA = 1
+let BBB = 2
+let A_NAME_MUCH_LONGER_THAN_THE_OTHERS = 3
+let CCCC = 4
+
+fn kind(c: u8) -> Str {
+    if c == {
+        c'+', c'-' => return "op"
+        c'0'..=c'9' => return "digit"
+        c'a', c'b', c'c', c'd', c'e', c'f', c'g', c'h', c'i', c'j' => return "letter"
+        else => return "other"
+    }
+}
+
+// consecutive lets and sets line up their =, += lines up only with +=; a set inside a one-line block does not
+fn step(dt: f64) {
+    let mut speed: f64 = 1.0
+    let pos = 2.0
+    set speed += dt
+    set pos += 1.0
+    set pos = pos + speed * dt
+    if speed > 9.0 { set speed = 9.0 }
+
+    let after_blank = 0
+    let _=cleanup(after_blank)
+}
+
+// let mut and let own put the name four columns on: a run of lets splits where that changes
+fn split() {
+    let mut out_arena = 1
+    let mut scratch = 2
+    let text = 3
+    let source = 4
+    let own before = 5
+    let mut flags = 6
+}
+
+// parameters line up their types, those with a default apart from those without, then the =
+pub fn button(ui: *mut int, label: Str,
+    variant: int = 0, disabled: bool = false, full_width: bool = false, color: u32 = 0xffffffff) -> bool {
+    return disabled
+}
+
+// a let or set whose value is a one-line then-form if lines up the condition's operator, then, and else
+fn layout(b: Box, n: *mut Node) {
+    let px_ = if b.pad_x > 0.0 then b.pad_x else b.pad
+    set n.pad[0] = if b.pad_top > 0.0 then b.pad_top else px_
+    set n.pad[1] = if b.pad_right > 0.0 then b.pad_right else px_
+
+    // other operators, or none: the operators stay, then and else line up
+    set x = if a > 0 then 1 else 0
+    set yy = if bbb == 0 then 2 else 0
+    set z = if c and d > 1 then 3 else 0
+    // an if statement is no part of a run: its block is three lines, a guard stays as written
+    if b.short > 0.0 { set n.short = 1.0 }
+    if b.min_width > 0.0 then return
+    if b.min_height == 0.0 then return
+}
+
+// a broken parameter list lines up its types; consecutive one-line functions with the same words before fn line up their name, (, -> and {
+pub fn last_id(ui: *Ctx) -> u32 { return ui.last_id }
+pub fn get_rect(ui: *Ctx, id: u32) -> Rect { return prev_rect(ui, id) }
+pub fn last_hovered(ui: *Ctx) -> bool { return ui.last_id != 0 and ui.hot == ui.last_id }
+pub fn opens_its_body(ui: *Ctx) -> bool {
+    return true
+}

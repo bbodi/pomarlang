@@ -1,0 +1,412 @@
+// A bounded heap that frees allocations one by one. It uses the TLSF algorithm, so allocating and freeing both
+// take O(1) time.
+//
+// Use it for data that lives across cycles and has no known size, such as open documents or an editor's buffers.
+//
+//     let mut documents_heap = #alloc heap::Heap.create(64 * mem::MB)
+//     let mut documents = mut documents_heap.allocator()
+//     let text = fmt(&mut documents, "${dir}/${name}")
+//     text.free(&mut documents)
+
+import "std/build"
+
+// The header in front of each block, free or in use.
+struct Block {
+    size:      int,           // bytes, header included
+    prev:      ?*mut Block,   // the block just before it in memory
+    next_free: ?*mut Block,
+    prev_free: ?*mut Block,
+    requested: int,           // what the caller asked for
+    user:      *mut u8,       // what the caller got
+    free:      bool,
+}
+
+let HEADER = #sizeof(Block)
+// first-level size classes (one a power of two) times second-level ones
+let CLASSES = 64 * 8
+
+// A heap over one reserved range of address space. It keeps no pointer into its own bytes, because free_all
+// would invalidate them and the debug checks would poison it.
+// Do not move a Heap while an Allocator made by allocator() is in use, because that Allocator points at it.
+pub struct Heap {
+    usage:     *mut mem::Usage,   // first: rt/memory.h finds the range of a full allocator through it
+    cap:       int,               // where allocating fails: usage.limit
+    pos:       int,               // the end of the blocks laid out so far
+    committed: int,
+    last:      ?*mut Block,       // the block that ends at pos
+    bins:      u64,               // a bit per first-level class that has a free block
+    sub:       [64]u8,            // a bit per second-level class that has one
+    lists:     [CLASSES]?*mut Block,
+}
+
+// Creates a heap of cap bytes. Call it during setup, because it asks the OS for the address space.
+// Debug messages refer to the heap by name, or by the source line that created it if name is empty.
+// With commit_now every page is made usable at once, so running out of memory can only happen here.
+pub #alloc fn Heap.create(
+    cap: int,
+    commit_now: bool               = false,
+    name:       Str                = "",
+    loc:        SourceCodeLocation = #caller_location,
+) -> Heap {
+    let mut usage = #alloc mem::reserve_range(cap, "heap", name, loc)
+    if commit_now {
+        mem::commit_range(usage, cap)
+        #unsafe mem::zero_bytes(mut mem::data_of(usage), cap)   // touches every page
+    }
+    return Heap(
+        usage     = usage,
+        cap       = usage.limit,
+        pos       = 0,
+        committed = 0,
+        last      = none,
+        bins      = 0,
+        sub       = [64]u8(fill = 0),
+        lists     = [CLASSES]?*mut Block(fill = none),
+    )
+}
+
+// The Allocator that allocates from h. Pass it by mut to the functions that take an allocator.
+pub fn allocator(h: *mut Heap) -> mem::Allocator {
+    return mem::Allocator(handler = heap_request, state = #cast(*mut u8, h))
+}
+
+// A snapshot of h's use: its cap, the bytes in use now, the most bytes it has held, and how many allocations it has made.
+pub fn usage(h: *Heap) -> mem::Usage { return *h.usage }
+
+// Gives back pointer, which h handed out, so its memory can be reused. A none pointer does nothing.
+// panics: pointer is not h's, or was freed already
+pub fn free(h: *mut Heap, pointer: ?*mut u8, loc: SourceCodeLocation = #caller_location) {
+    let mut pointer = pointer orelse return
+    if build::MEMTRACE {
+        if let b = owned(h, pointer) {
+            if not b.free {
+                #unsafe mem::rt_memtrace_event(
+                    mem::EVENT_FREE,
+                    h.usage,
+                    pointer,
+                    none,
+                    b.requested,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+        }
+    }
+    free_block(mut h, mut pointer, loc)
+}
+
+// free without the --memtrace record: a moving resize frees its old block as part of the one RESIZE event
+fn free_block(h: *mut Heap, memory: *mut u8, loc: SourceCodeLocation) {
+    let mut b = owned(h, memory) orelse fail("invalid or double free", loc)
+    if b.free {
+        fail("invalid or double free", loc)
+    }
+    mem::release_bytes(b.user, #unsafe mem::at(b.user, b.requested), loc)
+    set h.usage.used -= b.size
+    set b.free = true
+    if let mut after = next(h, b) {
+        if after.free {
+            unlink(mut h, mut after)
+            set b.size += after.size
+        }
+    }
+    if let mut before = b.prev {
+        if before.free {
+            unlink(mut h, mut before)
+            set before.size += b.size
+            set b = before
+        }
+    }
+    let mut after = next(h, b) orelse {
+        // the last block: its bytes go back to the unused end
+        set h.pos  = addr(b) - addr(mem::data_of(h.usage))
+        set h.last = b.prev
+        return
+    }
+    set after.prev = b
+    link(mut h, mut b)
+}
+
+// Frees every allocation in h at once. The cap stays the same.
+pub fn free_all(h: *mut Heap, loc: SourceCodeLocation = #caller_location) {
+    if build::MEMTRACE {
+        #unsafe mem::rt_memtrace_event(
+            mem::EVENT_FREE_ALL,
+            h.usage,
+            none,
+            none,
+            h.usage.used,
+            loc.file.ptr(),
+            loc.file.len(),
+            loc.line,
+        )
+    }
+    mem::release_bytes(mem::data_of(h.usage), #unsafe mem::at(mem::data_of(h.usage), h.pos), loc)
+    set h.pos        = 0
+    set h.usage.used = 0
+    set h.usage.resets += 1
+    set h.last = none
+    set h.bins = 0
+    for i in 0..64 { set h.sub[i] = 0 }
+    for i in 0..CLASSES { set h.lists[i] = none }
+}
+
+fn addr    [T](pointer: *T)      -> int        { return #cast(int, pointer) }
+fn block_at   (pointer: *mut u8) -> *mut Block { return #cast(*mut Block, pointer) }
+
+// panics at loc with message
+fn fail(message: Str, loc: SourceCodeLocation) -> Never {
+    #unsafe rt_panic(message.ptr(), message.len(), loc.file.ptr(), loc.line)
+    panic("rt_panic returned")
+}
+#link("rt_panic") extern fn rt_panic(message: *u8, n: int, file: *u8, line: int)
+
+// the size class of n bytes: first level a power of two, second level an eighth of it
+struct Class { level: int, sub_level: int }
+fn Class(bytes: int) -> Class {
+    let level     = if bytes > 0  then 63 - clz(u64(bytes))       else 0
+    let sub_level = if level >= 3 then (bytes >> (level - 3)) ^ 8 else 0
+    return Class.with_fields(level = level, sub_level = sub_level)
+}
+
+fn link(h: *mut Heap, b: *mut Block) {
+    let size_class  = Class(b.size)
+    let list_index  = (size_class.level * 8) + size_class.sub_level
+    set b.free      = true
+    set b.prev_free = none
+    set b.next_free = h.lists[list_index]
+    if let mut following = b.next_free {
+        set following.prev_free = b
+    }
+    set h.lists[list_index]     = b
+    set h.sub[size_class.level] = h.sub[size_class.level] | u8(1 << size_class.sub_level)
+    set h.bins                  = h.bins | (u64(1) << u64(size_class.level))
+}
+
+fn unlink(h: *mut Heap, b: *mut Block) {
+    let size_class = Class(b.size)
+    let list_index = (size_class.level * 8) + size_class.sub_level
+    if let mut preceding = b.prev_free {
+        set preceding.next_free = b.next_free
+    } else {
+        set h.lists[list_index] = b.next_free
+    }
+    if let mut following = b.next_free {
+        set following.prev_free = b.prev_free
+    }
+    if h.lists[list_index] == none {
+        set h.sub[size_class.level] = h.sub[size_class.level] & ~u8(1 << size_class.sub_level)
+        if h.sub[size_class.level] == 0 {
+            set h.bins = h.bins & ~(u64(1) << u64(size_class.level))
+        }
+    }
+    set b.free = false
+}
+
+// the block just after b in memory, or none at the end
+fn next(h: *Heap, b: *Block) -> ?*mut Block {
+    let block_end = addr(b) + b.size
+    return if block_end < addr(mem::data_of(h.usage)) + h.pos then block_at(mut #cast(*mut u8, block_end)) else none
+}
+
+// makes the heap's first end bytes usable
+fn commit(h: *mut Heap, end: int) {
+    if end > h.committed {
+        set h.committed = mem::commit_range(h.usage, end)
+    }
+}
+
+// size zeroed bytes aligned to align, or none when h is full
+fn allocate(h: *mut Heap, size: int, align: int, loc: SourceCodeLocation) -> ?*mut u8 {
+    if (align < 1) or ((align & (align - 1)) != 0) or (size < 0) then return none
+    let want = max(size, 1)
+    if want > h.cap then return none
+    let need = (HEADER + 8 + align - 1 + want + 15) & -16
+    // search from the next class boundary up: every block there fits
+    let first = Class(need)
+    let step  = if first.level >= 3 then 1 << (first.level - 3) else 1
+    let mut size_class = Class((need + step - 1) & -step)
+    let mut sub_mask   = int(h.sub[size_class.level]) & (255 << size_class.sub_level) & 255
+    if sub_mask == 0 {
+        let level_mask = if size_class.level >= 63 then u64(0) else h.bins & (~u64(0) << u64(size_class.level + 1))
+        if level_mask != 0 {
+            set size_class.level = ctz(level_mask)
+            set sub_mask         = int(h.sub[size_class.level])
+        }
+    }
+    let mut found: ?*mut Block = none
+    if sub_mask != 0 {
+        set size_class.sub_level = ctz(u64(sub_mask))
+        // a set bit says its list holds a block
+        set found = h.lists[(size_class.level * 8) + size_class.sub_level]
+    }
+    let mut b = if let mut reused = found {
+        unlink(mut h, mut reused)
+        if reused.size >= need + HEADER + 32 {
+            // split: the rest becomes a free block of its own
+            let old         = reused.size
+            set reused.size = need
+            let mut rest = block_at(mut #unsafe mem::at(mut #cast(*mut u8, reused), need))
+            #unsafe mem::zero_bytes(mut #cast(*mut u8, rest), HEADER)
+            set rest.size = old - need
+            set rest.prev = reused
+            if let mut after = next(h, rest) {
+                set after.prev = rest
+            } else {
+                set h.last = rest
+            }
+            link(mut h, mut rest)
+        }
+        reused
+    } else {
+        if need > h.cap - h.pos then return none
+        let mut fresh = block_at(mut #unsafe mem::at(mut mem::data_of(h.usage), h.pos))
+        commit(mut h, h.pos + need)
+        #unsafe mem::zero_bytes(mut #cast(*mut u8, fresh), HEADER)
+        set fresh.prev = h.last
+        set fresh.size = need
+        set h.pos += need
+        set h.last = fresh
+        mem::reach_to(mut h.usage, h.pos, loc)
+        fresh
+    }
+    let start = (addr(b) + HEADER + 8 + align - 1) & -align
+    let mut user = #cast(*mut u8, start)
+    // the header's address just before the user's bytes, so free finds it
+    let mut back = #cast(*mut *mut Block, #unsafe mem::at(user, -8))
+    set *back       = b
+    set b.user      = user
+    set b.requested = want
+    set b.free      = false
+    set h.usage.used += b.size
+    set h.usage.peak = max(h.usage.peak, h.usage.used)
+    set h.usage.allocations += 1
+    #unsafe mem::zero_bytes(mut user, want)
+    return user
+}
+
+// the block p is the start of, when h handed p out
+fn owned(h: *Heap, memory: *u8) -> ?*mut Block {
+    let heap_start     = addr(mem::data_of(h.usage))
+    let memory_address = addr(memory)
+    if (memory_address < heap_start + HEADER + 8) or (memory_address >= heap_start + h.pos) then return none
+    let block_address = read_address(#unsafe mem::at(memory, -8))
+    if (block_address < heap_start) or (block_address > (heap_start + h.pos) - HEADER) or ((block_address & 15) != 0) {
+        return none
+    }
+    let mut block = #cast(*mut Block, block_address)
+    if read_address(#cast(*u8, &block.user)) != memory_address then return none
+    return block
+}
+
+// An interior pointer can put either probe in user data, even at an unaligned address.
+fn read_address(bytes: *u8) -> int {
+    let mut address = 0
+    #unsafe mem::copy(mut #cast(*mut u8, &mut address), bytes, #sizeof(int))
+    return address
+}
+
+// memory's old_size bytes moved to room for new_size, in place when they fit; none when there is no room
+fn resize_block(
+    h:        *mut Heap,
+    old:      ?*mut u8,
+    old_size: int,
+    new_size: int,
+    align:    int,
+    loc:      SourceCodeLocation,
+) -> ?*mut u8 {
+    if (new_size < 0) or (align < 1) then return none
+    if let mut memory = old {
+        let mut b = owned(h, memory) orelse return
+        if b.free then return none
+        let offset = addr(memory) - addr(b)
+        if new_size <= b.size - offset {
+            // it fits where it is
+            if new_size > b.requested {
+                #unsafe mem::zero_bytes(mut #unsafe mem::at(mut memory, b.requested), new_size - b.requested)
+            }
+            set b.requested = new_size
+            return memory
+        }
+        if h.last == some(b) {
+            // the last block grows into the unused end
+            let want = (offset + new_size + 15) & -16
+            let more = want - b.size
+            if more <= h.cap - h.pos {
+                commit(mut h, h.pos + more)
+                #unsafe mem::zero_bytes(mut #unsafe mem::at(mut memory, b.requested), new_size - b.requested)
+                set b.requested = new_size
+                set b.size      = want
+                set h.pos        += more
+                set h.usage.used += more
+                set h.usage.peak = max(h.usage.peak, h.usage.used)
+                mem::reach_to(mut h.usage, h.pos, loc)
+                return memory
+            }
+        }
+    }
+    let mut moved = allocate(mut h, new_size, align, loc) orelse return
+    if let mut memory = old {
+        #unsafe mem::move_bytes(mut moved, memory, min(new_size, old_size))
+        free_block(mut h, mut memory, loc)
+    }
+    return moved
+}
+
+// What the Allocator interface asks of a heap.
+fn heap_request(state: *mut u8, request: mem::Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut h = #cast(*mut Heap, state)
+    if request as mem::Request.{
+        Alloc => {
+            let mut memory = allocate(mut h, request.size, request.align, loc)
+            if build::MEMTRACE {
+                #unsafe mem::rt_memtrace_event(
+                    mem::EVENT_ALLOC,
+                    h.usage,
+                    memory,
+                    none,
+                    request.size,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+            return memory
+        }
+        Resize => {
+            // request arrives by value, so its pointer reads as *u8: the memory it names is this heap's
+            let mut memory: ?*mut u8 = if let given = request.memory {
+                some(#cast(*mut u8, given))
+            } else {
+                none
+            }
+            let mut moved = resize_block(mut h, memory, request.old_size, request.new_size, request.align, loc)
+            if build::MEMTRACE {
+                #unsafe mem::rt_memtrace_event(
+                    mem::EVENT_RESIZE,
+                    h.usage,
+                    moved,
+                    memory,
+                    request.new_size,
+                    loc.file.ptr(),
+                    loc.file.len(),
+                    loc.line,
+                )
+            }
+            return moved
+        }
+        Free => {
+            free(mut h, mut #cast(*mut u8, request.memory), loc = loc)
+            return none
+        }
+        FreeAll => {
+            mut h.free_all(loc = loc)
+            return none
+        }
+        IsOwner => {
+            let b = owned(h, request.memory) orelse return
+            return if b.free then none else #cast(*mut u8, request.memory)
+        }
+    }
+}

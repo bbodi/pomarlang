@@ -1,0 +1,32 @@
+// These types only describe inline storage. Checking their layout needs no backing allocation.
+let GIB         = 1 << 30
+let LAST        = GIB - 1
+let PADDED_LAST = LAST - 8
+
+struct Full {
+    first:  [GIB]u8,
+    second: [GIB]u8,
+    third:  [GIB]u8,
+    last:   [LAST]u8,
+}
+
+struct Beyond { body: Full, tail: u8 }   // error once: Beyond is too large
+
+// The fields fit and only the trailing padding overflows.
+struct Aligned {   // error once: Aligned is too large
+    start:  int,
+    first:  [GIB]u8,
+    second: [GIB]u8,
+    third:  [GIB]u8,
+    last:   [PADDED_LAST]u8,
+}
+
+enum Wrapped    { Data: Full }           // error once: Wrapped is too large
+error FullError { payload: Full }
+error OtherError
+error Failure = FullError | OtherError   // error once: Failure is too large
+
+struct Optional { body: ?Full }                // error once: ?Full is too large
+struct Outcome  { body: Full | OtherError }   // error once: Full | OtherError is too large
+
+fn main() {}

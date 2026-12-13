@@ -1,0 +1,14 @@
+struct Item { count: int }
+fn bump(entry: ?*mut Item) {}
+fn take(mut entry: ?*mut Item) {}
+fn main() {
+    let mut item              = Item(count = 1)
+    let mut entry: ?*mut Item = &mut item
+    bump(mut entry)        // error: nothing to mutate
+    take(entry)            // error: take takes mut ?*mut Item, write take(mut entry)
+    let read_only: ?*mut Item = &mut item
+    take(mut read_only)    // error: read-only value cannot be passed to a mut parameter
+    take(mut [])           // error: cannot infer the element type of []
+    take(mut &[])          // error: cannot infer the element type of []
+    take(mut { x => x })   // error: a block with parameters is only an argument to a #block parameter
+}

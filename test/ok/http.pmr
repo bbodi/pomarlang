@@ -1,0 +1,292 @@
+// std/http over loopback: serve_on with keep-alive and pipelining, next/respond, the client's
+// get/post/send/HEAD, redirects, chunked bodies both ways, Expect: 100-continue, 400s and bad URLs
+import "std/http"
+import "std/net"
+import "std/os"
+import "std/thread"
+
+fn handle(state: *Str, r: *http::Request, allocator: *mut mem::Allocator) -> http::Response {
+    if r.path == "/hello" then return http::Response.text(mut allocator, 200, *state)
+    if r.path == "/echo" {
+        let mut resp = http::Response.bytes(mut allocator, 200, "application/octet-stream", r.body)
+        http::add_header(&mut resp, mut allocator, "X-Method", r.method)
+        http::add_header(&mut resp, mut allocator, "X-Query", http::query_value(mut allocator, r.query, "q") orelse "-")
+        http::add_header(&mut resp, mut allocator, "X-Token", http::header(r.headers, "x-token") orelse "-")
+        return resp
+    }
+    if r.path == "/auth" {
+        return http::Response.text(mut allocator, 200, http::header(r.headers, "authorization") orelse "no auth")
+    }
+    if r.path == "/dir/end" then return http::Response.text(mut allocator, 200, "dir end")
+    if r.path.starts_with("/r/") or (r.path == "/dir/start") then return redirect(mut allocator, r)
+    if r.path == "/empty" {
+        return http::Response(
+            status  = 204,
+            headers = Array[http::Header].with_cap(mut allocator, 0),
+            body    = Array[u8].with_cap(mut allocator, 0),
+        )
+    }
+    return http::Response.text(mut allocator, 404, fmt(mut allocator, "no page ", r.path))
+}
+
+fn moved(allocator: *mut mem::Allocator, status: int, target: Str) -> http::Response {
+    let mut resp = http::Response.text(mut allocator, status, "moved")
+    http::add_header(&mut resp, mut allocator, "Location", target)
+    return resp
+}
+
+fn redirect(allocator: *mut mem::Allocator, r: *http::Request) -> http::Response {
+    let port = http::header(r.headers, "host") orelse "?"
+    if r.path == "/r/abs" then return moved(mut allocator, 302, fmt(mut allocator, "http://", port, "/hello"))
+    if r.path == "/r/path" then return moved(mut allocator, 301, "/hello")
+    if r.path == "/r/rel" then return moved(mut allocator, 302, "/dir/start?x")
+    if r.path == "/dir/start" then return moved(mut allocator, 302, "end")
+    if r.path == "/r/twice" then return moved(mut allocator, 308, "/r/path")
+    if r.path == "/r/loop" then return moved(mut allocator, 302, "/r/loop")
+    if r.path == "/r/see" then return moved(mut allocator, 303, "/echo?q=see")
+    if r.path == "/r/keep" then return moved(mut allocator, 307, "/echo?q=keep")
+    if r.path == "/r/same" then return moved(mut allocator, 302, "/auth")
+    if r.path == "/r/other" {
+        return moved(mut allocator, 302, fmt(mut allocator, "http://localhost:", port.slice(10, port.len()), "/auth"))
+    }
+    if r.path == "/r/bad" then return moved(mut allocator, 302, "ftp://example.com/")
+    return http::Response.text(mut allocator, 302, "no location")
+}
+
+// answers count requests with next and respond
+struct Job { arena: mem::Arena, listener: *net::Listener }
+fn run_pull(mut job: Job) -> int {
+    let mut arena           = job.arena
+    let mut arena_allocator = mut arena.allocator()
+    let listener = job.listener
+    let mut done = 0
+    while done < 2 {
+        pull_one(&mut arena_allocator, listener)
+        mut arena.free_all()
+        set done += 1
+    }
+    return done
+}
+
+fn pull_one(allocator: *mut mem::Allocator, listener: *net::Listener) {
+    let own x = http::Exchange.next(mut allocator, listener) orelse err {
+        println("next: an error")
+        return
+    }
+    let body = fmt(mut allocator, "pulled ", x.req.method, " ", x.req.path)
+    http::respond(own x, mut allocator, http::Response.text(mut allocator, 200, body))
+}
+
+// accepts one connection, drops the request and writes canned back
+fn run_canned_job(mut job: Job) -> int {
+    let mut arena           = job.arena
+    let mut arena_allocator = mut arena.allocator()
+    return run_canned(&mut arena_allocator, job.listener)
+}
+fn run_canned(allocator: *mut mem::Allocator, listener: *net::Listener) -> int {
+    let own conn = net::Conn.accept(mut allocator, listener) orelse err { panic("canned accept") }
+    let mut buf  = Array[u8].with_len(mut allocator, 4096)
+    let read_count = net::read(&mut conn, mut allocator, &mut buf) orelse err { panic("canned read") }
+    let canned     = if (Str.from_bytes(buf.slice(0, read_count))).contains("/chunked") then CHUNKED else UNTIL_CLOSE
+    net::write(&mut conn, mut allocator, canned) orelse panic("canned write")
+    net::close(own conn)
+    return read_count
+}
+
+let CHUNKED     = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n5;ext=1\r\nhello\r\n7\r\n, world\r\n0\r\nTrailer: x\r\n\r\n"
+let UNTIL_CLOSE = "HTTP/1.0 200 OK\nContent-Type: text/plain\n\nno length, read to the close"
+
+// the bytes the server sends back for raw, its \r taken out to print
+#alloc fn raw(allocator: *mut mem::Allocator, port: int, data: Str) -> Str {
+    let own conn = net::Conn.dial(mut allocator, "127.0.0.1", port) orelse err { panic("raw dial") }
+    net::write(&mut conn, mut allocator, data) orelse panic("raw write")
+    net::shutdown_write(&mut conn)
+    let back = net::read_all(&mut conn, mut allocator) orelse err { panic("raw read") }
+    net::close(own conn)
+    return Str.from_bytes(back).replace(mut allocator, "\r", "")
+}
+
+fn show(what: Str, got: http::Response | http::HttpError) {
+    if let r = got {
+        println(
+            what,
+            ": ",
+            r.status,
+            " [",
+            Str.from_bytes(r.body),
+            "] type=",
+            http::header(r.headers, "content-type") orelse "-",
+            " method=",
+            http::header(r.headers, "x-method") orelse "-",
+            " query=",
+            http::header(r.headers, "x-query") orelse "-",
+            " token=",
+            http::header(r.headers, "x-token") orelse "-",
+        )
+    } else failure {
+        if failure as http::HttpError.{
+            BadUrl           => println(what, ": bad url ", failure.url, ": ", failure.why)
+            BadMessage       => println(what, ": bad message: ", failure.why)
+            ConnectFailed    => println(what, ": connect failed to ", failure.addr)
+            TooManyRedirects => println(what, ": more than ", failure.redirects, " redirects")
+            else             => println(what, ": other error")
+        }
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen") }
+    let port     = net::port(&listener)
+    let greeting = "hello"
+    let own server = #alloc http::start_worker(#alloc http::worker(&listener, &greeting, handle))
+    let base = fmt(&mut memory, "http://127.0.0.1:", port)
+
+    show("get", http::Response.get(&mut memory, fmt(&mut memory, base, "/hello")))
+    show("404", http::Response.get(&mut memory, fmt(&mut memory, base, "/nope?x=1")))
+    show(
+        "post",
+        http::Response.post(&mut memory, fmt(&mut memory, base, "/echo?q=a%20b+c&z"), "text/plain", "posted body"),
+    )
+    let headers = [
+        http::Header(name = "X-Token", value = "secret"),
+        http::Header(name = "Connection", value = "dropped"),
+    ]
+    show("send",      http::Response.send(&mut memory, "PUT", fmt(&mut memory, base, "/echo"), headers, ""))
+    show("head",      http::Response.send(&mut memory, "HEAD", fmt(&mut memory, base, "/hello"), headers, ""))
+    show("204",       http::Response.get(&mut memory, fmt(&mut memory, base, "/empty")))
+    show("localhost", http::Response.get(&mut memory, fmt(&mut memory, "http://localhost:", port, "/hello#frag")))
+
+    println("--- redirects")
+    show("not followed", http::Response.get(&mut memory, fmt(&mut memory, base, "/r/path")))
+    show("absolute",     http::Response.get(&mut memory, fmt(&mut memory, base, "/r/abs"), redirects = 5))
+    show("path",         http::Response.get(&mut memory, fmt(&mut memory, base, "/r/path"), redirects = 5))
+    show("relative",     http::Response.get(&mut memory, fmt(&mut memory, base, "/r/rel"), redirects = 5))
+    show("twice",        http::Response.get(&mut memory, fmt(&mut memory, base, "/r/twice"), redirects = 2))
+    show("one too few",  http::Response.get(&mut memory, fmt(&mut memory, base, "/r/twice"), redirects = 1))
+    show("loop",         http::Response.get(&mut memory, fmt(&mut memory, base, "/r/loop"), redirects = 5))
+    show("303 post", http::Response.post(
+        &mut memory,
+        fmt(&mut memory, base, "/r/see"),
+        "text/plain",
+        "dropped",
+        redirects = 5,
+    ))
+    show("307 post", http::Response.post(
+        &mut memory,
+        fmt(&mut memory, base, "/r/keep"),
+        "text/plain",
+        "kept",
+        redirects = 5,
+    ))
+    show("no location", http::Response.get(&mut memory, fmt(&mut memory, base, "/r/none"), redirects = 5))
+    show("bad location", http::Response.get(&mut memory, fmt(&mut memory, base, "/r/bad"), redirects = 5))
+    let auth = [http::Header(name = "Authorization", value = "Bearer t")]
+    show("same host auth", http::Response.send(
+        &mut memory,
+        "GET",
+        fmt(&mut memory, base, "/r/same"),
+        auth,
+        "",
+        redirects = 5,
+    ))
+    show("other host auth", http::Response.send(
+        &mut memory,
+        "GET",
+        fmt(&mut memory, base, "/r/other"),
+        auth,
+        "",
+        redirects = 5,
+    ))
+    let big = "0123456789".repeat(&mut memory, 20000)
+    if let r = http::Response.post(&mut memory, fmt(&mut memory, base, "/echo"), "text/plain", big) {
+        println("big echo: ", r.body.len(), " bytes, same ", Str.from_bytes(r.body) == big)
+    } else failure {
+        println("big echo failed")
+    }
+
+    // keep-alive: two pipelined requests on one connection, then the close
+    println("--- pipelined")
+    print(
+        #alloc raw(
+            &mut memory,
+            port,
+            "GET /hello HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo?q=2 HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+        ),
+    )
+    println("--- chunked upload, 100-continue, bare LF lines")
+    print(
+        #alloc raw(
+            &mut memory,
+            port,
+            "POST /echo HTTP/1.1\nHost: x\nExpect: 100-continue\nTransfer-Encoding: chunked\nConnection: close\n\n3\nabc\n4\ndefg\n0\n\n",
+        ),
+    )
+    println("--- HTTP/1.0 closes")
+    print(#alloc raw(&mut memory, port, "GET /hello HTTP/1.0\r\n\r\nGET /hello HTTP/1.0\r\n\r\n"))
+    println("--- bad requests")
+    print(#alloc raw(&mut memory, port, "GET /hello\r\n\r\n"))
+    print(#alloc raw(&mut memory, port, "GET / HTTP/1.1\r\nno colon here\r\n\r\n"))
+    print(#alloc raw(&mut memory, port, "POST / HTTP/1.1\r\nContent-Length: zz\r\n\r\n"))
+    println("--- nothing sent: no answer [", #alloc raw(&mut memory, port, ""), "]")
+
+    // the client on canned answers
+    let own canned_listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err {
+        panic("listen canned")
+    }
+    let cport = net::port(&canned_listener)
+    let own chunked_server = #alloc thread::spawn(run_canned_job, Job(
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+        listener = &canned_listener,
+    ))
+    show("chunked", http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", cport, "/chunked")))
+    thread::join(own chunked_server)
+    let own plain_server = #alloc thread::spawn(run_canned_job, Job(
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+        listener = &canned_listener,
+    ))
+    show("until close", http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", cport, "/plain")))
+    thread::join(own plain_server)
+    net::close(own canned_listener)
+
+    // one request per connection, in a loop of our own
+    let own pull_listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen pull") }
+    let pport = net::port(&pull_listener)
+    let own pull_server = #alloc thread::spawn(run_pull, Job(
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+        listener = &pull_listener,
+    ))
+    show("pull", http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", pport, "/a")))
+    show(
+        "pull",
+        http::Response.post(&mut memory, fmt(&mut memory, "http://127.0.0.1:", pport, "/b"), "text/plain", "x"),
+    )
+    println("pulled ", thread::join(own pull_server))
+    net::close(own pull_listener)
+
+    // URLs the client refuses, and a port nobody listens on
+    show("ftp",        http::Response.get(&mut memory, "ftp://example.com/"))
+    show("port",       http::Response.get(&mut memory, "http://example.com:99999/"))
+    show("empty host", http::Response.get(&mut memory, "http:///x"))
+    show("ipv6",       http::Response.get(&mut memory, "http://[::1/"))
+    if let r = http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", pport, "/")) {
+        println("closed: answered?")
+    } else failure {
+        if failure as http::HttpError.{
+            ConnectFailed => {
+                println(
+                    "closed: connect failed, on the port asked ",
+                    failure.addr == fmt(&mut memory, "127.0.0.1:", pport),
+                )
+            }
+            else => println("closed: other error")
+        }
+    }
+
+    // the server runs forever: end here
+    os::exit(0)
+    thread::join(own server)
+    net::close(own listener)
+}

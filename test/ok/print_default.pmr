@@ -1,0 +1,46 @@
+// a value with no core::fmt prints as source would write it
+import "std/time"
+struct Point { x: int, y: int }
+struct Item  { sku: Str, qty: int, price: f64 }
+struct Order { id: int, customer: String, items: Array[Item], note: ?Str, paid: bool }
+enum Packet {
+    Empty,
+    Ping: int,
+    Welcome { id: int, nick: ?Str },
+}
+enum Color    { Red, Green }
+struct Box[T] { value: T }
+struct Node   { val: int, kids: Array[Node] }
+struct Timed  { took: time::Duration, at: Point }   // Duration has a core::fmt: it wins inside too
+struct Odd    { tab: Str, raw: [3]u8 }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let point = Point(x = 1, y = -2)
+    println(point)
+    let mut items = Array[Item].with_cap(&mut memory, 2)
+    push(&mut items, &mut memory, Item(sku = "SKU-900", qty = 2, price = 129.99))
+    let order = Order(id = 1005, customer = fmt(&mut memory, "bob"), items = items, note = none, paid = false)
+    println(order)
+    println(Packet.Empty, " ", Packet.Ping(42), " ", Packet.Welcome(id = 7, nick = some("ann")))
+    let color = Color.Green
+    println(color, " ", [Color.Red, Color.Green])
+    println(Box(value = 3), " ", Box(value = "s"))
+    let mut kids = Array[Node].with_cap(&mut memory, 1)
+    push(&mut kids, &mut memory, Node(val = 2, kids = Array[Node].with_cap(&mut memory, 0)))
+    println(Node(val = 1, kids = kids))
+    println(Timed(took = time::Duration.from_nanos(1520000), at = point))
+    println(Odd(tab = "a\tb \"q\" \${x}", raw = [1, 2, 3]))
+    let some_n: ?int = some(5)
+    let no_n: ?int   = none
+    println(some_n, " ", no_n)
+    let mut big = Array[int].with_cap(&mut memory, 100)
+    for i in 0..100 { push(&mut big, &mut memory, i) }
+    println(big)
+    println(big.slice(0, 3), " ", Array[int].with_cap(&mut memory, 0))
+    let mut counts = Map[Str, int].with_cap(&mut memory, 4)
+    put(&mut counts, &mut memory, "a", 1)
+    println(counts)
+    println("in a string: ${point}")
+    println(["x", "y"])
+}

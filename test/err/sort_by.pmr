@@ -1,0 +1,27 @@
+// sort orders numbers and Str by itself; anything else goes through sort_by with a block.
+// Both are checked against their declared signature, a: []mut T, as any call is.
+struct P { key: int }
+
+fn main() {
+    let mut ps = [P(key = 2), P(key = 1)]
+    sort(&mut ps)                              // error: sort orders numbers, Str and types with an op::cmp, not P
+    sort(&mut ps, { a, b => a.key < b.key })   // error: a comparator goes to mut arr.sort_by
+    sort_by(&mut ps)                           // error: sort_by takes a block: sort_by(..., { a, b => ... })
+    sort_by(&mut ps, 3)                        // error: sort_by takes a block here: { a, b => ... }
+    sort_by(&mut ps, { a => a.key < 1 })       // error: the block takes 2 parameters, not 1
+    sort_by(&mut ps, { a, b => a.key < b.key })
+    println(ps[0].key)
+
+    // a [N]T passes as the slice, with the marks of any *mut parameter
+    let mut fixed: [2]P = [P(key = 2), P(key = 1)]
+    mut fixed.sort()              // error: sort orders numbers, Str and types with an op::cmp, not P
+    mut fixed.sort_by({ a, b => a.key < b.key })
+    let mut nums: [3]int = [3, 1, 2]
+    nums.sort()                   // error: sort takes []mut int, write mut nums.sort(...)
+    sort(nums)                    // error: sort takes []mut int, write sort(&mut nums)
+    // no error: sort needs an Array or a Slice
+    let frozen: [3]int = [3, 1, 2]
+    sort(&mut frozen)             // error: cannot take &mut of frozen: it is not let mut
+    let count = sort(&mut nums)   // error: this expression has no value
+    println(count)
+}

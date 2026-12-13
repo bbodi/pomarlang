@@ -1,0 +1,71 @@
+// A local binding nothing reads is a warning; _, _name and the bindings the checker makes stay quiet.
+// test/run.sh compares with unused_local.expected
+enum Shape { Empty, Circle: int, Square: int }
+own struct Token { id: int }
+own enum Slot    { Full: own Token, Free }
+error Missing { key: int }
+
+fn lookup(key: int) -> int | Missing {
+    if key > 2 then return Missing(key = key)
+    return key
+}
+fn maybe(key: int) -> ?int { return if key > 0 then some(key) else none }
+fn drop(token: own Token) -> int {
+    let id = token.id
+    #unsafe forget(own token)
+    return id
+}
+
+fn warned(items: []int, allocator: *mut mem::Allocator) -> int {
+    let unused = 3
+    let mut written = 0
+    set written = 4
+    for item in items { println("x") }
+    for index, item in items { println(item) }
+    if let found = maybe(1) {
+        println("found")
+    }
+    let value             = lookup(1) orelse err { return 0 }
+    let sizes: Array[int] = items.iter().map_into_array(mut allocator, { item => 1 })
+    return value + sizes.len()
+}
+
+fn quiet(items: []int, shape: Shape) -> int {
+    let _ = lookup(1)
+    for _ in items { println("y") }
+    let _ignored = 5
+    let total    = counted()
+    if let _ = maybe(2) {
+        println("some")
+    }
+    if shape as Shape.Circle {
+        println("circle")
+    }
+    if shape as Shape.{
+        Circle => println("round")
+        else   => println("other")
+    }
+    let own slot = Slot.Full(Token(id = 1))
+    if own slot as Slot.{
+        Full => println(drop(own slot.value))
+        Free => {}
+    }
+    if total == {
+        1    => println("one")
+        else => println("more")
+    }
+    return total
+}
+
+// set x += v reads x
+fn counted() -> int {
+    let mut total = 0
+    set total += 1
+    return total
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(mem::KB, name = "lint")
+    let mut allocator = mut arena.allocator()
+    println(warned([1, 2], &mut allocator), quiet([1], Shape.Circle(2)))
+}

@@ -1,0 +1,285 @@
+import "std/utf8"
+
+// A one-line text field that edits content. Returns true when enter is pressed.
+// While content is empty and the field does not have the focus, hint is shown in the theme's muted style.
+//
+// When the field has the focus, it takes typed text and pasted text, and it puts the terminal's cursor in itself.
+// Only as much text as fits in the capacity of content is taken. These keys edit the text: left, right, home,
+// end, backspace, delete, ctrl+a, ctrl+e, ctrl+u, ctrl+k and ctrl+w.
+//
+// mask is a code point that is shown in place of every character, for a password. The text in content does
+// not change.
+//
+// suggest lists completions. When the cursor is at the end of text that starts one of them, the rest of the first
+// such completion is shown muted and underlined after the text, and tab or right takes it. Up and down go through the other
+// completions.
+//
+// invalid is the field's complaint. When it is not empty, the field's text and the message, on the row under the
+// field, which the program must leave free, are in the theme's danger style (red by default).
+pub fn input(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    r:         Rect,
+    content:   *mut String,
+    hint:    Str        = "",
+    mask:    u32        = 0,
+    suggest: Slice[Str] = NO_STRS,
+    invalid: Str        = "",
+) -> bool {
+    let id      = frame.ids
+    let focused = focusable(mut frame, r)
+    if r.w <= 0 then return false
+    let mut terminal = frame.terminal
+    let bad = invalid.len() > 0
+    let ink = if bad then frame.theme.danger else frame.theme.text
+    if bad {
+        put_in(mut frame, r.x, r.y + 1, invalid, ink, Rect(x = r.x, y = r.y + 1, w = max(frame.area.w - r.x, 0), h = 1))
+    }
+    if not focused {
+        if content.len() == 0 {
+            put_in(mut frame, r.x, r.y, hint, frame.theme.muted, r)
+        } else {
+            field_text(mut frame, r, content.as_str(), ink, mask)
+        }
+        return false
+    }
+    if terminal.edit_id != id {
+        set terminal.edit_id   = id
+        set terminal.edit_at   = content.len()
+        set terminal.edit_from = 0
+        set terminal.edit_sug  = 0
+    }
+    set terminal.edit_at = clamp(terminal.edit_at, 0, content.len())
+    let text             = content.as_str()
+    let sum              = text_sum(text)
+    // the completion on offer, if the cursor is at the end
+    let offers = completions(mut allocator, text, suggest, mask)
+    let ghost  = if (terminal.edit_at == text.len()) and (len(offers) > 0) {
+        offers[terminal.edit_sug % len(offers)]
+    } else {
+        ""
+    }
+    let mut cycled = false
+    let hit = {
+        let mut hit = false
+        if let code_point = typed(mut frame) {
+            let b                = utf8::to_str(mut allocator, code_point)
+            set terminal.edit_at = splice(mut allocator, mut content, terminal.edit_at, terminal.edit_at, b)
+        } else if pressed(mut frame, Key.Enter) {
+            set hit = true
+        } else if pressed(mut frame, Key.Tab) {
+            // tab arrives only when the last frame showed a completion; if it is gone, tab moves the focus as ever
+            if ghost.len() > 0 {
+                set terminal.edit_at = splice(mut allocator, mut content, 0, text.len(), ghost)
+            } else if terminal.focusables > 0 {
+                move_focus(mut terminal, 1)
+            }
+        } else if (len(offers) > 1) and
+            (terminal.edit_at == text.len()) and
+            (pressed(mut frame, Key.Down) or pressed(mut frame, Key.Up)) {
+            // the key is spent above: down goes on, up goes back
+            set terminal.edit_sug = (terminal.edit_sug + (if is_up(frame) then len(offers) - 1 else 1)) % len(offers)
+            set cycled            = true
+        } else if pressed(mut frame, Key.Backspace) {
+            if terminal.edit_at > 0 {
+                let from             = utf8::decode_last(text, terminal.edit_at)
+                set terminal.edit_at = splice(
+                    mut allocator,
+                    mut content,
+                    terminal.edit_at - from.size,
+                    terminal.edit_at,
+                    "",
+                )
+            }
+        } else if pressed(mut frame, Key.Delete) or pressed(mut frame, Key.D, ctrl = true) {
+            if terminal.edit_at < text.len() {
+                splice(
+                    mut allocator,
+                    mut content,
+                    terminal.edit_at,
+                    terminal.edit_at + utf8::decode(text, terminal.edit_at).size,
+                    "",
+                )
+            }
+        } else if pressed(mut frame, Key.Left) or pressed(mut frame, Key.B, ctrl = true) {
+            if terminal.edit_at > 0 {
+                set terminal.edit_at -= utf8::decode_last(text, terminal.edit_at).size
+            }
+        } else if pressed(mut frame, Key.Right) or pressed(mut frame, Key.F, ctrl = true) {
+            if terminal.edit_at < text.len() {
+                set terminal.edit_at += utf8::decode(text, terminal.edit_at).size
+            } else if ghost.len() > 0 {
+                set terminal.edit_at = splice(mut allocator, mut content, 0, text.len(), ghost)
+            }
+        } else if pressed(mut frame, Key.Home) or pressed(mut frame, Key.A, ctrl = true) {
+            set terminal.edit_at = 0
+        } else if pressed(mut frame, Key.End) or pressed(mut frame, Key.E, ctrl = true) {
+            set terminal.edit_at = text.len()
+        } else if pressed(mut frame, Key.U, ctrl = true) {
+            set terminal.edit_at = splice(mut allocator, mut content, 0, terminal.edit_at, "")
+        } else if pressed(mut frame, Key.K, ctrl = true) {
+            splice(mut allocator, mut content, terminal.edit_at, text.len(), "")
+        } else if pressed(mut frame, Key.W, ctrl = true) or pressed(mut frame, Key.Backspace, alt = true) {
+            let mut from = terminal.edit_at
+            while (from > 0) and (text.as_bytes()[from - 1] == c' ') { set from -= 1 }
+            while (from > 0) and (text.as_bytes()[from - 1] != c' ') { set from -= 1 }
+            set terminal.edit_at = splice(mut allocator, mut content, from, terminal.edit_at, "")
+        } else if not frame.used {
+            if let event = frame.event {
+                if event as Event.Paste {
+                    // one line: line breaks become spaces
+                    let mut cursor = terminal.edit_at
+                    for line in split_byte(event.value, c'\n') {
+                        if cursor != terminal.edit_at {
+                            set cursor = splice(mut allocator, mut content, cursor, cursor, " ")
+                        }
+                        set cursor = splice(mut allocator, mut content, cursor, cursor, strings_trim_cr(line))
+                    }
+                    set terminal.edit_at = cursor
+                    set frame.used       = true
+                }
+            }
+        }
+        hit
+    }
+    let shown = content.as_str()
+    if (not cycled) and (text_sum(shown) != sum) {
+        set terminal.edit_sug = 0
+    }
+    // scroll so the cursor shows
+    if terminal.edit_from > terminal.edit_at {
+        set terminal.edit_from = terminal.edit_at
+    }
+    while field_width(shown.slice(terminal.edit_from, terminal.edit_at), mask) >= r.w {
+        set terminal.edit_from += utf8::decode(shown, terminal.edit_from).size
+    }
+    fill(mut frame, r, ink.underline())
+    field_text(mut frame, r, shown.slice(terminal.edit_from, shown.len()), ink.underline(), mask)
+    // the completion for the text as it is now, dim after it
+    let now = completions(mut allocator, shown, suggest, mask)
+    if (terminal.edit_at == shown.len()) and (len(now) > 0) {
+        let rest = now[terminal.edit_sug % len(now)]
+        let x    = r.x + field_width(shown.slice(terminal.edit_from, shown.len()), mask)
+        put_in(mut frame, x, r.y, rest.slice(shown.len(), rest.len()), frame.theme.muted.underline(), r)
+        set terminal.keep_tab = true
+    }
+    cursor_in(mut frame, r.x + field_width(shown.slice(terminal.edit_from, terminal.edit_at), mask), r.y, r)
+    return hit
+}
+
+// was the key up? (the event was spent by pressed, so look at it again)
+fn is_up(frame: *Frame) -> bool {
+    let event = frame.event orelse return false
+    if event as Event.Key { return event.code == KEY_UP }
+    return false
+}
+
+// the offers that start with text and go on past it, in their order; none for an empty text or a masked field
+fn completions(allocator: *mut mem::Allocator, text: Str, offers: Slice[Str], mask: u32) -> Array[Str] {
+    let mut out = Array[Str].with_cap(mut allocator, len(offers))
+    if (text.len() == 0) or (mask != 0) then return out
+    for offer in offers {
+        if offer.starts_with(text) and (offer.len() > text.len()) {
+            mut out.push(mut allocator, offer)
+        }
+    }
+    return out
+}
+
+// the cells s takes in an input: its characters as mask when there is one
+fn field_width(text: Str, mask: u32) -> int {
+    if mask == 0 then return str_width(text)
+    return utf8::count(text) * width(mask)
+}
+
+// s on r's first row in st, every character as mask when there is one
+fn field_text(frame: *mut Frame, r: Rect, text: Str, style: Style, mask: u32) {
+    if mask == 0 {
+        put_in(mut frame, r.x, r.y, text, style, r)
+        return
+    }
+    let mask_width = width(mask)
+    let mut x = r.x
+    for _ in text.chars() {
+        set_cell_in(mut frame, x, r.y, mask, style, r)
+        set x += mask_width
+    }
+}
+
+fn strings_trim_cr(text: Str) -> Str { return if text.ends_with("\r") then text.slice(0, text.len() - 1) else text }
+
+// s[from..to] replaced by b, as much of b as fits s's capacity (whole code points): where b's end landed
+fn splice(allocator: *mut mem::Allocator, edited: *mut String, from: int, stop: int, b: Str) -> int {
+    let old  = edited.as_str()
+    let room = edited.cap() - (old.len() - (stop - from))
+    let put  = utf8::truncate(b, max(room, 0))
+    let tail = clone(mut allocator, old.slice(stop, old.len()))
+    if not mut edited.try_resize(from) then panic("s full")
+    if not mut edited.try_push_str(put) then panic("s full")
+    if not mut edited.try_push_str(tail) then panic("s full")
+    return from + put.len()
+}
+
+// A button that shows label in r, in the theme's strong style, or its selected style in bold while it has the
+// focus.
+// Returns true when it is clicked, or when enter or space is pressed while it has the focus.
+pub fn button(frame: *mut Frame, r: Rect, label: Str) -> bool {
+    let focused = focusable(mut frame, r)
+    let hit = clicked(mut frame, r) or (focused and (pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space)))
+    let style   = if focused then frame.theme.selected.bold() else frame.theme.strong
+    fill(mut frame, r, style)
+    let w = str_width(label)
+    put_in(mut frame, r.x + max((r.w - w) / 2, 0), r.y + (r.h / 2), label, style, r)
+    return hit
+}
+
+// A checkbox drawn as [x] label, or [ ] label when unchecked.
+// It flips *checked when it is clicked, or when enter or space is pressed while it has the focus.
+// Returns true when it flipped.
+pub fn checkbox(frame: *mut Frame, r: Rect, label: Str, checked: *mut bool) -> bool {
+    let focused = focusable(mut frame, r)
+    let hit = clicked(mut frame, r) or (focused and (pressed(mut frame, Key.Enter) or pressed(mut frame, Key.Space)))
+    if hit {
+        set *checked = not *checked
+    }
+    let style = if focused then frame.theme.selected else frame.theme.text
+    let x     = put_in(mut frame, r.x, r.y, if *checked then "[x] " else "[ ] ", style, r)
+    put_in(mut frame, x, r.y, label, style, r)
+    return hit
+}
+
+// Draws titles in a row, with the tab at *sel highlighted.
+// Left and right while the tabs have the focus, or a click on a title, change *sel. Returns true when it changed.
+pub fn tabs(frame: *mut Frame, r: Rect, titles: []Str, sel: *mut int) -> bool {
+    let focused = focusable(mut frame, r)
+    let was     = *sel
+    if focused {
+        if pressed(mut frame, Key.Left) {
+            set *sel -= 1
+        } else if pressed(mut frame, Key.Right) {
+            set *sel += 1
+        }
+    }
+    let mut x = r.x
+    for i, title in titles {
+        let tab = Rect(x = x, y = r.y, w = str_width(title) + 2, h = 1)
+        if clicked(mut frame, tab) {
+            set *sel = i
+        }
+        set x += tab.w + 1
+    }
+    set *sel = clamp(*sel, 0, max(len(titles) - 1, 0))
+    set x    = r.x
+    for i, title in titles {
+        let style = if i == *sel {
+            (if focused then frame.theme.selected.bold() else frame.theme.selected)
+        } else {
+            frame.theme.text
+        }
+        set x = put_in(mut frame, x, r.y, " ", style, r)
+        set x = put_in(mut frame, x, r.y, title, style, r)
+        set x = put_in(mut frame, x, r.y, " ", style, r)
+        set x = put_in(mut frame, x, r.y, " ", frame.theme.text, r)
+    }
+    return *sel != was
+}

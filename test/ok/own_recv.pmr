@@ -1,0 +1,29 @@
+// own x.f() hands the receiver to the call when f takes it by own: it is (own x).f(), also for a field path
+// or a temporary. When f only borrows its receiver the mark is the result's: close(own b.fresh(7)).
+own struct File { fd: int }
+fn File.open(fd: int) -> own File { return File(fd = fd) }
+fn close(file: own File) {
+    println("close ", file.fd)
+    #unsafe forget(own file)
+}
+own struct Box { file: own File }
+fn drop(b: own Box) { close(own b.file) }
+fn fresh(b: *Box, fd: int) -> own File { return File.open(fd) }
+struct Cell[T] { value: T }
+fn Cell.wrap[T](x: T) -> Cell[T] { return Cell(value = own x) }   // x: T is own when T is: own f.wrap() hands f over
+fn main() {
+    let own a = File.open(1)
+    own a.close()
+    let own b = File.open(2)
+    (own b).close()
+    let own boxed = Box(file = File.open(3))
+    own boxed.drop()
+    let own bx2 = Box(file = File.open(4))
+    own bx2.file.close()
+    own File.open(5).close()
+    let own bx3 = Box(file = File.open(6))
+    close(own bx3.fresh(7))
+    own bx3.drop()
+    let own cell = Cell.wrap(own File.open(8))
+    own cell.value.close()
+}

@@ -1,0 +1,185 @@
+import "std/utf8"
+
+// The kind of line a block's frame is drawn with.
+pub enum Border { Plain, Rounded, Double, Thick }
+
+// A side of a block's frame. A block draws the sides in its sides set.
+pub enum Side { Top, Right, Bottom, Left }
+
+// Draws a frame around r with title on its top edge and footer on its bottom edge. Returns the rect inside the
+// frame.
+// sides picks the edges to draw, all by default: BitSet.of([Side.Left]) is an accent bar down the left. A corner is
+// drawn only where both its sides are, and the returned rect gives up a cell only on a side that is drawn.
+// The title needs the top side and the footer the bottom one; title_align and footer_align place them on it.
+// If r is too small for the sides (2 by 2 for all four), nothing is drawn and the returned rect is empty.
+pub fn block(
+    frame: *mut Frame,
+    r:     Rect,
+    title:        Str    = "",
+    style:        ?Style = none,
+    border:       Border = Border.Plain,
+    title_align:  Align  = Align.Left,
+    footer:       Str    = "",
+    footer_align: Align  = Align.Left,
+    sides:        collections::BitSet[Side] = collections::BitSet[Side].all(),
+) -> Rect {
+    let style  = style orelse frame.theme.border
+    let top    = sides.has(Side.Top)
+    let right  = sides.has(Side.Right)
+    let bottom = sides.has(Side.Bottom)
+    let left   = sides.has(Side.Left)
+    let across = (if left then 1 else 0) + (if right then 1 else 0)
+    let down   = (if top then 1 else 0) + (if bottom then 1 else 0)
+    if (r.w < max(across, 1)) or (r.h < max(down, 1)) then return Rect(x = r.x, y = r.y, w = 0, h = 0)
+    let g = if border as Border.{
+        Plain   => "┌┐└┘─│"
+        Rounded => "╭╮╰╯─│"
+        Double  => "╔╗╚╝═║"
+        Thick   => "┏┓┗┛━┃"
+    }
+    let cps = {
+        let mut cps    = [6]u32(fill = 0)
+        let mut filled = 0
+        for code_point in g.chars() {
+            set cps[filled] = code_point
+            set filled += 1
+        }
+        cps
+    }
+    let last_x = (r.x + r.w) - 1
+    let last_y = (r.y + r.h) - 1
+    // a horizontal edge runs the whole width, with a corner at an end only where a vertical side meets it
+    for x in r.x..(r.x + r.w) {
+        let at_left  = left and (x == r.x)
+        let at_right = right and (x == last_x)
+        if top {
+            set_cell_in(mut frame, x, r.y, if at_left then cps[0] else if at_right then cps[1] else cps[4], style, r)
+        }
+        if bottom {
+            set_cell_in(mut frame, x, last_y, if at_left then cps[2] else if at_right then cps[3] else cps[4], style, r)
+        }
+    }
+    let from_y = if top    then r.y + 1 else r.y
+    let to_y   = if bottom then last_y  else last_y + 1
+    for y in from_y..to_y {
+        if left {
+            set_cell_in(mut frame, r.x, y, cps[5], style, r)
+        }
+        if right {
+            set_cell_in(mut frame, last_x, y, cps[5], style, r)
+        }
+    }
+    if top {
+        edge_label(mut frame, r, r.y, title, title_align, style)
+    }
+    if bottom {
+        edge_label(mut frame, r, last_y, footer, footer_align, style)
+    }
+    return pad(
+        r,
+        top    = if top then 1 else 0,
+        right  = if right then 1 else 0,
+        bottom = if bottom then 1 else 0,
+        left   = if left then 1 else 0,
+    )
+}
+
+// " label " on row y of a block's frame, between its corners
+fn edge_label(frame: *mut Frame, r: Rect, y: int, label: Str, align: Align, style: Style) {
+    if (label.len() == 0) or (r.w <= 4) then return
+    let clip  = Rect(x = r.x + 1, y = y, w = r.w - 2, h = 1)
+    let width = str_width(label) + 2
+    let x     = if align as Align.{
+        Left   => clip.x
+        Center => clip.x + max((clip.w - width) / 2, 0)
+        Right  => clip.x + max(clip.w - width, 0)
+    }
+    let after_space = put_in(mut frame, x, y, " ", style, clip)
+    put_in(mut frame, put_in(mut frame, after_space, y, label, style, clip), y, " ", style, clip)
+}
+
+// A horizontal bar across r that is filled to ratio (0 to 1), with label in its middle.
+// With gradient_end set, the filled part shades from the color of style to gradient_end along r. A gradient
+// needs 24-bit colors, and with other colors the color jumps from one to the other half way along.
+pub fn gauge(
+    frame: *mut Frame,
+    r:     Rect,
+    ratio: f64,
+    label:        Str    = "",
+    style:        ?Style = none,
+    gradient_end: u32    = DEFAULT,
+) {
+    let style   = style orelse frame.theme.accent
+    let parts   = "▏▎▍▌▋▊▉█"
+    let eighths = int(floor(clamp(ratio, 0.0, 1.0) * f64(r.w) * 8.0))
+    for y in r.y..(r.y + r.h) {
+        for i in 0..r.w {
+            let filled     = clamp(eighths - (i * 8), 0, 8)
+            let code_point = if filled == 0 then u32(c' ') else utf8::decode(parts, (filled - 1) * 3).code_point
+            let cell       = if gradient_end == DEFAULT {
+                style
+            } else {
+                style.fg(blend(style.fg, gradient_end, f64(i) / f64(max(r.w - 1, 1))))
+            }
+            set_cell_in(mut frame, r.x + i, y, code_point, cell, r)
+        }
+    }
+    if label.len() > 0 {
+        let label_width = str_width(label)
+        put_in(mut frame, r.x + max((r.w - label_width) / 2, 0), r.y + (r.h / 2), label, frame.theme.strong, r)
+    }
+}
+
+// Draws values as bars that stand on the bottom of r, one column per value. When there are more values than
+// columns, it shows the last ones.
+// A bar as tall as r stands for max_value. When max_value is 0 or less, the largest value is used instead.
+pub fn sparkline(frame: *mut Frame, r: Rect, values: []f64, max_value: f64 = 0.0, style: Style = Style()) {
+    let bars      = "▁▂▃▄▅▆▇█"
+    let bar_count = min(len(values), r.w)
+    let from      = len(values) - bar_count
+    let mut top = max_value
+    if top <= 0.0 {
+        for value in values { set top = max(top, value) }
+    }
+    if (top <= 0.0) or (r.h <= 0) then return
+    for i in 0..bar_count {
+        // the bar's height in eighths of a cell
+        let eighths_here = int(round(clamp(values[from + i] / top, 0.0, 1.0) * f64(r.h * 8)))
+        for row in 0..r.h {
+            let part = clamp(eighths_here - (row * 8), 0, 8)
+            if part > 0 {
+                set_cell_in(
+                    mut frame,
+                    r.x + i,
+                    ((r.y + r.h) - 1) - row,
+                    utf8::decode(bars, (part - 1) * 3).code_point,
+                    style,
+                    r,
+                )
+            }
+        }
+    }
+}
+
+// Draws a scrollbar in r's right column. It shows that the view starts at row top of total rows, with visible
+// rows in view.
+// Nothing is drawn when all the rows are visible.
+pub fn scrollbar(frame: *mut Frame, r: Rect, top: int, total: int, visible: int) {
+    if (r.h <= 0) or (r.w <= 0) or (total <= visible) then return
+    let x    = (r.x + r.w) - 1
+    let size = max((r.h * visible) / total, 1)
+    // the thumb's room shared over the scroll's range, so it reaches both ends
+    let range     = max(total - visible, 1)
+    let thumb_top = clamp((((r.h - size) * top) + (range / 2)) / range, 0, r.h - size)
+    for y in 0..r.h {
+        let in_thumb = (y >= thumb_top) and (y < (thumb_top + size))
+        set_cell_in(
+            mut frame,
+            x,
+            r.y + y,
+            if in_thumb then 0x2588 else 0x2502,
+            if in_thumb then frame.theme.scrollbar else frame.theme.muted,
+            r,
+        )
+    }
+}

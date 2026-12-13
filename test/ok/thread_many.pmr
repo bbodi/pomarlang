@@ -1,0 +1,25 @@
+// Threads started and joined one after another: each record goes back to the next spawn,
+// so the count is not bounded by the 1024 arenas and heaps a program may reserve.
+import "std/thread"
+
+struct Pair { low: int, high: int }
+
+fn double    (value: int) -> int  { return value * 2 }
+fn Pair.split(value: int) -> Pair { return Pair(low = value % 100, high = value / 100) }
+
+#alloc fn main() {
+    let mut total = 0
+    for round in 0..3000 {
+        let own worker = #alloc thread::spawn(double, round)
+        set total += thread::join(own worker)
+    }
+    println(total)
+    // records of two sizes take turns
+    let mut highs = 0
+    for round in 0..500 {
+        let own pair  = #alloc thread::spawn(Pair.split, round)
+        let own plain = #alloc thread::spawn(double, round)
+        set highs += thread::join(own pair).high + thread::join(own plain)
+    }
+    println(highs)
+}

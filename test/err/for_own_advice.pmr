@@ -1,0 +1,21 @@
+// a loop over own elements gets advice that fits the source: &*p for a pointer, no consume for what is not the
+// function's own, no &mut for a read-only place; the refused loop variable reads as a pointer, so no "not consumed"
+// no error: c not consumed
+own struct Conn { fd: int }
+own struct Pool { conns: Array[own Conn] }
+fn through_ptr(conns: *Array[own Conn]) {
+    for c in conns { println(c.fd) }   // error: elements are own and conns is a pointer: for x in &*conns gives a pointer to each
+}
+fn through_mut_ptr(conns: *mut Array[own Conn]) {
+    for c in *conns { println(c.fd) }   // error: elements are own and conns is a pointer: for x in &*conns or for mut x in &mut *conns gives a pointer to each
+}
+fn field_read_only(pool: *Pool) {
+    for c in pool.conns { println(c.fd) }   // error: elements are own and pool.conns is not this function's to consume: for x in &pool.conns gives a pointer to each
+}
+fn field_writable(pool: *mut Pool) {
+    for c in pool.conns { println(c.fd) }   // error: for x in &pool.conns or for mut x in &mut pool.conns gives a pointer to each
+}
+fn local(conns: own Array[own Conn]) {
+    for c in conns { println(c.fd) }   // error: elements are own: for x in &conns or for mut x in &mut conns gives a pointer to each, for x in consume(own conns) hands them out
+    for c in consume(own conns) { #unsafe forget(own c) }
+}

@@ -1,0 +1,28 @@
+// An array literal takes the element type the context asks for (Array[T], Slice[T], []T),
+// and untyped elements take the type of the one typed element.
+fn total(values: []f32) -> f32 {
+    let mut sum: f32 = 0.0
+    for x in values { set sum += x }
+    return sum
+}
+fn first(b: []u8)            -> u8  { return b[0] }
+fn n16  (values: Slice[u16]) -> int { return len(values) }
+fn n32  (values: Array[i32]) -> int { return len(values) }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    println(total([1.0, 2.5]))
+    println(total([1.0, 2.0]))
+    println(first([255, 0]))
+    println(n16([1, 2, 3]))
+    println(n32([1, 2]))
+    let sample: f32 = 1.5
+    let floats      = [-1.0, sample, 0.0]
+    println(total(floats))
+    let big_byte: u8 = 200
+    let bytes        = [1, big_byte, 55]
+    println(first(bytes))
+    println(len(bytes))
+    let signed_value: i32 = 7
+    println(n32(clone(&mut memory, [0, signed_value])))
+}

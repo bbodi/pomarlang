@@ -1,0 +1,26 @@
+// #cast turns an enum-like enum into its tag (numbered in declaration order) and a pointer into an integer and back.
+enum Color { Red, Green, Blue, Alpha }
+
+fn Color.pick(index: int) -> Color {
+    if index == 0 then return Color.Red
+    if index == 1 then return Color.Green
+    if index == 2 then return Color.Blue
+    return Color.Alpha
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    for i in 0..4 {
+        let color = Color.pick(i)
+        println("tag ", #cast(int, color), " ", #cast(u8, color), " ", #cast(i16, color), " ", #cast(u64, color))
+    }
+    let arr       = Array[int].with_len(&mut memory, 2)
+    let array_ptr = &arr
+    let address   = #cast(uint, array_ptr)
+    let restored  = #cast(*Array[int], address)
+    println("pointer nonzero ",    address != 0)
+    println("pointer round trip ", #cast(uint, array_ptr) == #cast(uint, restored))
+    println("same array ",         len(restored) == 2)
+}

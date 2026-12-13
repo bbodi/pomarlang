@@ -1,0 +1,19 @@
+// A private function nothing names is a warning; a call, a value, a ${ } or a generic nobody instantiates names it.
+// test/run.sh compares with unused_fn.expected
+struct Point { x: int }
+#impl(core::fmt) fn format(point: Point, w: *mut Writer) { mut w.write("P${point.x}") }
+fn Point.origin() -> Point { return Point(x = 0) }
+fn Point.unused() -> Point { return Point(x = 1) }
+fn double(n: int) -> int { return n * 2 }
+fn shown(n: int) -> int { return n + 1 }
+fn passed(n: int) -> int { return n - 1 }
+fn apply(f: *fn(int) -> int, n: int) -> int { return f(n) }
+fn only_in_generic() -> int { return 3 }
+fn generic_nobody_calls[T](x: T) -> int { return only_in_generic() }
+fn helper_for_tests() -> int { return 4 }
+fn dead() -> int { return 5 }
+fn dead_generic[T](x: T) -> T { return x }
+pub fn exported() -> int { return 6 }
+fn main() {
+    println(Point.origin(), " ", double(2), " ${shown(1)} ", apply(passed, 3))
+}

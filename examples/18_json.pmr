@@ -1,0 +1,453 @@
+// A JSON parser and printer. The document becomes a tree of enum values in
+// one pool (a fixed-capacity array): a number is a tag and an f64, a string
+// is a tag and its bytes, an array is a tag, a count and the index of its
+// first child. Children are parsed (and pushed) before their parent, and
+// siblings are chained by patching the previous child's `next` index. The
+// parser's state is a struct passed as `*mut`. Any syntax error, however
+// deep, is an error value carrying the message and position that every
+// parse function hands up with `orelse return`.
+//
+// Run:  cd examples && pomar run 18_json.pmr [file.json]
+import "std/os"
+
+error ParseError { msg: Str, position: int }
+
+enum Json {
+    Null,
+    Bool: bool,
+    Num:  f64,
+    Text: Str,
+    Arr { first: int, count: int },
+    Obj { first: int, count: int },
+}
+
+// A node is a sibling link (-1 for none), a key (empty for array elements)
+// and the value.
+struct Node { next: int, key: Str, val: Json }
+
+struct Parser { text: Str, pos: int, pool: Array[Node], allocator: *mut mem::Allocator }
+
+// --- parsing -----------------------------------------------------------
+
+fn fail(parser: *Parser, what: Str) -> ParseError { return ParseError(msg = what, position = parser.pos) }
+
+fn skip_space(parser: *mut Parser) {
+    while parser.pos < parser.text.len() {
+        let byte = parser.text.as_bytes()[parser.pos]
+        if byte == {
+            c' ', c'\n', c'\r', c'\t' => set parser.pos += 1
+            else => break
+        }
+    }
+}
+
+fn expect(allocator: *mut mem::Allocator, parser: *mut Parser, byte: u8) -> Nothing | ParseError {
+    skip_space(mut parser)
+    if (parser.pos < parser.text.len()) and (parser.text.as_bytes()[parser.pos] == byte) {
+        set parser.pos += 1
+        return
+    }
+    let mut text = String.with_cap(mut allocator, 4)
+    mut text.push(mut allocator, byte)
+    return fail(parser, fmt(mut allocator, "expected '", text, "'"))
+}
+
+fn hex_digit(parser: *Parser, byte: u8) -> int | ParseError {
+    if (byte >= c'0') and (byte <= c'9') then return int(byte - c'0')
+    if (byte >= c'a') and (byte <= c'f') then return int((byte - c'a') + 10)
+    if (byte >= c'A') and (byte <= c'F') then return int((byte - c'A') + 10)
+    return fail(parser, "bad hex digit")
+}
+
+fn push_utf8(allocator: *mut mem::Allocator, text: *mut String, code_point: int) {
+    if code_point < 128 {
+        mut text.push(mut allocator, #cast(u8, code_point))
+    } else if code_point < 2048 {
+        mut text.push(mut allocator, #cast(u8, 192 + (code_point >> 6)))
+        mut text.push(mut allocator, #cast(u8, 128 + (code_point & 63)))
+    } else if code_point < 65536 {
+        mut text.push(mut allocator, #cast(u8, 224 + (code_point >> 12)))
+        mut text.push(mut allocator, #cast(u8, 128 + ((code_point >> 6) & 63)))
+        mut text.push(mut allocator, #cast(u8, 128 + (code_point & 63)))
+    } else {
+        mut text.push(mut allocator, #cast(u8, 240 + (code_point >> 18)))
+        mut text.push(mut allocator, #cast(u8, 128 + ((code_point >> 12) & 63)))
+        mut text.push(mut allocator, #cast(u8, 128 + ((code_point >> 6) & 63)))
+        mut text.push(mut allocator, #cast(u8, 128 + (code_point & 63)))
+    }
+}
+
+// A string's decoded bytes. The decoded text is never longer than the rest
+// of the input, which bounds the builder.
+fn parse_string(allocator: *mut mem::Allocator, parser: *mut Parser) -> Str | ParseError {
+    expect(mut allocator, mut parser, c'"') orelse return
+    let mut text = String.with_cap(mut allocator, (parser.text.len() - parser.pos) + 4)
+    loop {
+        if parser.pos >= parser.text.len() then return fail(parser, "unterminated string")
+        let byte = parser.text.as_bytes()[parser.pos]
+        set parser.pos += 1
+        if byte == c'"' then break
+        if byte != c'\\' {
+            mut text.push(mut allocator, byte)
+            continue
+        }
+        if parser.pos >= parser.text.len() then return fail(parser, "bad escape")
+        let escape = parser.text.as_bytes()[parser.pos]
+        set parser.pos += 1
+        if escape == {
+            c'n' => mut text.push(mut allocator, c'\n')
+            c't' => mut text.push(mut allocator, c'\t')
+            c'r' => mut text.push(mut allocator, c'\r')
+            c'u' => {
+                if (parser.pos + 4) > parser.text.len() then return fail(parser, "bad \\u escape")
+                let mut code_point = 0
+                for i in 0..4 {
+                    let digit      = hex_digit(parser, parser.text.as_bytes()[parser.pos + i]) orelse return
+                    set code_point = (code_point * 16) + digit
+                }
+                set parser.pos += 4
+                push_utf8(mut allocator, &mut text, code_point)
+            }
+            else => mut text.push(mut allocator, escape)   // \" \\ \/ and the rest
+        }
+    }
+    return text
+}
+
+fn is_number_byte(byte: u8) -> bool {
+    return if byte == {
+        c'-', c'+', c'.', c'e', c'E' => true
+        else => is_digit(byte)
+    }
+}
+
+fn parse_number(parser: *mut Parser) -> f64 | ParseError {
+    let start = parser.pos
+    while (parser.pos < parser.text.len()) and is_number_byte(parser.text.as_bytes()[parser.pos]) {
+        set parser.pos += 1
+    }
+    let number = parser.text.slice(start, parser.pos).parse_float() orelse {
+        return fail(parser, "bad number")
+    }
+    return number
+}
+
+fn parse_word(parser: *mut Parser, w: Str) -> Nothing | ParseError {
+    if ((parser.pos + w.len()) > parser.text.len()) or (parser.text.slice(parser.pos, parser.pos + w.len()) != w) {
+        return fail(parser, "unexpected token")
+    }
+    set parser.pos += w.len()
+}
+
+// Pushes a node and returns its index.
+fn add(parser: *mut Parser, key: Str, val: Json) -> int {
+    let slot = parser.pool.len()
+    mut parser.pool.push(mut parser.allocator, Node(next = -1, key = key, val = val))
+    return slot
+}
+
+// One child of a container: an object member (key, colon, value) or an
+// array element.
+fn parse_child(allocator: *mut mem::Allocator, parser: *mut Parser, is_obj: bool) -> int | ParseError {
+    if is_obj {
+        let key = parse_string(mut allocator, mut parser)      orelse return
+        expect(mut allocator, mut parser, c':')                orelse return
+        let slot = parse_value(mut allocator, mut parser, key) orelse return
+        return slot
+    }
+    let slot = parse_value(mut allocator, mut parser, "") orelse return
+    return slot
+}
+
+// One value, pushed onto the pool as a node with the given key; the index it
+// returns is what the caller links into its own chain.
+fn parse_value(allocator: *mut mem::Allocator, parser: *mut Parser, key: Str) -> int | ParseError {
+    skip_space(mut parser)
+    if parser.pos >= parser.text.len() then return fail(parser, "unexpected end of input")
+    let byte = parser.text.as_bytes()[parser.pos]
+    if byte == {
+        c'{', c'[' => {
+            let is_obj = byte == c'{'
+            let close  = if is_obj then c'}' else c']'
+            set parser.pos += 1
+            skip_space(mut parser)
+            if parser.pos >= parser.text.len() then return fail(parser, "unclosed container")
+            let mut first = -1
+            let mut count = 0
+            if parser.text.as_bytes()[parser.pos] != close {
+                // The first child, then the rest, each linked from the previous.
+                let head  = parse_child(mut allocator, mut parser, is_obj) orelse return
+                set first = head
+                let mut last = head
+                set count = 1
+                loop {
+                    skip_space(mut parser)
+                    if parser.pos >= parser.text.len() then return fail(parser, "unclosed container")
+                    if parser.text.as_bytes()[parser.pos] == close then break
+                    expect(mut allocator, mut parser, c',') orelse return
+                    let child = parse_child(mut allocator, mut parser, is_obj) orelse return
+                    set parser.pool[last].next = child
+                    set last  = child
+                    set count += 1
+                }
+            }
+            set parser.pos += 1
+            if is_obj then return add(mut parser, key, Json.Obj(first = first, count = count))
+            return add(mut parser, key, Json.Arr(first = first, count = count))
+        }
+        c'"' => {
+            let text = parse_string(mut allocator, mut parser) orelse return
+            return add(mut parser, key, Json.Text(text))
+        }
+        c't' => {
+            parse_word(mut parser, "true") orelse return
+            return add(mut parser, key, Json.Bool(true))
+        }
+        c'f' => {
+            parse_word(mut parser, "false") orelse return
+            return add(mut parser, key, Json.Bool(false))
+        }
+        c'n' => {
+            parse_word(mut parser, "null") orelse return
+            return add(mut parser, key, Json.Null)
+        }
+        else => {
+            let value = parse_number(mut parser) orelse return
+            return add(mut parser, key, Json.Num(value))
+        }
+    }
+}
+
+// The root node's index, or the error.
+fn parse(allocator: *mut mem::Allocator, parser: *mut Parser) -> int | ParseError {
+    let root = parse_value(mut allocator, mut parser, "") orelse return
+    skip_space(mut parser)
+    if parser.pos != parser.text.len() then return fail(parser, "trailing input")
+    return root
+}
+
+// --- printing ----------------------------------------------------------
+
+fn quote(allocator: *mut mem::Allocator, out: *mut String, text: Str) {
+    mut out.push(mut allocator, c'"')
+    for byte in text.as_bytes() {
+        if (byte == c'"') or (byte == c'\\') {
+            mut out.push(mut allocator, c'\\')
+            mut out.push(mut allocator, byte)
+        } else if byte == {
+            c'\n' => mut out.push_str(mut allocator, "\\n")
+            c'\t' => mut out.push_str(mut allocator, "\\t")
+            else  => mut out.push(mut allocator, byte)
+        }
+    }
+    mut out.push(mut allocator, c'"')
+}
+
+fn newline(allocator: *mut mem::Allocator, out: *mut String, indent: int) {
+    mut out.push(mut allocator, c'\n')
+    for _ in 0..(indent * 2) { mut out.push(mut allocator, c' ') }
+}
+
+// Renders node `at`; `indent` < 0 means compact, no whitespace at all.
+fn render(allocator: *mut mem::Allocator, pool: []Node, slot: int, out: *mut String, indent: int) {
+    let node  = pool[slot]
+    let value = node.val
+    if value as Json.{
+        Null => mut out.push_str(mut allocator, "null")
+        Bool => {
+            if value.value {
+                mut out.push_str(mut allocator, "true")
+            } else {
+                mut out.push_str(mut allocator, "false")
+            }
+        }
+        Num => {
+            // JSON has one number type; a whole one is written as an integer.
+            let whole = #cast(int, value.value)
+            if f64(whole) == value.value {
+                mut out.push_str(mut allocator, fmt(mut allocator, whole))
+            } else {
+                mut out.push_str(mut allocator, fmt(mut allocator, value.value))
+            }
+        }
+        Text => quote(mut allocator, mut out, value.value)
+        Arr  => {
+            render_children(
+                mut allocator,
+                pool,
+                value.first,
+                keyed  = false,
+                out    = mut out,
+                indent = indent,
+                open   = c'[',
+                close  = c']',
+            )
+        }
+        Obj => {
+            render_children(
+                mut allocator,
+                pool,
+                value.first,
+                keyed  = true,
+                out    = mut out,
+                indent = indent,
+                open   = c'{',
+                close  = c'}',
+            )
+        }
+    }
+}
+
+fn render_children(
+    allocator: *mut mem::Allocator,
+    pool:      []Node,
+    first:     int,
+    keyed:     bool,
+    out:       *mut String,
+    indent:    int,
+    open:      u8,
+    close:     u8,
+) {
+    mut out.push(mut allocator, open)
+    let mut child   = first
+    let mut written = 0
+    while child >= 0 {
+        if written > 0 {
+            mut out.push(mut allocator, c',')
+        }
+        if indent >= 0 {
+            newline(mut allocator, mut out, indent + 1)
+        }
+        if keyed {
+            quote(mut allocator, mut out, pool[child].key)
+            mut out.push(mut allocator, c':')
+            if indent >= 0 {
+                mut out.push(mut allocator, c' ')
+            }
+        }
+        let inner = if indent >= 0 then indent + 1 else -1
+        render(mut allocator, pool, child, mut out, inner)
+        set child = pool[child].next
+        set written += 1
+    }
+    if (written > 0) and (indent >= 0) {
+        newline(mut allocator, mut out, indent)
+    }
+    mut out.push(mut allocator, close)
+}
+
+// --- querying ------------------------------------------------------------
+
+// The member of an object named `key`, or -1.
+fn member(pool: []Node, slot: int, key: Str) -> int {
+    let value = pool[slot].val
+    if value as Json.Obj {
+        let mut child = value.first
+        while child >= 0 {
+            if pool[child].key == key then return child
+            set child = pool[child].next
+        }
+    }
+    return -1
+}
+
+// Element i of an array, or -1.
+fn element(pool: []Node, slot: int, index: int) -> int {
+    let value = pool[slot].val
+    if value as Json.Arr {
+        let mut child = value.first
+        let mut seen  = 0
+        while child >= 0 {
+            if seen == index then return child
+            set child = pool[child].next
+            set seen += 1
+        }
+    }
+    return -1
+}
+
+fn number_of(pool: []Node, slot: int) -> f64 {
+    if slot < 0 then return 0.0
+    let value = pool[slot].val
+    if value as Json.Num { return value.value }
+    return 0.0
+}
+
+#alloc fn main() {
+    let mut value_memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "value_memory")
+    let mut value_memory       = mut value_memory_arena.allocator()
+
+    let argv     = os::args()
+    let path     = if argv.len() > 0 then argv[0] else "data/sample.json"
+    let data     = os::read_file(&mut value_memory, path) orelse panic("cannot read ", path)
+    let src: Str = as_str(data)
+
+    let mut parser = Parser(
+        text      = src,
+        pos       = 0,
+        pool      = Array[Node].with_cap(&mut value_memory, 1024),
+        allocator = &mut value_memory,
+    )
+    let root = parse(&mut value_memory, &mut parser) orelse err {
+        panic("parse error: ", err.msg, " at byte ", err.position)
+    }
+    println("parsed ", src.len(), " bytes into ", parser.pool.len(), " nodes")
+
+    let pool = &parser.pool
+    let mut out = String.with_cap(&mut value_memory, 8192)
+    render(&mut value_memory, pool, root, &mut out, 0)
+    println(out)
+    mut out.clear()
+    render(&mut value_memory, pool, root, &mut out, -1)
+    println("compact: ", out.len(), " bytes")
+    println(out)
+
+    // Walking the tree by key and index.
+    let name = member(pool, root, "name")
+    if name >= 0 {
+        let mut text = String.with_cap(&mut value_memory, 256)
+        render(&mut value_memory, pool, name, &mut text, -1)
+        println("name = ", text)
+    }
+    let nested = member(pool, root, "nested")
+    if nested >= 0 {
+        let depth = member(pool, nested, "depth")
+        println("nested.depth = ", number_of(pool, depth))
+        let list = member(pool, nested, "list")
+        if list >= 0 {
+            println("nested.list[2] = ", number_of(pool, element(pool, list, 2)))
+        }
+    }
+    let authors = member(pool, root, "authors")
+    if authors >= 0 {
+        let mut author_index = 0
+        loop {
+            let author = element(pool, authors, author_index)
+            if author < 0 then break
+            let born = number_of(pool, member(pool, author, "born"))
+            let mut text = String.with_cap(&mut value_memory, 256)
+            let name_slot = member(pool, author, "name")
+            if name_slot >= 0 {
+                render(&mut value_memory, pool, name_slot, &mut text, -1)
+            }
+            println("author ", author_index, ": ", text, " born ", born)
+            set author_index += 1
+        }
+    }
+
+    // Errors carry a position, from wherever they happened.
+    let bads = ["[1, 2", "{\"a\" 1}", "[tru]", "\"abc", "{\"k\": [1, 2,]}", "1 2"]
+    for bad in bads {
+        let mut bad_parser = Parser(
+            text      = bad,
+            pos       = 0,
+            pool      = Array[Node].with_cap(&mut value_memory, 64),
+            allocator = &mut value_memory,
+        )
+        if let _ = parse(&mut value_memory, &mut bad_parser) {
+            println("'", bad, "' -> ok")
+        } else failure {
+            println("'", bad, "' -> ", failure.msg, " at byte ", failure.position)
+        }
+    }
+}

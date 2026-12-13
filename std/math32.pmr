@@ -1,0 +1,71 @@
+// Single-precision floating-point helpers. The interpolation and angle functions accept and return f32.
+// They use the std/math calculation and round once on return, including overflow to infinity.
+import "std/math"
+
+// Common mathematical constants rounded to f32, followed by infinities and a quiet NaN.
+pub let PI: f32    = f32(math::PI)
+pub let TAU: f32   = f32(math::TAU)
+pub let EULER: f32 = f32(math::EULER)
+pub let SQRT2: f32 = f32(math::SQRT2)
+pub let LN2: f32   = f32(math::LN2)
+pub let LN10: f32  = f32(math::LN10)
+pub let INF: f32   = #bitcast(f32, u32(0x7F800000))
+pub let NEG_INF    = -INF
+pub let NAN: f32   = #bitcast(f32, u32(0x7FC00000))
+
+// The largest finite value, smallest positive normal value and distance from 1 to its next larger value.
+pub let MAX_F32: f32          = f32(math::MAX_F32)
+pub let MIN_POSITIVE_F32: f32 = #bitcast(f32, u32(0x00800000))
+pub let EPSILON_F32: f32      = #bitcast(f32, u32(0x34000000))
+
+// Whether value is NaN.
+pub fn is_nan(value: f32) -> bool { return math::is_nan(value) }
+
+// Whether value is positive or negative infinity.
+pub fn is_inf(value: f32) -> bool { return math::is_inf(value) }
+
+// Whether value is finite.
+pub fn is_finite(value: f32) -> bool { return math::is_finite(value) }
+
+// Drops the fractional part toward zero.
+pub fn trunc(value: f32) -> f32 { return #cast(f32, math::trunc(value)) }
+
+// The sign of value. Zero and NaN keep their value.
+pub fn sign(value: f32) -> f32 { return math::sign(value) }
+
+// Interpolates from a to b by fraction. Values outside 0..1 extrapolate.
+pub fn lerp(a: f32, b: f32, fraction: f32) -> f32 { return #cast(f32, math::lerp(a, b, fraction)) }
+
+// The fraction of the interval from a to b at which value lies.
+pub fn inv_lerp(a: f32, b: f32, value: f32) -> f32 { return #cast(f32, math::inv_lerp(a, b, value)) }
+
+// Linearly maps value from one interval into another.
+pub fn remap(value: f32, from_lo: f32, from_hi: f32, to_lo: f32, to_hi: f32) -> f32 {
+    return #cast(f32, math::remap(value, from_lo, from_hi, to_lo, to_hi))
+}
+
+// Base-ten logarithm.
+pub fn log10(value: f32) -> f32 { return #cast(f32, math::log10(value)) }
+
+// Real cube root, including for negative values.
+pub fn cbrt(value: f32) -> f32 { return #cast(f32, math::cbrt(value)) }
+
+// Converts degrees to radians.
+pub fn deg_to_rad(degrees: f32) -> f32 { return #cast(f32, math::deg_to_rad(degrees)) }
+
+// Converts radians to degrees.
+pub fn rad_to_deg(radians: f32) -> f32 { return #cast(f32, math::rad_to_deg(radians)) }
+
+// Whether a and b are equal or differ by at most eps.
+pub fn approx_eq(a: f32, b: f32, eps: f32) -> bool { return math::approx_eq(a, b, eps) }
+
+// Wraps value into the interval from lo to hi.
+pub fn wrap(value: f32, lo: f32, hi: f32) -> f32 { return #cast(f32, math::wrap(value, lo, hi)) }
+
+// Wraps an angle in radians to a single turn around zero.
+pub fn wrap_angle(angle: f32) -> f32 { return #cast(f32, math::wrap_angle(angle)) }
+
+// A clamped cubic interpolation between zero and one.
+pub fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    return #cast(f32, math::smoothstep(edge0, edge1, value))
+}

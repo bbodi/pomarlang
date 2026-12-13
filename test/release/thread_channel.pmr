@@ -1,0 +1,72 @@
+// Channels copy message bits. The worker memory outlives all received views.
+import "std/thread"
+
+struct Line { number: int, text: Str, words: Array[Str], note: String }
+struct Pipe { memory: mem::Arena, input: thread::Channel[int], output: thread::Channel[Line] }
+
+fn produce(mut pipe: Pipe) -> int {
+    let mut memory           = pipe.memory
+    let mut memory_allocator = mut memory.allocator()
+    let mut allocator        = &mut memory_allocator
+    let mut sent             = 0
+    for number in pipe.input {
+        let words = {
+            let mut words = Array[Str].with_cap(mut allocator, number % 4)
+            for i in 0..(number % 4) { push(&mut words, mut allocator, fmt(mut allocator, "w", i).as_str()) }
+            words
+        }
+        let text = fmt(mut allocator, "line ", number)
+        pipe.output.send(Line(
+            number = number,
+            text   = text.as_str(),
+            words  = words,
+            note   = fmt(mut allocator, words.len(), " words"),
+        ))
+        set sent += 1
+    }
+    pipe.output.close()
+    return sent
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let channel = thread::Channel[int].make(&mut memory, 4)
+    println("empty: ", channel.len(), " ", channel.try_recv() orelse -1)
+    channel.send(1)
+    channel.send(2)
+    println("len ", channel.len())
+    println("try ", channel.try_recv() orelse -1)
+    channel.close()
+    for x in channel { println("left ", x) }
+    println("after close: ", channel.recv() orelse -1)
+
+    // 300 lines through three slots: it wraps, and the producer waits for room
+    let input  = thread::Channel[int].make(&mut memory, 300)
+    let output = thread::Channel[Line].make(&mut memory, 3)
+    for number in 0..300 { input.send(number) }
+    input.close()
+    let own worker = #alloc thread::spawn(produce, Pipe(
+        memory = #alloc mem::Arena.create(512 * mem::KB),
+        input  = input,
+        output = output,
+    ))
+    let mut count = 0
+    let mut words = 0
+    let mut ok    = true
+    for line in output {
+        if line.number != count {
+            set ok = false
+        }
+        if line.text != fmt(&mut memory, "line ", line.number).as_str() {
+            set ok = false
+        }
+        if line.note.as_str() != fmt(&mut memory, line.words.len(), " words").as_str() {
+            set ok = false
+        }
+        for w in line.words { set words += w.len() }
+        set count += 1
+    }
+    println("received ", count, " in order: ", ok, ", ", words, " word bytes, producer sent ", thread::join(own worker))
+}

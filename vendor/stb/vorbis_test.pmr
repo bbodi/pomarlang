@@ -1,0 +1,52 @@
+let TONE = #embed("testdata/tone.ogg")   // 0.25 s of a 22050 Hz mono tone, 5513 frames
+
+#alloc fn test_empty_and_corrupt_input() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "vorbis")
+    let mut memory = mut arena.allocator()
+    let empty = Array[u8].with_len(&mut memory, 0)
+    let cut   = TONE.slice(0, 200)   // the headers only start
+    if let _ = #alloc Audio.decode(&mut memory, empty) then panic("decoded no bytes")
+    if let _ = #alloc Audio.decode(&mut memory, cut) then panic("decoded a cut file")
+    if let stream = own #alloc Stream.open(empty) {
+        close(own stream)
+        panic("opened a stream over no bytes")
+    }
+    if let stream = own #alloc Stream.open(cut) {
+        close(own stream)
+        panic("opened a stream over a cut file")
+    }
+}
+
+#alloc fn test_decode() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "vorbis")
+    let mut memory = mut arena.allocator()
+    let audio = #alloc Audio.decode(&mut memory, TONE) orelse panic("tone.ogg did not decode")
+    assert((audio.channels == 1) and (audio.sample_rate == 22050) and (audio.frames == 5513))
+    assert(audio.samples.len() == (audio.frames * audio.channels))
+}
+
+#alloc fn test_stream_short_buffers_and_rewind() {
+    let mut arena   = #alloc mem::Arena.create(65536, name = "vorbis")
+    let mut memory  = mut arena.allocator()
+    let own stream  = #alloc Stream.open(TONE) orelse panic("tone.ogg did not open")
+    let mut nothing = Array[i16].with_len(&mut memory, 0)
+    assert(read(&stream, &mut nothing) == 0)
+    let mut buf = Array[i16].with_len(&mut memory, 7)   // shorter than a decoded packet
+    let _ = read(&stream, &mut buf)
+    let first = buf[3]
+    let total = {
+        let mut frames = 7
+        loop {
+            let got = read(&stream, &mut buf)
+            if got == 0 then break
+            set frames += got
+        }
+        frames
+    }
+    rewind(&stream)
+    let _ = read(&stream, &mut buf)
+    let again = buf[3]
+    close(own stream)
+    assert(total == 5513, "streamed ${total} frames")
+    assert(first == again, "rewind did not start over")
+}

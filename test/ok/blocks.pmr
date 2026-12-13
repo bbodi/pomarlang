@@ -1,0 +1,113 @@
+// #block inline functions, for over them, ownership of files, arenas, modules, externs.
+import "lib/geom"
+
+own struct Conn { id: int }
+
+fn Conn.open(id: int) -> own Conn { return Conn(id = id) }
+fn close_conn(conn: own Conn) {
+    println("close ", conn.id)
+    #unsafe forget(own conn)
+}
+
+fn each_even(count: int, body: #block(index: int)) {
+    for i in 0..count {
+        if (i % 2) == 0 {
+            body(i)
+        }
+    }
+}
+
+fn find_first(numbers: *Array[int], pred: #block(x: int) -> bool) -> ?int {
+    for x in numbers {
+        if pred(x) then return x
+    }
+    return none
+}
+
+fn twice(body: #block()) {
+    body()
+    body()
+}
+
+fn sort_ints(numbers: *mut Array[int], less: #block(a: int, b: int) -> bool) {
+    let size = numbers.len()
+    for i in 1..size {
+        let mut inner = i
+        while inner > 0 {
+            if less(numbers[inner], numbers[inner - 1]) {
+                let held               = numbers[inner]
+                set numbers[inner]     = numbers[inner - 1]
+                set numbers[inner - 1] = held
+            } else {
+                break
+            }
+            set inner -= 1
+        }
+    }
+}
+
+fn first_over(limit: int) -> int {
+    for i in each_even(100) {
+        if i > limit then return i
+    }
+    return -1
+}
+
+#link("abs") extern fn abs_c(x: i32) -> i32
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut total = 0
+    for i in each_even(10) { set total += i }
+    println("even sum ", total)
+    let numbers = [3, 9, 4, 12, 7]
+    let big     = find_first(&numbers, { x => x > 8 }) orelse 0
+    println("first > 8: ", big)
+    let mut count = 0
+    twice({ set count += 1 })
+    println("count ", count)
+    let mut unsorted = clone(&mut memory, [5, 1, 4, 2, 3])
+    sort_ints(&mut unsorted, { left, right => left < right })
+    println(unsorted[0], " ", unsorted[1], " ", unsorted[2], " ", unsorted[3], " ", unsorted[4])
+    sort_ints(&mut unsorted, { left, right => left > right })
+    println(unsorted[0], " ", unsorted[1], " ", unsorted[2], " ", unsorted[3], " ", unsorted[4])
+    println("first over 15: ", first_over(15))
+    outer: for i in each_even(10) {
+        for j in each_even(10) {
+            if (i + j) == 6 {
+                println("pair ", i, " ", j)
+                break outer
+            }
+        }
+    }
+
+    let own conns = Array[own Conn].with_cap(&mut memory, 4)
+    push(&mut conns, &mut memory, own Conn.open(1))
+    push(&mut conns, &mut memory, own Conn.open(2))
+    let own third_conn = Conn.open(3)
+    push(&mut conns, &mut memory, own third_conn)
+    for conn in consume(own conns) {
+        close_conn(own conn)
+    }
+
+    let mut kept = Array[int].with_cap(&mut memory, 100)
+    for round in 0..3 {
+        let own before = mut memory_arena.temp_begin()
+        let tmp   = Array[int].with_cap(&mut memory, 1000)
+        let label = fmt(&mut memory, "round ", round)
+        push(&mut kept, &mut memory, label.len())
+        mem::temp_end(own before)
+    }
+    println("kept ", kept.len(), " ", kept[2])
+    let message      = fmt(&mut memory, "built in ", "arena")
+    let result: ?Str = some(message.as_str())
+    println(result orelse "none")
+
+    let sum = geom::add(geom::Vec2(x = 3.0, y = 0.0), geom::Vec2(x = 0.0, y = 4.0))
+    println("length ", geom::length(sum))
+    println("origin ", geom::ORIGIN.x)
+    println("dot ",    sum.length())
+    println("abs ",    #unsafe abs_c(-5))
+}

@@ -1,0 +1,16 @@
+// insert_at, try_insert_at and mem::replace store a value as push and set do: no pointer into a local goes in.
+struct Ship { hull: int }
+
+fn insert(ships: *mut Array[*Ship], allocator: *mut mem::Allocator) {
+    let ship = Ship(hull = 1)
+    mut ships.insert_at(mut allocator, 0, &ship)   // error: this points into a local variable, which ends with the function
+}
+fn try_insert(ships: *mut Array[*Ship]) -> bool {
+    let ship = Ship(hull = 1)
+    return mut ships.try_insert_at(0, &ship)   // error: this points into a local variable, which ends with the function
+}
+fn replace_outside(slot: *mut *Ship) {
+    let ship = Ship(hull = 1)
+    mem::replace(&mut *slot, &ship)   // error: a pointer into a local variable cannot be stored here: it would outlive the function
+}
+fn main() {}

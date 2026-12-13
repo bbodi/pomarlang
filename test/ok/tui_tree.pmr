@@ -1,0 +1,199 @@
+// the tree view and the file picker on a headless terminal: the tree view driven by keys and the mouse, scrolling, the file picker
+import "std/os"
+import "std/path"
+import "std/tui"
+
+fn names(allocator: *mut mem::Allocator) -> Array[tui::Node] {
+    return clone(mut allocator, [
+        tui::Node(label = "src",      depth = 0, open = true),
+        tui::Node(label = "main.pmr", depth = 1, open = false),
+        tui::Node(label = "lib",      depth = 1, open = false),
+        tui::Node(label = "a.pmr",    depth = 2, open = false),
+        tui::Node(label = "b.pmr",    depth = 2, open = false),
+        tui::Node(label = "docs",     depth = 0, open = false),
+        tui::Node(label = "guide.md", depth = 1, open = false),
+        tui::Node(label = "README",   depth = 0, open = false),
+    ])
+}
+
+// the input as events, one frame each, then the screen: what the tree reported on the last event
+fn step(
+    allocator: *mut mem::Allocator,
+    label:     Str,
+    terminal:  *mut tui::Terminal,
+    keys:      Str,
+    mut nodes: []mut tui::Node,
+    state:     *mut tui::TreeState,
+) {
+    tui::feed(mut terminal, keys)
+    let mut picked      = false
+    let mut frame_count = 0
+    loop {
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        if frame_count > 0 {
+            if let event = frame.event {} else {
+                break
+            }
+        }
+        set picked = tui::tree(&mut frame, mut allocator, frame.area, mut nodes, mut state)
+        tui::show(&mut frame)
+        set frame_count += 1
+    }
+    println("-- ", label, ": sel ", state.sel, " top ", state.top, if picked then ", picked" else "")
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn keys(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 6, max_width = 80, max_height = 32)
+    let mut nodes    = names(mut allocator)
+    let mut state    = tui::TreeState()
+    println("== keys")
+    step(mut allocator, "start", &mut terminal, "", &mut nodes, &mut state)
+    step(mut allocator, "down down", &mut terminal, "jj", &mut nodes, &mut state)
+    // open lib, then right again goes to its first child
+    step(mut allocator, "l", &mut terminal, "l", &mut nodes, &mut state)
+    step(mut allocator, "right", &mut terminal, "\x1b[C", &mut nodes, &mut state)
+    // left goes to the parent, then closes it
+    step(mut allocator, "h",    &mut terminal, "h",      &mut nodes, &mut state)
+    step(mut allocator, "h",    &mut terminal, "h",      &mut nodes, &mut state)
+    step(mut allocator, "left", &mut terminal, "\x1b[D", &mut nodes, &mut state)
+    // src is open: left closes it, the rest of the tree moves up
+    step(mut allocator, "h", &mut terminal, "h", &mut nodes, &mut state)
+    // enter opens and closes a node with children, picks a leaf
+    step(mut allocator, "enter", &mut terminal, "\r",     &mut nodes, &mut state)
+    step(mut allocator, "enter", &mut terminal, "\r",     &mut nodes, &mut state)
+    step(mut allocator, "end",   &mut terminal, "\x1b[F", &mut nodes, &mut state)
+    step(mut allocator, "enter", &mut terminal, "\r",     &mut nodes, &mut state)
+    step(mut allocator, "home",  &mut terminal, "\x1b[H", &mut nodes, &mut state)
+    tui::close(own terminal)
+}
+
+fn mouse(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 20, 6, max_width = 80, max_height = 32)
+    let mut nodes    = names(mut allocator)
+    let mut state    = tui::TreeState()
+    println("== mouse")
+    step(mut allocator, "start", &mut terminal, "", &mut nodes, &mut state)
+    // a click on the label of row 2 (lib) selects it; on the arrow of row 6 it would open too
+    step(mut allocator, "click lib label", &mut terminal, "\x1b[<0;6;3M",               &mut nodes, &mut state)
+    step(mut allocator, "click lib arrow", &mut terminal, "\x1b[<0;3;3M",               &mut nodes, &mut state)
+    step(mut allocator, "wheel down x2",   &mut terminal, "\x1b[<65;4;4M\x1b[<65;4;4M", &mut nodes, &mut state)
+    step(mut allocator, "wheel up",        &mut terminal, "\x1b[<64;4;4M",              &mut nodes, &mut state)
+    // a click outside the rows is nothing
+    step(mut allocator, "click docs", &mut terminal, "\x1b[<0;6;6M", &mut nodes, &mut state)
+    tui::close(own terminal)
+}
+
+fn scrolling(allocator: *mut mem::Allocator) {
+    let own terminal = tui::Terminal.headless(mut allocator, 16, 4, max_width = 80, max_height = 32)
+    let mut nodes    = Array[tui::Node].with_cap(mut allocator, 14)
+    for i in 0..14 {
+        mut nodes.push(mut allocator, tui::Node(label = fmt(mut allocator, "item ", i), depth = 0, open = false))
+    }
+    let mut state = tui::TreeState()
+    println("== scrolling")
+    step(mut allocator, "start",   &mut terminal, "",        &mut nodes, &mut state)
+    step(mut allocator, "down x5", &mut terminal, "jjjjj",   &mut nodes, &mut state)
+    step(mut allocator, "pgdn",    &mut terminal, "\x1b[6~", &mut nodes, &mut state)
+    step(mut allocator, "end",     &mut terminal, "\x1b[F",  &mut nodes, &mut state)
+    step(mut allocator, "pgup",    &mut terminal, "\x1b[5~", &mut nodes, &mut state)
+    step(mut allocator, "home",    &mut terminal, "\x1b[H",  &mut nodes, &mut state)
+    tui::close(own terminal)
+}
+
+fn fill_dir(allocator: *mut mem::Allocator, dir: Str) {
+    let _ = os::remove_all(mut allocator, dir)
+    os::make_dir_all(path::join(mut allocator, dir, "alpha"))      orelse panic("make_dir_all")
+    os::make_dir_all(path::join(mut allocator, dir, "beta"))       orelse panic("make_dir_all")
+    os::make_dir_all(path::join(mut allocator, dir, "alpha/deep")) orelse panic("make_dir_all")
+    for name in ["zeta.pmr", "main.pmr", "notes.txt", ".secret.pmr", "alpha/inner.pmr"] {
+        os::write_file(path::join(mut allocator, dir, name), "x") orelse panic("write_file")
+    }
+}
+
+fn pick(
+    allocator: *mut mem::Allocator,
+    label:     Str,
+    terminal:  *mut tui::Terminal,
+    keys:      Str,
+    picker:    *mut tui::FileState,
+) {
+    tui::feed(mut terminal, keys)
+    let mut got         = "nothing picked"
+    let mut frame_count = 0
+    // one frame per event, then one more for what `again` asked for
+    loop {
+        let mut frame = tui::Frame(mut allocator, mut terminal)
+        if frame_count > 0 {
+            if let event = frame.event {} else {
+                break
+            }
+        }
+        let r = tui::file_picker(&mut frame, mut allocator, frame.area, mut picker)
+        if let selection = r {
+            set got = fmt(mut allocator, "picked ", selection)
+        }
+        tui::show(&mut frame)
+        set frame_count += 1
+    }
+    let mut frame = tui::Frame(mut allocator, mut terminal)
+    tui::file_picker(&mut frame, mut allocator, frame.area, mut picker)
+    tui::show(&mut frame)
+    println("-- ", label, ": sel ", picker.list.sel, ", ", got)
+    println(tui::dump(terminal, mut allocator))
+}
+
+fn reopen(allocator: *mut mem::Allocator, state: *mut tui::FileState) {
+    set *state = tui::FileState(
+        mut allocator,
+        fmt(mut allocator, "pomar_tui_tree_test", "/alpha"),
+        ext = fmt(mut allocator, ".", "pmr"),
+    )
+}
+
+fn files(allocator: *mut mem::Allocator) {
+    // relative to the temp folder, so the screen does not hold a machine's path
+    os::chdir(os::temp_dir(mut allocator)) orelse panic("chdir")
+    let root = "pomar_tui_tree_test"
+    fill_dir(mut allocator, root)
+    let own terminal = tui::Terminal.headless(mut allocator, 32, 8, max_width = 80, max_height = 32)
+    let mut picker   = tui::FileState(mut allocator, root, ext = ".pmr")
+    println("== file picker")
+    pick(mut allocator, "start",                            &mut terminal, "",         &mut picker)
+    pick(mut allocator, "down, l into alpha",               &mut terminal, "jl",       &mut picker)
+    pick(mut allocator, "down to deep/",                    &mut terminal, "j",        &mut picker)
+    pick(mut allocator, "enter into deep",                  &mut terminal, "\r",       &mut picker)
+    pick(mut allocator, "h back up",                        &mut terminal, "h",        &mut picker)
+    pick(mut allocator, "down down, enter picks inner.pmr", &mut terminal, "jj\r",     &mut picker)
+    pick(mut allocator, "up, up, enter on ..",              &mut terminal, "kk\r",     &mut picker)
+    pick(mut allocator, "into beta, which is empty",        &mut terminal, "jjl",      &mut picker)
+    pick(mut allocator, "backspace goes up",                &mut terminal, "\x7f",     &mut picker)
+    pick(mut allocator, "end, enter picks zeta.pmr",        &mut terminal, "\x1b[F\r", &mut picker)
+    tui::close(own terminal)
+    // every file, hidden ones too, in the current folder
+    let own second_terminal = tui::Terminal.headless(mut allocator, 32, 8, max_width = 80, max_height = 32)
+    let mut all             = tui::FileState(mut allocator, root, hidden = true)
+    pick(mut allocator, "no filter, hidden shown", &mut second_terminal, "", &mut all)
+    // the folder is read when it changes, not every frame: a new file shows only after a refresh
+    os::write_file(path::join(mut allocator, root, "late.txt"), "x") orelse panic("write_file")
+    pick(mut allocator, "a file made later is not there yet", &mut second_terminal, "", &mut all)
+    tui::file_refresh(&mut all, mut allocator)
+    pick(mut allocator, "after file_refresh it is", &mut second_terminal, "", &mut all)
+    // a state made again over an old one, through a pointer, starts in its new folder
+    let mut kept = tui::FileState(mut allocator, root)
+    reopen(mut allocator, &mut kept)
+    pick(mut allocator, "made again", &mut second_terminal, "", &mut kept)
+    println("dir ", tui::file_dir(&kept), ", ext ", tui::file_ext(&kept))
+    tui::close(own second_terminal)
+    let _ = os::remove_all(mut allocator, root)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    keys(&mut memory)
+    mouse(&mut memory)
+    scrolling(&mut memory)
+    files(&mut memory)
+}

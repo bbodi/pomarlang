@@ -1,0 +1,60 @@
+// Operators on a struct, enum or Str call the op_ function of the left operand's type: a + b is
+// op::add(a, b), a == b is op::eq(a, b), a != b is not op::eq(a, b), -a is op::neg(a), and < <= > >= compare
+// read the Ordering op::cmp(a, b) returns. A module declares one op_ function of a name per type.
+
+struct V { x: f64, y: f64 }
+#impl(op::add) fn add(a: V, b: V) -> V { return V(x = a.x + b.x, y = a.y + b.y) }
+#impl(op::sub) fn sub(a: V, b: V) -> V { return V(x = a.x - b.x, y = a.y - b.y) }
+#impl(op::mul) fn multiply(a: V, factor: f64) -> V { return V(x = a.x * factor, y = a.y * factor) }
+#impl(op::div) fn div(a: V, factor: f64) -> V { return V(x = a.x / factor, y = a.y / factor) }
+#impl(op::neg) fn neg(a: V) -> V { return V(x = -a.x, y = -a.y) }
+#impl(op::eq) fn equals(a: V, b: V) -> bool { return (a.x == b.x) and (a.y == b.y) }
+
+struct Ver { major: int, minor: int }
+#impl(op::cmp) fn compare(a: Ver, b: Ver) -> Ordering {
+    if a.major != b.major then return Ordering.compare(a.major, b.major)
+    return Ordering.compare(a.minor, b.minor)
+}
+#impl(op::eq) fn equals(a: Ver, b: Ver) -> bool { return op::cmp(a, b) == Ordering.Equal }   // the dot form finds the same function
+
+enum Money { Cents: int, Free }
+fn cents(money: Money) -> int {
+    if money as Money.Cents { return money.value }
+    return 0
+}
+#impl(op::add) fn add(a: Money, b: Money) -> Money { return Money.Cents(cents(a) + cents(b)) }
+#impl(op::rem) fn rem(a: Money, modulus: int) -> int { return cents(a) % modulus }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let a      = V(x = 1.0, y = 2.0)
+    let b      = V(x = 3.0, y = 5.0)
+    let scaled = (a + b) * 2.0
+    println(scaled.x, " ", scaled.y)
+    let negated = -(b - a) / 2.0
+    println(negated.x, " ", negated.y, " ", a == a, " ", a != b)
+    let older = Ver(major = 1, minor = 2)
+    let newer = Ver(major = 1, minor = 10)
+    println(
+        older < newer,
+        " ",
+        older <= newer,
+        " ",
+        older > newer,
+        " ",
+        older >= newer,
+        " ",
+        older == newer,
+        " ",
+        older != newer,
+    )
+    println(op::eq(older, older))   // the plain call form finds it by its first argument
+    let money = Money.Cents(150) + Money.Free + Money.Cents(25)
+    println(cents(money), " ", money % 100)
+    let text: Str = "abc"
+    let mut buffer = String.with_cap(&mut memory, 8)
+    push_str(&mut buffer, &mut memory, "abc")
+    println(text == "abc", " ", text != "abd", " ", "abc" == text, " ", buffer == text)
+}

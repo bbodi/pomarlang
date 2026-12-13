@@ -1,0 +1,179 @@
+// Str fields are copied too: a struct is built in scratch and cloned into memory. Then scratch is freed and
+// reused, so a Str that was left behind in it traps, or reads as something else.
+struct Name   { first: Str, last: Str }
+struct Person { name: Name, nick: ?Str, tags: Array[Str], id: int }
+enum Msg      { Ping, Text: Str, Pair { a: Str, b: Str }, Who: Name }
+struct Mail   { msg: Msg, history: Array[Msg], person: ?Person }
+struct Team   { lead: Person, members: Array[Person], motto: Str }
+
+fn Person(allocator: *mut mem::Allocator, count: int) -> Person {
+    let mut tags = Array[Str].with_cap(mut allocator, 3)
+    push(&mut tags, mut allocator, fmt(mut allocator, "tag", count, "a"))
+    push(&mut tags, mut allocator, fmt(mut allocator, "tag", count, "b"))
+    return Person.with_fields(
+        name = Name(first = fmt(mut allocator, "first", count), last = fmt(mut allocator, "last", count)),
+        nick = some(fmt(mut allocator, "nick", count)),
+        tags = tags,
+        id   = count,
+    )
+}
+
+// reuses the memory scratch just freed
+fn clobber(allocator: *mut mem::Allocator) {
+    let mut junk = Array[Str].with_cap(mut allocator, 40)
+    for i in 0..40 { push(&mut junk, mut allocator, fmt(mut allocator, "JUNKJUNKJUNK", i)) }
+    println("clobbered ", len(junk))
+}
+
+fn show(person: *Person) {
+    let nick = person.nick orelse "-"
+    println(
+        person.id,
+        " ",
+        person.name.first,
+        " ",
+        person.name.last,
+        " ",
+        nick,
+        " ",
+        person.tags[0],
+        " ",
+        person.tags[1],
+    )
+}
+
+#alloc fn main() {
+    let mut memory_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory        = mut memory_arena.allocator()
+    let mut scratch_arena = #alloc mem::Arena.create(1 * mem::MB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+
+    // the struct itself, one level
+    let mut full_name = Name(first = "", last = "")
+    { set full_name = clone(&mut memory, Name(first = fmt(&mut scratch, "a", 1), last = fmt(&mut scratch, "b", 2))) }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    println("1 ", full_name.first, " ", full_name.last)
+
+    // nested struct, Maybe[Str], Array[Str]
+    let mut person = Person(&mut memory, 0)
+    { set person = clone(&mut memory, Person(&mut scratch, 1)) }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    show(person)
+    let mut second_person = Person(&mut memory, 0)
+    {
+        let scratch_person = Person(&mut scratch, 2)
+        set second_person  = clone(&mut memory, scratch_person)
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    show(second_person)
+
+    // Maybe none stays none
+    let mut third_person = Person(&mut memory, 0)
+    {
+        let mut nested_person = Person(&mut scratch, 3)
+        set nested_person.nick = none
+        set third_person       = clone(&mut memory, nested_person)
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    show(third_person)
+
+    // enums: each variant that holds a Str
+    let mut first_message  = Msg.Ping
+    let mut second_message = Msg.Ping
+    let mut third_message  = Msg.Ping
+    let mut fourth_message = Msg.Ping
+    {
+        set first_message  = clone(&mut memory, Msg.Text(fmt(&mut scratch, "hello", 1)))
+        set second_message = clone(&mut memory, Msg.Pair(
+            a = fmt(&mut scratch, "pa", 1),
+            b = fmt(&mut scratch, "pb", 2),
+        ))
+        set third_message = clone(
+            &mut memory,
+            Msg.Who(Name(first = fmt(&mut scratch, "wf", 1), last = fmt(&mut scratch, "wl", 1))),
+        )
+        set fourth_message = clone(&mut memory, Msg.Ping)
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    for message in [first_message, second_message, third_message, fourth_message] {
+        if message as Msg.{
+            Ping => println("2 ping")
+            Text => println("2 text ", message.value)
+            Pair => println("2 pair ", message.a, " ", message.b)
+            Who  => println("2 who ", message.value.first, " ", message.value.last)
+        }
+    }
+
+    // an array of enums, a struct with an enum, Maybe[struct] holding Strs
+    let mail = {
+        let mut mail = Mail(msg = Msg.Ping, history = Array[Msg].with_cap(&mut memory, 3), person = none)
+        {
+            let mut hist = Array[Msg].with_cap(&mut scratch, 3)
+            push(&mut hist, &mut scratch, Msg.Text(fmt(&mut scratch, "t", 1)))
+            push(&mut hist, &mut scratch, Msg.Pair(a = fmt(&mut scratch, "x", 1), b = fmt(&mut scratch, "y", 1)))
+            push(&mut hist, &mut scratch, Msg.Ping)
+            set mail = clone(&mut memory, Mail(
+                msg     = Msg.Text(fmt(&mut scratch, "top", 1)),
+                history = hist,
+                person  = some(Person(&mut scratch, 4)),
+            ))
+        }
+        mail
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    let msg = mail.msg
+    if msg as Msg.Text {
+        println("3 msg ", msg.value)
+    }
+    for i, message in mail.history {
+        if message as Msg.{
+            Ping => println("3 [", i, "] ping")
+            Text => println("3 [", i, "] text ", message.value)
+            Pair => println("3 [", i, "] pair ", message.a, " ", message.b)
+            Who  => println("3 [", i, "] who")
+        }
+    }
+    if let found_person = mail.person {
+        show(found_person)
+    }
+
+    // an array of structs, a struct holding an array of structs
+    let team = {
+        let mut team = Team(lead = Person(&mut memory, 0), members = Array[Person].with_cap(&mut memory, 2), motto = "")
+        {
+            let mut ms = Array[Person].with_cap(&mut scratch, 2)
+            push(&mut ms, &mut scratch, Person(&mut scratch, 5))
+            push(&mut ms, &mut scratch, Person(&mut scratch, 6))
+            set team = clone(&mut memory, Team(
+                lead    = Person(&mut scratch, 7),
+                members = ms,
+                motto   = fmt(&mut scratch, "go", 1),
+            ))
+        }
+        team
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    show(team.lead)
+    for x in team.members { show(x) }
+    println("4 ", team.motto)
+
+    // out of two nested blocks: the inner one moves its value out, then a clone to main
+    let mut deep = Name(first = "", last = "")
+    {
+        let mid   = clone(&mut memory, Name(first = fmt(&mut scratch, "m", 1), last = fmt(&mut scratch, "n", 1)))
+        let inner = Name(first = fmt(&mut scratch, "i", 1), last = mid.last)
+        let hop   = clone(&mut memory, inner)
+        set deep  = clone(&mut memory, hop)
+        println("5 mid ", mid.first, " ", mid.last)
+    }
+    mut scratch_arena.free_all()
+    clobber(&mut scratch)
+    println("5 deep ", deep.first, " ", deep.last)
+}

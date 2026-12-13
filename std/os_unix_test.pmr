@@ -1,0 +1,31 @@
+#alloc fn test_read_lines_reports_read_failure() {
+    let mut arena  = #alloc mem::Arena.create(128 * mem::KB, name = "read lines")
+    let mut memory = mut arena.allocator()
+    let own pipe   = Pipe() orelse panic("cannot create pipe")
+    let result = read_lines(&mut pipe.write, &mut memory, { line => panic("unexpected line ", line) })
+    close(own pipe.read)
+    close(own pipe.write)
+    if let _ = result {
+        panic("read failure reported as EOF")
+    } else err {
+        assert(err.op == "read")
+    }
+}
+
+// A pipe nobody reads stops being writable when it is full, and is writable again once read.
+#alloc fn test_writable_until_the_pipe_is_full() {
+    let own pipe = Pipe() orelse panic("cannot create pipe")
+    let chunk = [4096]u8(fill = c'x')
+    let mut sent = 0
+    while writable(&pipe.write) {
+        write(&mut pipe.write, chunk) orelse panic("write failed")
+        set sent += chunk.len()
+        assert(sent <= 64 * 1024 * 1024, "the pipe never filled")
+    }
+    assert(sent > 0)
+    let mut buf = [8192]u8(fill = 0)
+    let _ = read(&mut pipe.read, &mut buf) orelse panic("read failed")
+    assert(writable(&pipe.write))
+    close(own pipe.read)
+    close(own pipe.write)
+}

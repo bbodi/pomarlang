@@ -1,0 +1,25 @@
+// A key's frame is drawn even when what came behind it wakes no event: catch_up skips the frame of x, as its release
+// waits, and the release is then taken with nothing to return. Frames wait for ever (wait none).
+import "std/tui"
+
+#alloc fn main() {
+    let mut setup    = #alloc mem::Arena.create(4 * mem::MB, name = "catch up terminal")
+    let mut storage  = mut setup.allocator()
+    let own terminal = tui::Terminal.open(&mut storage, max_width = 80, max_height = 24, kitty_keys = true) orelse panic(
+        "cannot open terminal",
+    )
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "catch up frame")
+    let mut memory = mut arena.allocator()
+    let mut last   = "none"
+    loop {
+        mut arena.free_all()
+        let mut frame = tui::Frame(&mut memory, &mut terminal)
+        if tui::pressed(&mut frame, tui::Key.Q) then break
+        if tui::pressed(&mut frame, tui::Key.X) {
+            set last = "x"
+        }
+        tui::text(&mut frame, frame.area, fmt(&mut memory, "Last key: ${last}"))
+        tui::show(&mut frame)
+    }
+    tui::close(own terminal)
+}

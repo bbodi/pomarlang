@@ -1,0 +1,10 @@
+// A release build has no soft cap: an arena fails at its cap as written, with no warning first.
+#alloc fn main() {
+    let mut frame_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame")
+    let mut frame       = mut frame_arena.allocator()
+    let fits = Array[u8].with_len(&mut frame, 60000)
+    println("60000 bytes fit")
+    mut frame_arena.free_all()
+    let too_big = Array[u8].with_len(&mut frame, 70000)
+    println("not reached")
+}

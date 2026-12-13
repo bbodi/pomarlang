@@ -1,0 +1,130 @@
+// The x of v.x in a generic nothing instantiates, and sizes in arrays. test/ok/lsp_session.pmr asks;
+// test/lsp.sh sweeps this file and holds its gaps to test/lib/members.sweep.
+import "../ok/lib/sizes_lib"
+
+let SIZE             = 3
+let DOUBLE           = SIZE + SIZE
+let HOLDS: [SIZE]int = [SIZE]int(fill = 0)
+
+struct Grid { cells: [SIZE]u8, rows: [sizes_lib::SLOTS]u8 }
+
+// a normal field called what a slice's fields are called
+struct Ruler  { len: int, ptr: int }
+struct Item   { weight: int, mark: Ruler }
+struct Box[T] { held: T }
+error Failed  { why: Str, code: int }
+enum Shape {
+    Dot,
+    Circle: Item,
+    Pair { first: Item, second: Item },
+}
+
+fn weigh         (item: *Item) -> int           { return item.weight }
+fn Item          ()            -> Item          { return Item.with_fields(weight = 1, mark = Ruler()) }
+fn Ruler         ()            -> Ruler         { return Ruler.with_fields(len = 0, ptr = 0) }
+fn Item.try      ()            -> Item | Failed { return Item() }
+fn Item.maybe    ()            -> ?Item         { return some(Item()) }
+fn parse_it   [T](text: Str)   -> T | Failed    { return Failed(why = text, code = 1) }
+fn ruler_field   (r: *Ruler)   -> int           { return r.len + r.ptr }
+
+#unsafe let mut LOOSE = Item()
+
+// orelse err: the error the function's header spells, whatever its T
+fn from_orelse[T](tag: T) -> int {
+    let got  = Item.try()       orelse err { return err.code }
+    let same = parse_it[T]("x") orelse second_failure { return second_failure.why.len() }
+    return got.weight
+}
+
+// if let, on both sides, from what the value is written as
+fn from_iflet[T](tried: Item | Failed, maybe: ?*Item, tag: T) -> int {
+    if let good = tried {
+        return good.weight
+    } else bad {
+        return bad.code
+    }
+    if let inner = maybe { return inner.mark.len }
+    return 0
+}
+
+// narrowing: the then of an as, a match's arm, and not past them
+fn from_as[T](shape: Shape, tag: T) -> int {
+    if shape as Shape.Pair {
+        let also = shape
+        return shape.first.weight + also.second.weight
+    } else {
+        return shape.first
+    }
+    if shape as Shape.Circle { return shape.value.weight }
+    if shape as Shape.{
+        Pair   => return shape.second.weigh()
+        Circle => return shape.value.weigh()
+        else   => return shape.first
+    }
+    return 0
+}
+
+// a local from what it was set to, through a global without an annotation and a function in a module
+fn from_let[T](allocator: *mut mem::Allocator, tag: T) -> int {
+    let item  = Item()
+    let g     = #unsafe &mut LOOSE
+    let usage = mem::Arena.create(1, name = "x")
+    return item.mark.len + g.mark.ptr + item.weigh()
+}
+
+// for: the element a type written as Array, Slice or [N] holds, a Map's two; an index has no members
+fn from_for[T](items: Array[Item], view: []Item, fixed: [3]Item, table: Map[Ruler, Item], tag: T) -> int {
+    let mut total = 0
+    for x in items { set total += x.weight }
+    for position, item in view { set total += item.weight + position.len }
+    for mut slot in &mut fixed { set total += slot.weight }
+    for k, w in table { set total += k.len + w.weight }
+    return total + items[0].weight + view[1].mark.len
+}
+
+// a member of T has no one answer, by any road to T
+fn on_a_tparam[T](x: T, pointer: *mut T, items: Array[T], view: []T, maybe: ?T, tried: T | Failed) -> int {
+    for item in items { item.describe() }
+    for entry in view { entry.size }
+    if let present = maybe {
+        present.size
+    }
+    let result = tried orelse err { return err.code }
+    result.size
+    pointer.size
+    return x.size
+}
+
+// a T of Box's, or of another function, is no T of this one
+fn another_ones_t[T](b: *Box[Item], tag: T) -> int {
+    let held = b.held
+    let same = same_as(1)
+    return held.weight + same.weight
+}
+fn same_as[U](x: U) -> U { return x }
+
+// a slice as written, a checked one, and what its name doesn't make a slice's
+fn slices[T](items: []T, r: *Ruler, make: *fn() -> Ruler) -> int {
+    return items.len + r.len + r.ptr + make().len + make().ptr
+}
+fn plain_slice(items: []int) -> int { return items.len + #cast(int, items.ptr) }
+
+// not this module's weigh, nor a guess: a type parameter's or a function pointer's result is unknown
+fn not_by_name[T](x: T, make: *fn() -> Item) -> int {
+    let got = make()
+    return got.weight + got.weigh() + make().weight
+}
+
+fn main() {
+    let a = [SIZE]int(fill = 1)
+    let b = [DOUBLE]int(fill = 2)
+    let cells: [sizes_lib::SLOTS]f32 = [sizes_lib::SLOTS]f32[1.0, 2.0, 3.0, 4.0]
+    println(a[0], b[0], cells[0], SIZE, HOLDS[0], plain_slice(a), ruler_field(&Ruler()))
+}
+
+// a constant in a body no check reached, and a local of its name that is not it
+fn constant_in_a_body[T](tag: T) -> int {
+    let many = [SIZE]int(fill = 1)
+    return SIZE + sizes_lib::SLOTS
+}
+fn covers_it[T](SIZE: int, tag: T) -> int { return SIZE }

@@ -1,0 +1,32 @@
+// A literal that does not fit the type its context asks for is a compile error: operand, comparison, argument, return, field, push, hex.
+struct Pix { r: u8, depth: i8 }
+
+fn take_u8 (x: u8)  -> u8  { return x }
+fn take_i8 (x: i8)  -> i8  { return x }
+fn take_u32(x: u32) -> u32 { return x }
+fn ret_i16 ()       -> i16 { return 32768 }   // error: 32768 does not fit i16
+fn ret_u8  ()       -> u8  { return -1 }      // error: -1 does not fit u8
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let x: u8 = 1
+    let a     = x + 300                   // error: 300 does not fit u8
+    let b     = x == 1000                 // error: 1000 does not fit u8
+    let c     = take_u8(257)              // error: 257 does not fit u8
+    let d     = take_i8(-129)             // error: -129 does not fit i8
+    let e     = take_u32(4294967296)      // error: 4294967296 does not fit u32
+    let f     = Pix(r = 0, depth = 129)   // error: 129 does not fit i8
+    let g     = Pix(r = 256, depth = 0)   // error: 256 does not fit u8
+    let mut v = Array[u16].with_cap(&mut memory, 2)
+    try_push(&mut v, 70000)               // error: 70000 does not fit u16
+    let h: u16   = 0x10000                // error: 65536 does not fit u16
+    let i: uint  = -1                     // error: -1 does not fit u64
+    let j: i32   = -2147483649            // error: -2147483649 does not fit i32
+    let k: i64   = -9223372036854775809   // error: -9223372036854775809 does not fit
+    let l: u32   = 0xFFFF_FFFF_1          // error: 68719476721 does not fit u32
+    let ok1: u8  = 255
+    let ok2: i64 = -9223372036854775808
+    let ok3: u64 = 0xFFFF_FFFF_FFFF_FFFF
+}

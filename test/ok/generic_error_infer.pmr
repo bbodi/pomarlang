@@ -1,0 +1,54 @@
+// Generic error parameters infer from T | E arguments, lifted values/errors, expected return types, and *fn targets.
+error Small { size: int }
+error Other
+error Big = Small | Other
+
+fn check(size: int) -> Nothing | Small {
+    if size > 9 then return Small(size = size)
+}
+
+fn half(size: int) -> int | Small {
+    if size % 2 != 0 then return Small(size = size)
+    return size / 2
+}
+
+fn wide(size: int) -> int | Big {
+    if size < 0 then return Other
+    return half(size)
+}
+
+fn describe[T, E](result: T | E) -> Str {
+    if let _ = result {
+        return "fine"
+    } else {
+        return "failed"
+    }
+}
+
+fn pass_on[T, E](result: T | E) -> T | E { return result }
+
+fn int_or_err[E](result: int | E) -> int { return result orelse -1 }
+
+fn val_or_small[T](result: T | Small, fallback: T) -> T { return result orelse fallback }
+
+fn ok_as[E](value: int) -> int | E { return value }
+
+fn main() {
+    println("void: ", describe(check(1)), " ", describe(check(10)))
+    println("int: ", describe(half(4)), " ", describe(half(5)))
+    println("set: ", describe(wide(4)), " ", describe(wide(-1)))
+    println("explicit: ", describe[Nothing, Small](check(1)))
+
+    let v = pass_on(half(8)) orelse -1
+    println("pass_val: ", v)
+    pass_on(check(12)) orelse err { println("pass_err: ", err.size) }
+
+    println("only_e: ", int_or_err(half(6)), " ", int_or_err(Small(size = 7)))
+    println("lift_t: ", val_or_small(42, 0))
+
+    let expected: int | Small = ok_as(9)
+    println("ret_infer: ", expected orelse -1)
+
+    let f: *fn(int | Small) -> Str = describe
+    println("fnptr: ", f(half(2)), " ", f(half(3)))
+}

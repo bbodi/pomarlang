@@ -1,0 +1,25 @@
+// Borrowed fields share their source. A native debug clone records their new slots.
+import "std/build"
+
+struct Borrowed { cell: ?*int, view: []int }
+
+#alloc fn main() {
+    let mut source_arena = #alloc mem::Arena.create(64 * mem::KB, name = "source")
+    let mut dest_arena   = #alloc mem::Arena.create(64 * mem::KB, name = "dest")
+    let mut source       = mut source_arena.allocator()
+    let mut dest         = mut dest_arena.allocator()
+    let values  = Array[int].with_len(&mut source, 2)
+    let address = #cast(int, &values[0])
+    let rows    = [
+        Borrowed(cell = &values[0], view = values.slice(0, 2)),
+        Borrowed(cell = none, view = values.slice(0, 0)),
+    ]
+    let copy = clone(&mut dest, rows)
+    let cell = copy[0].cell orelse panic("missing cell")
+    assert(#cast(int, cell) == address)
+    assert(copy[0].view.len == 2)
+    mut source_arena.free_all()
+    let after = copy[0].cell orelse panic("lost the slot")
+    assert((#cast(int, after) != address) == (build::DEBUG and (not build::WASM)))
+    assert(copy[1].cell == none)
+}

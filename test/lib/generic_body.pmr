@@ -1,0 +1,86 @@
+// Names in a generic's body: what hover, definition and references make of them. test/ok/lsp_session.pmr asks.
+import "../ok/lib/sizes_lib"
+import "../ok/lib/use_lib"
+
+let LIMIT = 3
+
+// same names as the locals below: none of them is what those locals mean
+fn total     (a: int) -> int { return a }
+fn x         (a: int) -> int { return a }
+fn free_bytes(a: int) -> int { return a }
+fn scale     (a: int) -> int { return a * LIMIT }
+
+struct Item { pub weight: int, name: Str }
+fn weigh(item: *Item) -> int { return item.weight }
+
+// nothing instantiates any of these
+fn shadows[T](x: int, other: T) -> int {
+    let total = x + 1
+    if total > 0 {
+        let x     = total * 2
+        let total = x + 1
+        return total
+    }
+    let y = x
+    return y + scale(x) + LIMIT
+}
+
+fn binders[T](items: *Array[T], first: ?T, tried: T | Failed) -> int {
+    let mut count = 0
+    for i, element in items { set count += i }
+    if let got = first {
+        println(got)
+    } else {
+        println("none")
+    }
+    if let good = tried {
+        println(good)
+    } else bad {
+        println(bad.why)
+    }
+    let kept = tried orelse lost { panic(lost.why) }
+    each(items, { item => println(item, kept) })
+    return count
+}
+
+fn calls_its_parameter[T](a: T, less: *fn(T, T) -> bool) -> bool { return less(a, a) }
+
+// x is a field of something no one can name, whatever the module also calls x
+fn untyped_dot[T](value: T) -> int { return value.x + value.total() }
+
+// a type written where the name is bound says what is behind the dot
+fn written[T](allocator: *mut mem::Allocator, box: *Item, tag: T) -> int {
+    let made = Item(weight = 1, name = "m")
+    let mut out = Array[int].with_cap(mut allocator, 4)
+    out.push(mut allocator, made.weight)
+    return box.weigh() + box.weight + out.len()
+}
+
+// not this module's free_bytes, the one the qualifier names
+fn qualified[T](allocator: *mut mem::Allocator, tag: T) {
+    let raw = mem::alloc[u8](mut allocator, sizes_lib::ROW)
+    #unsafe mem::free_bytes(mut allocator, mut raw)
+}
+
+// the first argument picks among the prelude's: an unknown one picks none
+fn picks_by_first[T](numbers: *Array[int], unknown: T) -> bool {
+    return contains(numbers, 1) or contains(unknown, 1)
+}
+
+// a block's use is in force to its end
+fn used[T](tag: T) -> int {
+    use use_lib
+    return double(SIZE)
+}
+
+error Failed { why: Str }
+
+fn each[T](items: *Array[T], body: #block(x: T)) { for x in items { body(x) } }
+
+// sizes in arrays, in plain code
+fn arrays() -> int {
+    use use_lib
+    let a = [SIZE]int(fill = 1)
+    let b = [sizes_lib::ROW]int(fill = 2)
+    return a[0] + b[0]
+}

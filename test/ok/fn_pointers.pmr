@@ -1,0 +1,41 @@
+// *fn(params) -> R is the address of a plain function: a name used as a value. It is a scalar, so it
+// sits in locals, fields, arrays and statics, and compares with ==. A call through it is positional.
+fn double(x: int) -> int { return x * 2 }
+fn square(x: int) -> int { return x * x }
+fn shout(text: Str) { println(text, "!") }
+fn apply(function: *fn(int) -> int, x: int) -> int { return function(x) }
+fn map_each(numbers: []int, transform: *fn(x: int) -> int, body: #block(y: int)) { for x in numbers { body(transform(x)) } }
+struct Op { name: Str, run: *fn(int) -> int }
+let TABLE: Array[Op]           = [Op(name = "double", run = double), Op(name = "square", run = square)]
+#unsafe let mut hook: *fn(Str) = shout
+fn bump(counter: *mut int) { set *counter += 1 }
+fn take(text: String) -> int             { return text.len() }
+fn pick(which: int)   -> *fn(int) -> int { return if which == 0 then double else square }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let doubler: *fn(int) -> int = double
+    println(doubler(21), " ", apply(square, 7))
+    for y in map_each([1, 2, 3], square) { print(y, " ") }
+    println("")
+    for operation in TABLE { println(operation.name, " -> ", operation.run(5)) }
+    hook("hi")
+    let fs: Array[*fn(int) -> int] = [double, square]
+    println((fs[1])(9))   // xs[i](...) would be a call with type arguments
+    let b: *fn(*mut int) = bump
+    let mut counter = 1
+    b(&mut counter)
+    println(counter, " ", doubler == double, " ", doubler == square)
+    let taker: *fn(String) -> int = take
+    let text = String.with_cap(&mut memory, 4)
+    println(taker(text))
+    let no_callback: ?*fn(int) -> int = none
+    if let h = no_callback {
+        println("some")
+    } else {
+        println("none")
+    }
+    println(pick(1)(6))
+}

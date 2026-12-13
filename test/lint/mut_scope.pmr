@@ -1,0 +1,92 @@
+// A let mut stays mut only while it changes: one last read 5 or more of its block's statements past its last change
+// is a warning. Statements are counted, not lines: comments, blank lines and wrapped calls change nothing.
+struct Point { x: int, y: int }
+fn late(pressed: bool) -> int {
+    let mut background = 1
+    if pressed {
+        set background = 2
+    }
+    let first  = 1
+    let second = 2
+    let third  = 3
+    let fourth = 4
+    return background + first + second + third + fourth
+}
+fn through_a_call() -> int {
+    let mut point = Point(x = 1, y = 2)
+    bump(&mut point)
+    let first  = 1
+    let second = 2
+    let third  = 3
+    let fourth = 4
+    return point.x + first + second + third + fourth
+}
+fn bump(point: *mut Point) { set point.x += 1 }
+// quiet: four statements on, with comments and blank lines between them
+fn near(pressed: bool) -> int {
+    let mut background = 1
+    if pressed {
+        set background = 2
+    }
+
+    // a comment is no statement
+
+    let first = 1
+    // nor is this one
+    let second = 2
+
+    let third = 3
+    return background + first + second + third
+}
+// quiet: a read deep inside the long statement right after the change
+fn long_next(pressed: bool) -> int {
+    let mut across = 1
+    if pressed {
+        set across = 2
+    }
+    return sum_of(
+        first_amount  = 1000000000000,
+        second_amount = 2000000000000,
+        third_amount  = 3000000000000,
+        fourth_amount = 4000000000000,
+        fifth_amount  = across,
+    )
+}
+fn sum_of(first_amount: int, second_amount: int, third_amount: int, fourth_amount: int, fifth_amount: int) -> int {
+    return first_amount + second_amount + third_amount + fourth_amount + fifth_amount
+}
+// quiet: a counter read just after its loop, a binding only written, a &mut kept in another binding
+fn counter(values: []int) -> int {
+    let mut count = 0
+    for value in values {
+        if value > 1 {
+            set count += 1
+        }
+    }
+    if count > 9 then return 9
+    return count
+}
+fn only_written() {
+    let mut point = Point(x = 1, y = 2)
+    set point.x = 3
+    let first   = 1
+    let second  = 2
+    let third   = 3
+    set point.y = first + second + third
+}
+fn kept(pressed: bool) -> int {
+    let mut rest = Point(x = 1, y = 2)
+    let mut view = &mut rest
+    if pressed {
+        set view.x = 5
+    }
+    let first  = 1
+    let second = 2
+    let third  = 3
+    let fourth = 4
+    return rest.x + first + second + third + fourth
+}
+fn main() {
+    println(late(true), through_a_call(), near(true), counter([1, 2, 3]), kept(true), long_next(true))
+    only_written()
+}

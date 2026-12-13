@@ -1,0 +1,22 @@
+// One allocation, then the way the program ends, by its argument: return, exit, panic, or overflow
+// (the stack runs out, and the panic is written on the fault handler's small stack).
+// test/memtrace/run.sh checks the log's END record for each.
+import "std/os"
+
+fn deeper(depth: int) -> int {
+    if depth < 0 then return 0
+    return deeper(depth + 1) + 1
+}
+
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::KB, name = "ends")
+    let mut a     = mut arena.allocator()
+    mem::alloc_bytes(&mut a, 16)
+    let how = os::args()[0]
+    if how == {
+        "exit"     => os::exit(3)
+        "panic"    => panic("on purpose")
+        "overflow" => println(deeper(0))
+        else       => {}
+    }
+}

@@ -1,0 +1,124 @@
+// The expected warnings cover both fresh and existing Arrays. The other loops keep their bodies.
+struct Row { name: Str, index: int }
+
+fn pieces(text: Str, allocator: *mut mem::Allocator) -> Array[Str] {
+    let parts = {
+        let mut cut = Array[Str].with_cap(mut allocator, 4)
+        for part in split_byte(text, c'-') { mut cut.push(mut allocator, part) }
+        cut
+    }
+    return parts
+}
+
+fn strings(text: Str, sep: u8, allocator: *mut mem::Allocator, dst: *mut Array[Str]) {
+    let mut words = Array[Str].with_cap(mut allocator, 0)
+    for word in text.split_whitespace() { mut words.push(mut allocator, word) }
+    let mut lines = Array[Str].with_cap(mut allocator, 2)
+    for line in text.lines() { mut lines.push(mut allocator, line) }
+    let mut fields = Array[Str].with_cap(mut allocator, 2)
+    for part in split_each(text, "::") { mut fields.push(mut allocator, part) }
+    let mut bytes = Array[Str].with_cap(mut allocator, 2)
+    for part in text.split_byte(sep) { mut bytes.push(mut allocator, part) }
+    for part in text.split(":") { mut dst.push(mut allocator, part) }
+    for line in text.lines() { mut dst.push(mut allocator, line.trim()) }
+}
+
+fn arrays(names: []Str, numbers: *Array[int], allocator: *mut mem::Allocator, dst: *mut Array[int]) {
+    let mut copy = Array[Str].with_cap(mut allocator, names.len())
+    for name in names { mut copy.push(mut allocator, name) }
+    let mut sizes = Array[int].with_cap(mut allocator, 0)
+    for name in names { mut sizes.push(mut allocator, name.len()) }
+    let mut rows = Array[Row].with_cap(mut allocator, 0)
+    for i, name in names { mut rows.push(mut allocator, Row(name = name, index = i)) }
+    for number in numbers { mut dst.push(mut allocator, number) }
+    for name in names.iter().skip(1) { mut dst.push(mut allocator, name.len()) }
+    let mut rest = Array[int].with_cap(mut allocator, 2)
+    for number in numbers.iter().skip(1) { mut rest.push(mut allocator, number) }
+    let fixed = [1, 2, 3]
+    for number in fixed { mut dst.push(mut allocator, number + 1) }
+}
+
+struct Bag { items: Array[int] }
+fn push(bag: *mut Bag, allocator: *mut mem::Allocator, value: int) { mut bag.items.push(mut allocator, value) }
+fn lines(bag: *Bag, body: #block(value: int)) { for value in bag.items { body(value) } }
+
+fn other_loops(bag: *mut Bag, allocator: *mut mem::Allocator, dst: *mut Array[int], saved: *mut Array[*int]) {
+    for number in bag.items {
+        if number == 0 then continue
+        mut dst.push(mut allocator, number)
+    }
+    for number in bag.items {
+        println(number)
+        mut dst.push(mut allocator, number)
+    }
+    for number in bag.items { let _ = mut dst.try_push(number) }
+    for ptr in &bag.items { mut saved.push(mut allocator, ptr) }
+    for number in bag.lines() { mut dst.push(mut allocator, number) }
+    for number in bag.items { mut bag.push(mut allocator, number) }
+    for number in dst { mut dst.push(mut allocator, number) }
+}
+
+fn maybe(value: int) -> ?int { return some(value) }
+fn exits(values: []int, allocator: *mut mem::Allocator, dst: *mut Array[int]) {
+    for number in values { mut dst.push(mut allocator, maybe(number) orelse continue) }
+    for number in values { mut dst.push(mut allocator, maybe(number) orelse break) }
+    for number in values { mut dst.push(mut allocator, maybe(number) orelse return) }
+}
+
+fn indexed(names: []Str, allocator: *mut mem::Allocator, dst: *mut Array[int]) {
+    let mut list = Array[int].with_cap(mut allocator, 0)
+    for i, name in names.iter().skip(1).each_indexed() { mut list.push(mut allocator, name.len() + i) }
+    for i, name in names { mut dst.push(mut allocator, name.len() + i) }
+}
+
+fn copy_all[T](src: []T, allocator: *mut mem::Allocator, dst: *mut Array[T]) {
+    for element in src { mut dst.push(mut allocator, element) }
+}
+fn instances(src: []int, dst: *mut Array[int], words: []Str, names: *mut Array[Str], allocator: *mut mem::Allocator) {
+    copy_all(src, mut allocator, mut dst)
+    copy_all(words, mut allocator, mut names)
+}
+
+own struct Ticket { id: int }
+struct Pinned { id: int, pin: NoCopy }
+fn handles(tickets: Array[own Ticket], allocator: *mut mem::Allocator, dst: *mut Array[own Ticket]) {
+    for ticket in consume(own tickets) { mut dst.push(mut allocator, own ticket) }
+}
+fn pins(src: *[2]Pinned, allocator: *mut mem::Allocator, dst: *mut Array[int]) {
+    for item in &*src { mut dst.push(mut allocator, item.id) }
+}
+fn literal_bytes(text: Str, allocator: *mut mem::Allocator, dst: *mut Array[Str]) {
+    for part in split_byte(text, c'"') { mut dst.push(mut allocator, part) }
+    for part in split_byte(text, c'\n') { mut dst.push(mut allocator, part) }
+    for part in split_byte(text, c'\\') { mut dst.push(mut allocator, part) }
+    for part in split_byte(text, c'\r') { mut dst.push(mut allocator, part) }
+    for part in split_byte(text, c'\x1f') { mut dst.push(mut allocator, part) }
+}
+
+// A pre-sized Array with contents and a conversion that reads the accumulated result.
+fn seeded(src: []int, allocator: *mut mem::Allocator) -> Array[int] {
+    let mut dst = Array[int].with_len(mut allocator, 1)
+    for x in src { mut dst.push(mut allocator, x) }
+    for x in src { mut dst.push(mut allocator, dst.len() + x) }
+    return dst
+}
+
+fn reserved(src: []int, allocator: *mut mem::Allocator, capacity: *fn() -> int) -> Array[int] {
+    let mut dst = Array[int].with_cap(mut allocator, capacity())
+    for x in src { mut dst.push(mut allocator, x) }
+    return dst
+}
+
+fn unused_index(names: []Str, allocator: *mut mem::Allocator) {
+    let mut sizes = Array[int].with_cap(mut allocator, 0)
+    for _, name in names { mut sizes.push(mut allocator, name.len()) }
+    let mut rest = Array[int].with_cap(mut allocator, 0)
+    for i, name in names.iter().skip(1).each_indexed() { mut rest.push(mut allocator, name.len()) }
+}
+
+fn temporary_sources(text: Str, allocator: *mut mem::Allocator, dst: *mut Array[u8]) {
+    for byte in text.as_bytes() { mut dst.push(mut allocator, byte) }
+    for number in [1, 2, 3] { mut dst.push(mut allocator, u8(number)) }
+}
+
+fn main() {}

@@ -1,0 +1,68 @@
+// in an enum with payloads: == against a variant without payload tests the tag, int(V) is that variant's
+// number, #tag(x) the number of any value
+enum Act { Quit, Save, SetPrio: int, Move { going_up: bool } }
+own struct Tok { id: int }
+fn close(token: own Tok) { #unsafe forget(own token) }
+own enum Res { Held: own Tok, Gone }
+struct Bind { act: Act, key: int }
+
+fn op_eq_by_tag(a: Act, b: Act) -> bool {
+    if #tag(a) != #tag(b) then return false
+    if a as Act.SetPrio {
+        if b as Act.SetPrio then return a.value == b.value
+    }
+    if a as Act.Move {
+        if b as Act.Move then return a.going_up == b.going_up
+    }
+    return true
+}
+
+fn main() {
+    let a        = Act.Quit
+    let priority = Act.SetPrio(2)
+    println(
+        Act.Quit == Act.Save,
+        " ",
+        Act.Quit != Act.Save,
+        " ",
+        a == Act.Quit,
+        " ",
+        Act.Save == a,
+        " ",
+        priority == Act.Quit,
+        " ",
+        priority != Act.Save,
+    )
+    println(int(Act.Quit), " ", int(Act.Save), " ", u8(Act.Save), " ", #cast(i64, Act.Save))
+    println(#tag(a), " ", #tag(priority), " ", #tag(Act.Move(going_up = true)), " ", #tag(Act.SetPrio(9)))
+    let binds = [Bind(act = Act.Save, key = 1), Bind(act = Act.SetPrio(3), key = 2)]
+    println(binds[0].act == Act.Save, " ", #tag(binds[1].act), " ", #tag(binds[0].act) == int(Act.Save))
+    println(
+        op_eq_by_tag(priority, Act.SetPrio(2)),
+        " ",
+        op_eq_by_tag(priority, Act.SetPrio(3)),
+        " ",
+        op_eq_by_tag(Act.Quit, Act.Save),
+        " ",
+        op_eq_by_tag(Act.Quit, Act.Quit),
+    )
+    let second_bind = &binds[1]
+    println(#tag(second_bind.act))
+
+    // an own enum: reading the tag moves nothing
+    let own r = own Res.Held(own Tok(id = 1))
+    println(#tag(r), " ", r == Res.Gone)
+    if own r as Res.{
+        Held => close(own r.value)
+        Gone => {}
+    }
+
+    // an enum without payloads still works both ways
+    enum_plain()
+}
+
+enum Color { Red, Green, Blue }
+fn enum_plain() {
+    let color = Color.Blue
+    println(#tag(color), " ", int(color), " ", color == Color.Blue)
+}

@@ -1,0 +1,25 @@
+import "lib/state"
+
+pub #unsafe let mut banner: Str = ""
+
+pub fn rename(allocator: *mut mem::Allocator, new_name: Str) {
+    #unsafe set state::name = new_name
+    state::note(mut allocator, new_name)
+    if let mut title = #unsafe &mut state::title {
+        mut title.push_str(mut allocator, new_name)
+    }
+    #unsafe set state::entry = state::Entry(id = len(state::log), tag = new_name)
+    #unsafe mut state::entries.push(mut allocator, state::entry)
+    if let mut counts = #unsafe &mut state::counts {
+        mut counts.put(mut allocator, new_name, len(state::log))
+    }
+}
+
+pub fn advance() {
+    let current_phase = state::phase
+    if current_phase as state::Phase.{
+        Start => #unsafe set state::phase = state::Phase.Run(1)
+        Run   => #unsafe set state::phase = state::Phase.Run(current_phase.value + 1)
+        Done  => #unsafe set state::phase = state::Phase.Start
+    }
+}

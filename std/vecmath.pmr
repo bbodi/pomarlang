@@ -1,0 +1,592 @@
+// Vectors, a 4x4 matrix and a quaternion for games and graphics: Vec2, Vec3, Vec4, Mat4 and Quat.
+// All of them hold f32 and are passed by value, and every function returns a new value.
+//
+//     import "std/vecmath"
+//
+// The vectors support the operators `a + b`, `a - b`, `-a`, `a * factor`, `a / divisor` and `a == b`.
+// Two Mat4 or two Quat multiply with `a * b`, and b is applied first. A type has only one `*`, so the other
+// products have names: `a.mul(b)` multiplies two vectors by component, and `matrix.transform(vector)` and
+// `rotation.rotate(vector)` apply a matrix or a rotation to a vector.
+//
+// `Vec3(1.0, 2.0, 3.0)` makes a vector from its components, and Vec2, Vec4 and Quat work the same way.
+//
+// Mat4 is column-major, as OpenGL and GLSL lay out a mat4: `elements[(column * 4) + row]`, with the
+// translation in elements 12, 13 and 14. The space is right-handed: a camera looks down -z, and a positive
+// angle turns counterclockwise when seen from the tip of its axis. Angles are in radians.
+//
+// Nothing here allocates, and only `column` and `row` can panic. Normalizing a zero-length vector gives NaN.
+
+// A 2D vector.
+pub struct Vec2 { pub x: f32, pub y: f32 }
+
+// A 3D vector.
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+// A 4D vector. It can hold a point or direction with its w, a color, or a rectangle.
+pub struct Vec4 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+// A 4x4 matrix, column-major: elements[(column * 4) + row].
+pub struct Mat4 { pub elements: [16]f32 }
+
+// A rotation as a quaternion: x, y and z are the vector part and w is the scalar part.
+// A quaternion that stands for a rotation must have length 1.
+pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+// The vectors of all zeroes (ZERO2, ZERO3, ZERO4), of all ones (ONE2, ONE3, ONE4) and the three unit axes
+// (AXIS_X, AXIS_Y, AXIS_Z).
+pub let ZERO2  = Vec2.with_fields(x = 0.0, y = 0.0)
+pub let ZERO3  = Vec3.with_fields(x = 0.0, y = 0.0, z = 0.0)
+pub let ZERO4  = Vec4.with_fields(x = 0.0, y = 0.0, z = 0.0, w = 0.0)
+pub let ONE2   = Vec2.with_fields(x = 1.0, y = 1.0)
+pub let ONE3   = Vec3.with_fields(x = 1.0, y = 1.0, z = 1.0)
+pub let ONE4   = Vec4.with_fields(x = 1.0, y = 1.0, z = 1.0, w = 1.0)
+pub let AXIS_X = Vec3.with_fields(x = 1.0, y = 0.0, z = 0.0)
+pub let AXIS_Y = Vec3.with_fields(x = 0.0, y = 1.0, z = 0.0)
+pub let AXIS_Z = Vec3.with_fields(x = 0.0, y = 0.0, z = 1.0)
+
+// ---- Vec2
+
+// Makes the vector (x, y).
+pub fn Vec2(x: f32, y: f32) -> Vec2 { return Vec2.with_fields(x = x, y = y) }
+
+// Makes the vector (value, value), with the same number in every component.
+pub fn Vec2.splat(value: f32) -> Vec2 { return Vec2.with_fields(x = value, y = value) }
+
+// Makes the unit vector at angle from the x axis: (cos, sin).
+pub fn Vec2.from_angle(angle: f32) -> Vec2 { return Vec2.with_fields(x = cos(angle), y = sin(angle)) }
+
+// Operators on the components: sum, difference, negation, multiplication and division by a number, and
+// equality, which is true when every component is equal.
+pub #impl(op::add) fn add(a: Vec2, b: Vec2) -> Vec2 { return Vec2.with_fields(x = a.x + b.x, y = a.y + b.y) }
+pub #impl(op::sub) fn sub(a: Vec2, b: Vec2) -> Vec2 { return Vec2.with_fields(x = a.x - b.x, y = a.y - b.y) }
+pub #impl(op::neg) fn neg(a: Vec2) -> Vec2 { return Vec2.with_fields(x = -a.x, y = -a.y) }
+pub #impl(op::mul) fn multiply(a: Vec2, factor: f32) -> Vec2 { return Vec2.with_fields(x = a.x * factor, y = a.y * factor) }
+pub #impl(op::div) fn div(a: Vec2, divisor: f32) -> Vec2 { return Vec2.with_fields(x = a.x / divisor, y = a.y / divisor) }
+pub #impl(op::eq) fn equals(a: Vec2, b: Vec2) -> bool { return (a.x == b.x) and (a.y == b.y) }
+
+// Returns the product by component: (a.x * b.x, a.y * b.y, ...).
+pub fn mul(a: Vec2, b: Vec2) -> Vec2 { return Vec2.with_fields(x = a.x * b.x, y = a.y * b.y) }
+pub fn mul(a: Vec3, b: Vec3) -> Vec3 { return Vec3.with_fields(x = a.x * b.x, y = a.y * b.y, z = a.z * b.z) }
+pub fn mul(a: Vec4, b: Vec4) -> Vec4 { return Vec4.with_fields(x = a.x * b.x, y = a.y * b.y, z = a.z * b.z, w = a.w * b.w) }
+
+// Returns the dot product, the sum of the products by component.
+pub fn dot(a: Vec2, b: Vec2) -> f32 { return (a.x * b.x) + (a.y * b.y) }
+pub fn dot(a: Vec3, b: Vec3) -> f32 { return ((a.x * b.x) + (a.y * b.y)) + (a.z * b.z) }
+pub fn dot(a: Vec4, b: Vec4) -> f32 { return (((a.x * b.x) + (a.y * b.y)) + (a.z * b.z)) + (a.w * b.w) }
+pub fn dot(a: Quat, b: Quat) -> f32 { return (((a.x * b.x) + (a.y * b.y)) + (a.z * b.z)) + (a.w * b.w) }
+
+// Returns the length squared. It needs no square root, which is enough to compare lengths.
+pub fn length_sq(a: Vec2) -> f32 { return dot(a, a) }
+pub fn length_sq(a: Vec3) -> f32 { return dot(a, a) }
+pub fn length_sq(a: Vec4) -> f32 { return dot(a, a) }
+
+// Returns the length.
+pub fn length(a: Vec2) -> f32 { return sqrt(dot(a, a)) }
+pub fn length(a: Vec3) -> f32 { return sqrt(dot(a, a)) }
+pub fn length(a: Vec4) -> f32 { return sqrt(dot(a, a)) }
+pub fn length(a: Quat) -> f32 { return sqrt(dot(a, a)) }
+
+// Returns the distance from a to b.
+pub fn distance(a: Vec2, b: Vec2) -> f32 { return length(a - b) }
+pub fn distance(a: Vec3, b: Vec3) -> f32 { return length(a - b) }
+
+// Returns the same direction at length 1.
+// A zero-length value gives NaN components.
+pub fn normalize(a: Vec2) -> Vec2 {
+    let magnitude = sqrt(dot(a, a))
+    return Vec2.with_fields(x = a.x / magnitude, y = a.y / magnitude)
+}
+// Returns a at length 1, or a Vec3 of NaN components if a has zero length.
+pub fn normalize(a: Vec3) -> Vec3 {
+    let magnitude = sqrt(dot(a, a))
+    return Vec3.with_fields(x = a.x / magnitude, y = a.y / magnitude, z = a.z / magnitude)
+}
+// Returns a at length 1, or a Vec4 of NaN components if a has zero length.
+pub fn normalize(a: Vec4) -> Vec4 {
+    let magnitude = sqrt(dot(a, a))
+    return Vec4.with_fields(x = a.x / magnitude, y = a.y / magnitude, z = a.z / magnitude, w = a.w / magnitude)
+}
+// Returns a at length 1, which a rotation must have, or a Quat of NaN components if a has zero length.
+pub fn normalize(a: Quat) -> Quat {
+    let magnitude = sqrt(dot(a, a))
+    return Quat.with_fields(x = a.x / magnitude, y = a.y / magnitude, z = a.z / magnitude, w = a.w / magnitude)
+}
+
+// Returns a + ((b - a) * fraction): a at fraction 0 and b at 1, on the straight line between them and
+// beyond.
+pub fn lerp(a: Vec2, b: Vec2, fraction: f32) -> Vec2 { return a + ((b - a) * fraction) }
+pub fn lerp(a: Vec3, b: Vec3, fraction: f32) -> Vec3 { return a + ((b - a) * fraction) }
+pub fn lerp(a: Vec4, b: Vec4, fraction: f32) -> Vec4 { return a + ((b - a) * fraction) }
+
+// Returns the z component of the 3D cross product of two 2D vectors. It is positive when b is
+// counterclockwise from a.
+pub fn cross(a: Vec2, b: Vec2) -> f32 { return (a.x * b.y) - (a.y * b.x) }
+
+// Returns a turned a quarter turn counterclockwise: (-y, x).
+pub fn perp(a: Vec2) -> Vec2 { return Vec2.with_fields(x = -a.y, y = a.x) }
+
+// Returns a turned counterclockwise by angle.
+pub fn rotate(a: Vec2, angle: f32) -> Vec2 {
+    let cosine = cos(angle)
+    let sine   = sin(angle)
+    return Vec2.with_fields(x = (a.x * cosine) - (a.y * sine), y = (a.x * sine) + (a.y * cosine))
+}
+
+// Returns the angle of a from the x axis, in -PI..PI.
+pub fn angle(a: Vec2) -> f32 { return atan2(a.y, a.x) }
+
+// ---- Vec3
+
+// Makes the vector (x, y, z).
+pub fn Vec3(x: f32, y: f32, z: f32) -> Vec3 { return Vec3.with_fields(x = x, y = y, z = z) }
+
+// Makes the vector (value, value, value), with the same number in every component.
+pub fn Vec3.splat(value: f32) -> Vec3 { return Vec3.with_fields(x = value, y = value, z = value) }
+
+// Operators on the components: sum, difference, negation, multiplication and division by a number, and
+// equality, which is true when every component is equal.
+pub #impl(op::add) fn add(a: Vec3, b: Vec3) -> Vec3 { return Vec3.with_fields(x = a.x + b.x, y = a.y + b.y, z = a.z + b.z) }
+pub #impl(op::sub) fn sub(a: Vec3, b: Vec3) -> Vec3 { return Vec3.with_fields(x = a.x - b.x, y = a.y - b.y, z = a.z - b.z) }
+pub #impl(op::neg) fn neg(a: Vec3) -> Vec3 { return Vec3.with_fields(x = -a.x, y = -a.y, z = -a.z) }
+pub #impl(op::mul) fn multiply(a: Vec3, factor: f32) -> Vec3 {
+    return Vec3.with_fields(x = a.x * factor, y = a.y * factor, z = a.z * factor)
+}
+
+// Divides each component by the divisor.
+pub #impl(op::div) fn div(a: Vec3, divisor: f32) -> Vec3 {
+    return Vec3.with_fields(x = a.x / divisor, y = a.y / divisor, z = a.z / divisor)
+}
+
+// Compares all three components for equality.
+pub #impl(op::eq) fn equals(a: Vec3, b: Vec3) -> bool { return (a.x == b.x) and (a.y == b.y) and (a.z == b.z) }
+
+// Returns the cross product, which is at right angles to both vectors by the right-hand rule. Its length
+// is the area of the parallelogram that a and b span.
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3.with_fields(x = (a.y * b.z) - (a.z * b.y), y = (a.z * b.x) - (a.x * b.z), z = (a.x * b.y) - (a.y * b.x))
+}
+
+// Returns a mirrored in the plane with the given unit normal: a - normal * (2 * dot(a, normal)).
+pub fn reflect(a: Vec3, normal: Vec3) -> Vec3 { return a - (normal * (2.0 * dot(a, normal))) }
+
+// Returns the first three components of a Vec4.
+pub fn xyz(a: Vec4) -> Vec3 { return Vec3.with_fields(x = a.x, y = a.y, z = a.z) }
+
+// ---- Vec4
+
+// Makes the vector (x, y, z, w).
+pub fn Vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { return Vec4.with_fields(x = x, y = y, z = z, w = w) }
+
+// Makes the vector (value, value, value, value), with the same number in every component.
+pub fn Vec4.splat(value: f32) -> Vec4 { return Vec4.with_fields(x = value, y = value, z = value, w = value) }
+
+// Makes a Vec4 from a Vec3 and a w. Use w = 1 for a point and w = 0 for a direction.
+pub fn Vec4.from_xyz(xyz: Vec3, w: f32) -> Vec4 { return Vec4.with_fields(x = xyz.x, y = xyz.y, z = xyz.z, w = w) }
+
+// Operators on the components: sum, difference and negation.
+pub #impl(op::add) fn add(a: Vec4, b: Vec4) -> Vec4 { return Vec4.with_fields(x = a.x + b.x, y = a.y + b.y, z = a.z + b.z, w = a.w + b.w) }
+pub #impl(op::sub) fn sub(a: Vec4, b: Vec4) -> Vec4 { return Vec4.with_fields(x = a.x - b.x, y = a.y - b.y, z = a.z - b.z, w = a.w - b.w) }
+pub #impl(op::neg) fn neg(a: Vec4) -> Vec4 { return Vec4.with_fields(x = -a.x, y = -a.y, z = -a.z, w = -a.w) }
+
+// Multiplies every component by a number.
+pub #impl(op::mul) fn multiply(a: Vec4, factor: f32) -> Vec4 {
+    return Vec4.with_fields(x = a.x * factor, y = a.y * factor, z = a.z * factor, w = a.w * factor)
+}
+
+// Divides every component by a number.
+pub #impl(op::div) fn div(a: Vec4, divisor: f32) -> Vec4 {
+    return Vec4.with_fields(x = a.x / divisor, y = a.y / divisor, z = a.z / divisor, w = a.w / divisor)
+}
+
+// Compares all four components for equality.
+pub #impl(op::eq) fn equals(a: Vec4, b: Vec4) -> bool {
+    return (a.x == b.x) and (a.y == b.y) and (a.z == b.z) and (a.w == b.w)
+}
+
+// ---- Mat4
+
+// Makes the identity matrix, which changes nothing.
+pub fn Mat4.identity() -> Mat4 {
+    return Mat4(elements = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+}
+
+// Makes the matrix with these four columns.
+pub fn Mat4.from_columns(column0: Vec4, column1: Vec4, column2: Vec4, column3: Vec4) -> Mat4 {
+    return Mat4(elements = [
+        column0.x, column0.y, column0.z, column0.w,
+        column1.x, column1.y, column1.z, column1.w,
+        column2.x, column2.y, column2.z, column2.w,
+        column3.x, column3.y, column3.z, column3.w,
+    ])
+}
+
+// Makes the matrix that moves points by offset.
+pub fn Mat4.translation(offset: Vec3) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[12] = offset.x
+    set matrix.elements[13] = offset.y
+    set matrix.elements[14] = offset.z
+    return matrix
+}
+
+// Makes the matrix that scales each axis by its factor.
+pub fn Mat4.scaling(factors: Vec3) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0]  = factors.x
+    set matrix.elements[5]  = factors.y
+    set matrix.elements[10] = factors.z
+    return matrix
+}
+
+// Makes the matrix that turns by angle around the x axis.
+pub fn Mat4.rotation_x(angle: f32) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[5]  = cos(angle)
+    set matrix.elements[6]  = sin(angle)
+    set matrix.elements[9]  = -sin(angle)
+    set matrix.elements[10] = cos(angle)
+    return matrix
+}
+// Makes the matrix that turns by angle around the y axis.
+pub fn Mat4.rotation_y(angle: f32) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0]  = cos(angle)
+    set matrix.elements[2]  = -sin(angle)
+    set matrix.elements[8]  = sin(angle)
+    set matrix.elements[10] = cos(angle)
+    return matrix
+}
+// Makes the matrix that turns by angle around the z axis.
+pub fn Mat4.rotation_z(angle: f32) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0] = cos(angle)
+    set matrix.elements[1] = sin(angle)
+    set matrix.elements[4] = -sin(angle)
+    set matrix.elements[5] = cos(angle)
+    return matrix
+}
+
+// Makes the matrix that turns by angle around axis, which must have length 1.
+pub fn Mat4.rotation(axis: Vec3, angle: f32) -> Mat4 {
+    let cosine = cos(angle)
+    let sine   = sin(angle)
+    let rest   = 1.0 - cosine
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0]  = (rest * axis.x * axis.x) + cosine
+    set matrix.elements[1]  = (rest * axis.x * axis.y) + (sine * axis.z)
+    set matrix.elements[2]  = (rest * axis.x * axis.z) - (sine * axis.y)
+    set matrix.elements[4]  = (rest * axis.x * axis.y) - (sine * axis.z)
+    set matrix.elements[5]  = (rest * axis.y * axis.y) + cosine
+    set matrix.elements[6]  = (rest * axis.y * axis.z) + (sine * axis.x)
+    set matrix.elements[8]  = (rest * axis.x * axis.z) + (sine * axis.y)
+    set matrix.elements[9]  = (rest * axis.y * axis.z) - (sine * axis.x)
+    set matrix.elements[10] = (rest * axis.z * axis.z) + cosine
+    return matrix
+}
+
+// Makes the rotation matrix of a quaternion of length 1.
+pub fn Mat4.from_quat(rotation: Quat) -> Mat4 {
+    let x2 = rotation.x + rotation.x
+    let y2 = rotation.y + rotation.y
+    let z2 = rotation.z + rotation.z
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0]  = 1.0 - ((rotation.y * y2) + (rotation.z * z2))
+    set matrix.elements[1]  = (rotation.x * y2) + (rotation.w * z2)
+    set matrix.elements[2]  = (rotation.x * z2) - (rotation.w * y2)
+    set matrix.elements[4]  = (rotation.x * y2) - (rotation.w * z2)
+    set matrix.elements[5]  = 1.0 - ((rotation.x * x2) + (rotation.z * z2))
+    set matrix.elements[6]  = (rotation.y * z2) + (rotation.w * x2)
+    set matrix.elements[8]  = (rotation.x * z2) + (rotation.w * y2)
+    set matrix.elements[9]  = (rotation.y * z2) - (rotation.w * x2)
+    set matrix.elements[10] = 1.0 - ((rotation.x * x2) + (rotation.y * y2))
+    return matrix
+}
+
+// Makes the matrix that scales by factors, then rotates, then moves by offset: the usual matrix of an object
+// in a scene.
+pub fn Mat4.compose(offset: Vec3, rotation: Quat, factors: Vec3) -> Mat4 {
+    let mut matrix = Mat4.from_quat(rotation)
+    for row in 0..3 {
+        set matrix.elements[row]     *= factors.x
+        set matrix.elements[4 + row] *= factors.y
+        set matrix.elements[8 + row] *= factors.z
+    }
+    set matrix.elements[12] = offset.x
+    set matrix.elements[13] = offset.y
+    set matrix.elements[14] = offset.z
+    return matrix
+}
+
+// Makes a perspective projection to OpenGL's clip space, where depth is -1 at near and 1 at far.
+// fovy is the vertical field of view, aspect is width / height, and near and far are positive distances.
+pub fn Mat4.perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let focal = 1.0 / tan(fovy * 0.5)
+    let mut matrix = Mat4(elements = [16]f32(fill = 0.0))
+    set matrix.elements[0]  = focal / aspect
+    set matrix.elements[5]  = focal
+    set matrix.elements[10] = (far + near) / (near - far)
+    set matrix.elements[11] = -1.0
+    set matrix.elements[14] = ((2.0 * far) * near) / (near - far)
+    return matrix
+}
+
+// Makes a perspective projection with depth 0 at near and 1 at far, as WebGPU, Vulkan, Metal and Direct3D
+// expect.
+pub fn Mat4.perspective_zero_one(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let focal = 1.0 / tan(fovy * 0.5)
+    let mut matrix = Mat4(elements = [16]f32(fill = 0.0))
+    set matrix.elements[0]  = focal / aspect
+    set matrix.elements[5]  = focal
+    set matrix.elements[10] = far / (near - far)
+    set matrix.elements[11] = -1.0
+    set matrix.elements[14] = (far * near) / (near - far)
+    return matrix
+}
+
+// Makes a projection with no perspective. The box left..right, bottom..top, near..far (distances ahead)
+// fills OpenGL's clip space, where depth is -1 at near and 1 at far.
+pub fn Mat4.ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let mut matrix = Mat4.identity()
+    set matrix.elements[0]  = 2.0 / (right - left)
+    set matrix.elements[5]  = 2.0 / (top - bottom)
+    set matrix.elements[10] = -2.0 / (far - near)
+    set matrix.elements[12] = -(right + left) / (right - left)
+    set matrix.elements[13] = -(top + bottom) / (top - bottom)
+    set matrix.elements[14] = -(far + near) / (far - near)
+    return matrix
+}
+
+// Makes the view matrix of a camera at eye looking at target, with up_direction roughly up.
+// The result is NaN when eye is target, or when the view direction is along up_direction.
+pub fn Mat4.look_at(eye: Vec3, target: Vec3, up_direction: Vec3) -> Mat4 {
+    let forward = normalize(target - eye)
+    let side    = normalize(cross(forward, up_direction))
+    let true_up = cross(side, forward)
+    return Mat4(elements = [
+        side.x, true_up.x, -forward.x, 0.0,
+        side.y, true_up.y, -forward.y, 0.0,
+        side.z, true_up.z, -forward.z, 0.0,
+        -dot(side, eye), -dot(true_up, eye), dot(forward, eye), 1.0,
+    ])
+}
+
+// Returns the matrix product. Applying (a * b) to a vector applies b first, then a.
+pub #impl(op::mul) fn multiply(a: Mat4, b: Mat4) -> Mat4 {
+    let mut product = Mat4(elements = [16]f32(fill = 0.0))
+    for column in 0..4 {
+        let base = column * 4
+        for row in 0..4 {
+            set product.elements[base + row] = (((a.elements[row] * b.elements[base]) +
+                (a.elements[4 + row] * b.elements[base + 1])) +
+                (a.elements[8 + row] * b.elements[base + 2])) +
+                (a.elements[12 + row] * b.elements[base + 3])
+        }
+    }
+    return product
+}
+
+// Compares all 16 elements for equality.
+pub #impl(op::eq) fn equals(a: Mat4, b: Mat4) -> bool {
+    for i in 0..16 {
+        if a.elements[i] != b.elements[i] then return false
+    }
+    return true
+}
+
+// Returns one column (index 0..4) as a Vec4.
+// panics: index is outside 0..4
+pub fn column(matrix: Mat4, index: int) -> Vec4 {
+    let base = index * 4
+    return Vec4.with_fields(
+        x = matrix.elements[base],
+        y = matrix.elements[base + 1],
+        z = matrix.elements[base + 2],
+        w = matrix.elements[base + 3],
+    )
+}
+// Returns one row (index 0..4) as a Vec4.
+// panics: index is outside 0..4
+pub fn row(matrix: Mat4, index: int) -> Vec4 {
+    return Vec4.with_fields(
+        x = matrix.elements[index],
+        y = matrix.elements[4 + index],
+        z = matrix.elements[8 + index],
+        w = matrix.elements[12 + index],
+    )
+}
+
+// Returns matrix times a Vec4.
+pub fn transform(matrix: Mat4, vector: Vec4) -> Vec4 {
+    return Vec4.with_fields(
+        x = dot(row(matrix, 0), vector),
+        y = dot(row(matrix, 1), vector),
+        z = dot(row(matrix, 2), vector),
+        w = dot(row(matrix, 3), vector),
+    )
+}
+
+// Applies matrix to a point (w = 1): the point is rotated, scaled and moved. The result's w is dropped, so
+// use this only for matrices without perspective. `project` divides by w instead.
+pub fn transform_point(matrix: Mat4, point: Vec3) -> Vec3 { return xyz(transform(matrix, Vec4.from_xyz(point, 1.0))) }
+
+// Applies matrix to a direction (w = 0): the direction is rotated and scaled, but not moved.
+pub fn transform_direction(matrix: Mat4, direction: Vec3) -> Vec3 {
+    return xyz(transform(matrix, Vec4.from_xyz(direction, 0.0)))
+}
+
+// Applies matrix to a point, then divides by w. With a projection matrix, the result is the point in clip
+// space, from -1 to 1.
+// The result is infinite or NaN for a point in the camera's own plane (w = 0).
+pub fn project(matrix: Mat4, point: Vec3) -> Vec3 {
+    let clip = transform(matrix, Vec4.from_xyz(point, 1.0))
+    return Vec3.with_fields(x = clip.x / clip.w, y = clip.y / clip.w, z = clip.z / clip.w)
+}
+
+// Returns the matrix with its rows and columns swapped.
+pub fn transpose(matrix: Mat4) -> Mat4 {
+    return Mat4.from_columns(row(matrix, 0), row(matrix, 1), row(matrix, 2), row(matrix, 3))
+}
+
+// The signed determinant of the 3x3 left when one row and one column are struck out.
+fn cofactor(elements: *[16]f32, skip_row: int, skip_column: int) -> f32 {
+    let mut picked = [9]f32(fill = 0.0)
+    let mut count  = 0
+    for column in 0..4 {
+        if column == skip_column then continue
+        for row in 0..4 {
+            if row == skip_row then continue
+            set picked[count] = elements[(column * 4) + row]
+            set count += 1
+        }
+    }
+    let first  = picked[0] * ((picked[4] * picked[8]) - (picked[7] * picked[5]))
+    let second = picked[3] * ((picked[1] * picked[8]) - (picked[7] * picked[2]))
+    let third  = picked[6] * ((picked[1] * picked[5]) - (picked[4] * picked[2]))
+    let minor  = (first - second) + third
+    return if ((skip_row + skip_column) % 2) == 0 then minor else -minor
+}
+
+// Returns the determinant: 0 when the matrix has no inverse, otherwise the factor by which it scales volumes.
+pub fn determinant(matrix: Mat4) -> f32 {
+    let mut sum: f32 = 0.0
+    for row in 0..4 { set sum += matrix.elements[row] * cofactor(&matrix.elements, row, 0) }
+    return sum
+}
+
+// Returns the matrix that undoes this one, or none when the determinant is 0.
+pub fn inverse(matrix: Mat4) -> ?Mat4 {
+    let det = determinant(matrix)
+    if det == 0.0 then return none
+    let mut inverted = Mat4(elements = [16]f32(fill = 0.0))
+    for column in 0..4 {
+        for row in 0..4 {
+            // the adjugate is the transposed cofactor matrix
+            set inverted.elements[(column * 4) + row] = cofactor(&matrix.elements, column, row) / det
+        }
+    }
+    return some(inverted)
+}
+
+// ---- Quat
+
+// Makes the rotation that changes nothing.
+pub fn Quat.identity() -> Quat { return Quat.with_fields(x = 0.0, y = 0.0, z = 0.0, w = 1.0) }
+
+// Makes the quaternion (x, y, z, w), exactly as given.
+pub fn Quat(x: f32, y: f32, z: f32, w: f32) -> Quat { return Quat.with_fields(x = x, y = y, z = z, w = w) }
+
+// Makes the rotation by angle around axis, which must have length 1.
+pub fn Quat.from_axis_angle(axis: Vec3, angle: f32) -> Quat {
+    let sine = sin(angle * 0.5)
+    return Quat.with_fields(x = axis.x * sine, y = axis.y * sine, z = axis.z * sine, w = cos(angle * 0.5))
+}
+
+// Makes the rotation of a matrix whose upper 3x3 part is a pure rotation, with no scale.
+pub fn Quat.from_mat4(matrix: Mat4) -> Quat {
+    let m00   = matrix.elements[0]
+    let m11   = matrix.elements[5]
+    let m22   = matrix.elements[10]
+    let trace = (m00 + m11) + m22
+    // divide by the largest of w, x, y, z, so the root is never of a number near 0
+    if trace > 0.0 {
+        let root = sqrt(trace + 1.0) * 2.0
+        return Quat.with_fields(
+            x = (matrix.elements[6] - matrix.elements[9]) / root,
+            y = (matrix.elements[8] - matrix.elements[2]) / root,
+            z = (matrix.elements[1] - matrix.elements[4]) / root,
+            w = root * 0.25,
+        )
+    }
+    if (m00 > m11) and (m00 > m22) {
+        let root = sqrt(((1.0 + m00) - m11) - m22) * 2.0
+        return Quat.with_fields(
+            x = root * 0.25,
+            y = (matrix.elements[4] + matrix.elements[1]) / root,
+            z = (matrix.elements[8] + matrix.elements[2]) / root,
+            w = (matrix.elements[6] - matrix.elements[9]) / root,
+        )
+    }
+    if m11 > m22 {
+        let root = sqrt(((1.0 + m11) - m00) - m22) * 2.0
+        return Quat.with_fields(
+            x = (matrix.elements[4] + matrix.elements[1]) / root,
+            y = root * 0.25,
+            z = (matrix.elements[9] + matrix.elements[6]) / root,
+            w = (matrix.elements[8] - matrix.elements[2]) / root,
+        )
+    }
+    let root = sqrt(((1.0 + m22) - m00) - m11) * 2.0
+    return Quat.with_fields(
+        x = (matrix.elements[8] + matrix.elements[2]) / root,
+        y = (matrix.elements[9] + matrix.elements[6]) / root,
+        z = root * 0.25,
+        w = (matrix.elements[1] - matrix.elements[4]) / root,
+    )
+}
+
+// Combines two rotations into one. (a * b) rotates by b first, then by a.
+pub #impl(op::mul) fn multiply(a: Quat, b: Quat) -> Quat {
+    return Quat.with_fields(
+        x = (((a.w * b.x) + (a.x * b.w)) + (a.y * b.z)) - (a.z * b.y),
+        y = (((a.w * b.y) - (a.x * b.z)) + (a.y * b.w)) + (a.z * b.x),
+        z = (((a.w * b.z) + (a.x * b.y)) - (a.y * b.x)) + (a.z * b.w),
+        w = (((a.w * b.w) - (a.x * b.x)) - (a.y * b.y)) - (a.z * b.z),
+    )
+}
+
+// Compares all four components for equality. A rotation and its negation turn alike but still differ here.
+pub #impl(op::eq) fn equals(a: Quat, b: Quat) -> bool {
+    return (a.x == b.x) and (a.y == b.y) and (a.z == b.z) and (a.w == b.w)
+}
+
+// Returns the opposite rotation of a quaternion of length 1.
+pub fn conjugate(rotation: Quat) -> Quat {
+    return Quat.with_fields(x = -rotation.x, y = -rotation.y, z = -rotation.z, w = rotation.w)
+}
+
+// Returns vector turned by a quaternion of length 1.
+pub fn rotate(rotation: Quat, vector: Vec3) -> Vec3 {
+    let axis  = Vec3.with_fields(x = rotation.x, y = rotation.y, z = rotation.z)
+    let twice = cross(axis, vector) * 2.0
+    return (vector + (twice * rotation.w)) + cross(axis, twice)
+}
+
+// Returns the rotation a fraction of the way from a to b along the shortest arc, at constant speed: a at
+// fraction 0 and b at 1.
+pub fn slerp(a: Quat, b: Quat, fraction: f32) -> Quat {
+    // b and -b are one rotation: take the nearer
+    let flip: f32 = if dot(a, b) < 0.0 then -1.0 else 1.0
+    let cosine    = dot(a, b) * flip
+    let end       = Quat.with_fields(x = b.x * flip, y = b.y * flip, z = b.z * flip, w = b.w * flip)
+    // nearly the same rotation: the sines would divide by nearly 0, and a straight line is as good
+    let straight = cosine >= 0.9995
+    let theta    = if straight then 0.0            else acos(cosine)
+    let weight_a = if straight then 1.0 - fraction else sin((1.0 - fraction) * theta) / sin(theta)
+    let weight_b = if straight then fraction       else sin(fraction * theta) / sin(theta)
+    return normalize(Quat.with_fields(
+        x = (a.x * weight_a) + (end.x * weight_b),
+        y = (a.y * weight_a) + (end.y * weight_b),
+        z = (a.z * weight_a) + (end.z * weight_b),
+        w = (a.w * weight_a) + (end.w * weight_b),
+    ))
+}

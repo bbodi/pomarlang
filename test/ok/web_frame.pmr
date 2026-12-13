@@ -1,0 +1,32 @@
+// web::Frame(): what the last frame cost, natively as in a browser
+import "std/web"
+struct Frames { frames: int }
+
+fn frame(state: *mut Frames, allocator: *mut mem::Allocator, delta_time: f64) -> bool {
+    if state.frames > 0 {
+        let web_frame = web::Frame()
+        println(
+            "frame ",
+            state.frames,
+            ": ",
+            web_frame.allocs,
+            " allocations, at least 300 bytes ",
+            web_frame.bytes >= 300,
+            ", time ",
+            web_frame.ms >= 0.0,
+        )
+    }
+    let a = Array[u8].with_cap(mut allocator, 100)
+    let b = Array[u8].with_cap(mut allocator, 200)
+    set state.frames += 1
+    return state.frames < 3
+}
+#alloc fn main() {
+    let mut frame_memory_arena = #alloc mem::Arena.create(4096, name = "frame_memory")
+    let frame_memory = mut frame_memory_arena.allocator()
+    let z            = web::Frame()
+    println("before: ", z.ms, " ", z.bytes, " ", z.allocs)
+    let mut state = Frames(frames = 0)
+    #alloc web::run(&mut state, &mut frame_memory_arena, frame)
+    println("last: ", web::Frame().allocs, " allocations")
+}

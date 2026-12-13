@@ -1,0 +1,35 @@
+// With --release --unchecked, set x += 1, -= and *= wrap on locals, fields and elements.
+struct Pt { small: i16 }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut a: u8        = 255
+    set a += 1
+    println("u8 ", a)
+    set a -= 1
+    println("u8 ", a)
+    set a = 200
+    set a *= 2
+    println("u8 ", a)
+    let mut b: i32 = 2147483647
+    set b += 1
+    println("i32 ", b)
+    set b -= 1
+    println("i32 ", b)
+    let mut min_value: i64 = -9223372036854775807 - 1
+    set min_value -= 1
+    println("i64 ", min_value)
+    set min_value *= 2
+    println("i64 ", min_value)
+    let mut max_value: u64 = 18446744073709551615
+    set max_value += 2
+    println("u64 ", max_value)
+    let mut point = Pt(small = 32767)
+    set point.small += 1
+    println("field ", point.small)
+    let mut arr = Array[u16].with_len(&mut memory, 2)
+    set arr[0] -= 1
+    set arr[1] += 65535
+    set arr[1] += 2
+    println("array ", arr[0], " ", arr[1])
+}

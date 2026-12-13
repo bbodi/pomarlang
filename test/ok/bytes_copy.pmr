@@ -1,0 +1,15 @@
+// clone(s.as_bytes()) is an Array[u8] in the arena: writing the copy works for a literal and a slice of one,
+// and leaves the source as it was.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let text = "hello world"
+    let mut a = clone(&mut memory, text.slice(6, 11).as_bytes())
+    set a[0] = c'W'
+    println(Str.from_bytes(a), " ", text)
+    let mut b = clone(&mut memory, "abc".as_bytes())
+    set b[2] = c'C'
+    println(Str.from_bytes(b), " ", b.len())
+    let empty = clone(&mut memory, "".as_bytes())
+    println(empty.len(), " ", empty.cap())
+}

@@ -1,0 +1,159 @@
+// A Markdown pager: styled headings, inline code, quotes, lists, tables and
+// highlighted code blocks, smooth scrolling, a status bar and a help panel.
+//
+//     build/pomar run examples/tui/markdown.pmr                  # the sample beside this file
+//     build/pomar run examples/tui/markdown.pmr -- README.md     # any Markdown file
+//
+// The document is laid out once per width by std/tui/extras's markdown_lines, in its own arena; a frame only draws
+// the lines that show.
+import "./theme"
+import "std/os"
+import "std/path"
+import "std/tui"
+import "std/tui/extras"
+
+use tui
+
+let SAMPLE = Str.from_bytes(#embed("sample.md"))
+
+struct Doc { lines: Array[extras::MdLine], width: int }
+
+struct View { top: int, pos: f64, help: bool }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+    let mut layout_memory_arena  = #alloc mem::Arena.create(512 * mem::MB, name = "layout_memory")
+    let mut layout_memory        = mut layout_memory_arena.allocator()
+
+    let args  = os::args()
+    let input = {
+        let mut src: Str = SAMPLE
+        let mut name     = "sample.md"
+        if len(args) > 0 {
+            let bytes = os::read_file(&mut session_memory, args[0]) orelse {
+                eprintln("markdown: cannot read ", args[0])
+                return
+            }
+            set src  = Str.from_bytes(bytes)
+            set name = path::base(args[0])
+        }
+        struct(src = src, name = name)
+    }
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("markdown: ", err.why)
+        return
+    }
+    let mut doc    = Doc(lines = Array[extras::MdLine].with_cap(&mut session_memory, 0), width = -1)
+    let mut view   = View(top = 0, pos = 0.0, help = false)
+    let mut moving = false
+    loop {
+        mut frame_memory_arena.free_all()
+        // still scrolling: the next frame comes soon; at rest it waits for a key
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = if moving then some(1.0 / 60.0) else none)
+        let w = column(frame.area.w)
+        if w != doc.width {
+            // Replace the previous layout at a width change.
+            mut layout_memory_arena.free_all()
+            set doc = Doc(lines = extras::markdown_lines(&mut layout_memory, input.src, w), width = w)
+        }
+        let mut quit = false
+        {
+            set quit = draw(&mut frame_memory, &mut frame, &doc, &mut view, input.name)
+            show(&mut frame)
+        }
+        if quit then break
+        set moving = abs(view.pos - f64(view.top)) > 0.01
+    }
+    close(own terminal)
+}
+
+fn column(screen_w: int) -> int { return clamp(screen_w - 4, 10, 100) }
+
+// ---- the frame ----
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, doc: *Doc, view: *mut View, name: Str) -> bool {
+    let area = frame.area
+    // before the layout, which depends on it
+    if pressed(mut frame, Key.Question) {
+        set view.help = not view.help
+    }
+    let help_h = if view.help then 5 else 0
+    let view_h = max((area.h - 2) - help_h, 1)
+    let total  = len(doc.lines)
+    let page   = view_h - 1
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc) {
+        return true
+    }
+    if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+        set view.top += 1
+    }
+    if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+        set view.top -= 1
+    }
+    if pressed(mut frame, Key.PageDown) or pressed(mut frame, Key.Space) or pressed(mut frame, Key.F) {
+        set view.top += page
+    }
+    if pressed(mut frame, Key.PageUp) or pressed(mut frame, Key.B) {
+        set view.top -= page
+    }
+    if pressed(mut frame, Key.D) {
+        set view.top += page / 2
+    }
+    if pressed(mut frame, Key.U) {
+        set view.top -= page / 2
+    }
+    if pressed(mut frame, Key.Home) or pressed(mut frame, Key.G) {
+        set view.top = 0
+    }
+    if pressed(mut frame, Key.End) or pressed(mut frame, Key.G, shift = true) {
+        set view.top = total
+    }
+    set view.top += wheel(mut frame, area) * 3
+    set view.top = clamp(view.top, 0, max(total - view_h, 0))
+    // ease toward the target line, a third of the way each frame
+    set view.pos += (f64(view.top) - view.pos) * 0.35
+    if abs(view.pos - f64(view.top)) < 0.02 {
+        set view.pos = f64(view.top)
+    }
+    let first = int(round(view.pos))
+    extras::draw_markdown(mut frame, Rect(x = 2, y = 1, w = doc.width, h = view_h), doc.lines, top = first)
+    if view.help {
+        help_panel(mut allocator, mut frame, Rect(x = 0, y = (area.h - 1) - help_h, w = area.w, h = help_h))
+    }
+    status(mut allocator, mut frame, area.h - 1, name, first, view_h, total)
+    return false
+}
+
+fn status(allocator: *mut mem::Allocator, frame: *mut Frame, y: int, name: Str, top: int, shown: int, total: int) {
+    let w = frame.area.w
+    fill(mut frame, Rect(x = 0, y = y, w = w, h = 1), Style().bg(theme::bar()))
+    let x = tui::badge(mut frame, 0, y, "Markdown", style = Style().fg(theme::cream()).bg(theme::hot_pink()).bold())
+    tui::put(mut frame, x, y, fmt(mut allocator, " ", name), style = theme::colored(theme::dim()))
+    let pct     = if total <= shown then 100 else ((top * 100) / max(total - shown, 1))
+    let right   = fmt(mut allocator, " ", pct, "% ")
+    let rest    = " ? Help "
+    let right_x = (w - str_width(right)) - str_width(rest)
+    tui::put(mut frame, right_x, y, right, style = theme::colored(theme::text()).bg(tui::hex_rgb(0x3C3C3C)))
+    tui::put(mut frame, w - str_width(rest), y, rest, style = theme::colored(theme::dim()))
+}
+
+fn help_panel(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect) {
+    fill(mut frame, area, Style().bg(tui::hex_rgb(0x1F1F1F)))
+    let keys = [
+        "k/↑", "up",        "j/↓", "down",        "b/pgup", "page up", "f/space", "page down",
+        "u",   "½ page up", "d",   "½ page down", "g/home", "top",     "G/end",   "bottom",    "?", "close help", "q/esc", "quit",
+    ]
+    let columns = cols(mut allocator, inset(area, 1), [Size.Len(26), Size.Len(26), Size.Len(26), Size.Fill(1)])
+    let mut entry = 0
+    while (entry + 1) < len(keys) {
+        let slot = entry / 2
+        let col  = columns[slot / 3]
+        let y    = col.y + (slot % 3)
+        let x    = tui::put(mut frame, col.x, y, keys[entry], style = theme::colored(theme::pink()))
+        tui::put(mut frame, max(x + 1, col.x + 9), y, keys[entry + 1], style = theme::colored(theme::dim()))
+        set entry += 2
+    }
+}

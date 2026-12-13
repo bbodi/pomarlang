@@ -1,0 +1,31 @@
+// sort(&mut a) orders a struct or enum by its op::cmp, as a < b compares by it; a slice sorts the same way.
+struct Count { bytes: int, name: Str }
+#impl(op::cmp) fn compare(a: Count, b: Count) -> Ordering { return Ordering.compare(a.bytes, b.bytes) }
+enum Rank { Low, Mid, High }
+fn weight(r: Rank) -> int { if r as Rank.{ Low => return 0, Mid => return 1, High => return 2 } }
+#impl(op::cmp) fn compare(a: Rank, b: Rank) -> Ordering { return Ordering.compare(weight(a), weight(b)) }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut counts       = clone(&mut memory, [
+        Count(bytes = 30, name = "c"),
+        Count(bytes = 10, name = "a"),
+        Count(bytes = 20, name = "b"),
+    ])
+    sort(&mut counts)
+    for entry in counts { print(entry.name, " ") }
+    println()
+    let mut ranks = clone(&mut memory, [Rank.High, Rank.Low, Rank.Mid, Rank.Low])
+    sort(&mut ranks)
+    for rank in ranks { print(weight(rank), " ") }
+    println()
+    let mut entries = clone(&mut memory, [
+        Count(bytes = 5, name = "e"),
+        Count(bytes = 4, name = "d"),
+        Count(bytes = 9, name = "z"),
+    ])
+    let mut w = mut entries.slice(0, 2)
+    sort(&mut w)
+    for entry in entries { print(entry.name, " ") }
+    println()
+}

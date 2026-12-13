@@ -1,0 +1,22 @@
+// A folded constant that does not fit its type is an error, never a silent wrap.
+struct Pix { r: u8, g: f32 }
+fn take_u8(v: u8) -> u8 { return v }
+fn ret    ()      -> u8 { return 20 * 20 }   // error: 400 does not fit u8
+
+fn main() {
+    let b: u8  = 1
+    let x: f32 = 1.0
+    let a      = 20 * 20 * b                 // error: 400 does not fit u8
+    let c: u8  = 300 * 2                     // error: 600 does not fit u8
+    let d: i8  = -(100 + 100)                // error: -200 does not fit i8
+    let e: u8  = 3 - 5                       // error: -2 does not fit u8
+    let f      = take_u8(16 * 16)            // error: 256 does not fit u8
+    let g      = Pix(r = 17 * 16, g = 1.0)   // error: 272 does not fit u8
+    let h: f32 = 1e30 * 1e10                 // error: 1e+40 does not fit f32
+    let j: f32 = 1e40                        // error: 1e+40 does not fit f32
+    let k: u32 = 1 << 32                     // error: 4294967296 does not fit u32
+    let l      = 1 / 0                       // error: division by zero in a constant
+    let m      = b < (2 * 200)               // error: 400 does not fit u8
+    let n: i32 = 4294967296 * 4294967296     // error: constant overflows 64 bits
+    let o: f64 = 1e999                       // error: does not fit f64
+}

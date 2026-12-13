@@ -1,0 +1,18 @@
+// min, max and clamp need an order: numbers, Str, or a type with an op::cmp. No #cast advice for an enum.
+enum Status { Ok, Warn, Bad }
+struct Count { bytes: int }
+enum Rank { Low, High }
+#impl(op::cmp) fn compare(a: Rank, b: Rank) -> Ordering { return Ordering.compare(int(a), int(b)) }
+fn main() {
+    let status: Status = Status.Ok
+    let count = Count(bytes = 1)
+    let a = max(status, Status.Warn)        // error: max orders numbers, Str and types with an op::cmp, not Status: add #impl(op::cmp) fn compare(a: Status, b: Status) -> Ordering
+    let b = min(Status.Warn, Status.Bad)    // error: min orders numbers, Str and types with an op::cmp, not Status: add #impl(op::cmp)
+    let c = clamp(count, count, count)      // error: clamp orders numbers, Str and types with an op::cmp, not Count: add #impl(op::cmp)
+    let d = max(true, false)                // error: max orders numbers, Str and types with an op::cmp, not bool
+    let e = max(Rank.Low, status)           // error: expected Rank, found Status
+    let f = max(1, status)                  // error: mixed types int and Status
+    let g = max(Rank.Low, Rank.High)
+    // no error: use #cast
+    // no error: needs numbers
+}

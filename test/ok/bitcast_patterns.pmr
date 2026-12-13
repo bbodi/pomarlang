@@ -1,0 +1,127 @@
+// #bitcast keeps the bits: known IEEE 754 patterns in both directions, signed and unsigned views, NaN payloads, round trips.
+fn bits32 (x: f32) -> u32 { return #bitcast(u32, x) }
+fn bits64 (x: f64) -> u64 { return #bitcast(u64, x) }
+fn sbits32(x: f32) -> i32 { return #bitcast(i32, x) }
+fn sbits64(x: f64) -> i64 { return #bitcast(i64, x) }
+fn from32 (b: u32) -> f32 { return #bitcast(f32, b) }
+fn from64 (b: u64) -> f64 { return #bitcast(f64, b) }
+
+fn nan32(b: u32) {
+    let value = from32(b)
+    println("f32 ", Hex.from(b), " nan=", value != value, " back=", Hex.from(bits32(value)))
+}
+
+fn nan64(b: u64) {
+    let value = from64(b)
+    println("f64 ", Hex.from(b), " nan=", value != value, " back=", Hex.from(bits64(value)))
+}
+
+fn main() {
+    println(
+        "f32 ",
+        Hex.from(bits32(1.0)),
+        " ",
+        Hex.from(bits32(2.0)),
+        " ",
+        Hex.from(bits32(-2.0)),
+        " ",
+        Hex.from(bits32(0.5)),
+    )
+    println("f32 zero ", Hex.from(bits32(0.0)), " ", Hex.from(bits32(-0.0)))
+    println("f32 round ", Hex.from(bits32(0.1)), " ", Hex.from(bits32(3.1415927)))
+    println(
+        "f32 limits ",
+        Hex.from(bits32(3.4028235e38)),
+        " ",
+        Hex.from(bits32(1.17549435e-38)),
+        " ",
+        Hex.from(bits32(1.4e-45)),
+    )
+    let one_f32: f32  = 1.0
+    let zero_f32: f32 = 0.0
+    println("f32 inf ", Hex.from(bits32(one_f32 / zero_f32)), " ", Hex.from(bits32(-one_f32 / zero_f32)))
+
+    println("f64 ", Hex.from(bits64(1.0)), " ", Hex.from(bits64(-2.0)), " ", Hex.from(bits64(0.1)))
+    println("f64 zero ", Hex.from(bits64(0.0)), " ", Hex.from(bits64(-0.0)))
+    println(
+        "f64 more ",
+        Hex.from(bits64(9007199254740992.0)),
+        " ",
+        Hex.from(bits64(3.141592653589793)),
+        " ",
+        Hex.from(bits64(0.1 + 0.2)),
+    )
+    println(
+        "f64 limits ",
+        Hex.from(bits64(1.7976931348623157e308)),
+        " ",
+        Hex.from(bits64(2.2250738585072014e-308)),
+        " ",
+        Hex.from(bits64(5e-324)),
+    )
+    let one_f64  = 1.0
+    let zero_f64 = 0.0
+    println("f64 inf ", Hex.from(bits64(one_f64 / zero_f64)), " ", Hex.from(bits64(-one_f64 / zero_f64)))
+
+    // signed views of the same bits
+    println("signed f32 ", sbits32(1.0), " ", sbits32(-1.0), " ", sbits32(-0.0))
+    println("signed f64 ", sbits64(1.0), " ", sbits64(-1.0), " ", sbits64(-0.0))
+
+    // integers to floats
+    println("from u32 ", from32(0x3f800000) == 1.0, " ", from32(0xbf800000) == -1.0, " ", from32(0x3dcccccd) == 0.1)
+    let n32: i32 = -1082130432
+    println("from i32 ", #bitcast(f32, n32) == -1.0)
+    println("from u64 ", from64(0x4000000000000000) == 2.0, " ", from64(0x3fb999999999999a) == 0.1)
+    let neg: i64 = -4616189618054758400
+    println("from i64 ", #bitcast(f64, neg) == -1.0, " ", #bitcast(f64, 4607182418800017408) == 1.0)
+    println("f32 shown ", from32(0x40490fdb) == 3.1415927)
+
+    // -0.0 equals 0.0 but is not the same bits; it shows in a division
+    let neg_zero = -0.0
+    let pos_zero = 0.0
+    println(
+        "negative zero ",
+        neg_zero == pos_zero,
+        " ",
+        bits64(neg_zero) == bits64(pos_zero),
+        " ",
+        (1.0 / neg_zero) < 0.0,
+    )
+
+    // NaN payloads and signs survive: quiet, signaling, negative, all ones
+    nan32(0x7fc00000)
+    nan32(0x7fc00001)
+    nan32(0xffc00000)
+    nan32(0x7fa00000)
+    nan32(0x7f800001)
+    nan32(0xffffffff)
+    nan32(0x7fffffff)
+    nan64(0x7ff8000000000000)
+    nan64(0x7ff8000000000001)
+    nan64(0xfff8000000000000)
+    nan64(0x7ff0000000000001)
+    nan64(0x7ff4000000000000)
+    nan64(0xffffffffffffffff)
+    nan64(0x7ff8dead0000beef)
+    println(
+        "inf is not nan ",
+        from32(0x7f800000) != from32(0x7f800000),
+        " ",
+        from64(0xfff0000000000000) != from64(0xfff0000000000000),
+    )
+
+    // a walk over 4096 pseudo-random patterns, NaNs included: bits out equal bits in
+    let mut bad32 = 0
+    let mut bad64 = 0
+    for i in 0..4096 {
+        let b = wrapping_mul(#cast(u32, i), 2654435761)
+        if bits32(from32(b)) != b {
+            set bad32 += 1
+        }
+        let hashed = wrapping_mul(#cast(u64, i), 11400714819323198485)
+        if bits64(from64(hashed)) != hashed {
+            set bad64 += 1
+        }
+    }
+    println("walk ", bad32, " ", bad64)
+}

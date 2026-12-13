@@ -1,0 +1,26 @@
+fn main() {
+    let mut value = 5
+    with_snapshot(value, { set value += 10 })
+    println(value)
+    println(read_addresses(7))
+}
+
+fn with_snapshot(original: int, change: #block()) {
+    let twice = original * 2
+    change()
+    for i in 0..2 {
+        let step = twice + i
+        println(original + step)
+    }
+}
+
+fn read_addresses(input: int) -> int {
+    let next         = input + 1
+    let maybe: ?*int = &next
+    if let pointer = maybe {
+        return input.read() + *pointer
+    }
+    return 0
+}
+
+fn read(pointer: *int) -> int { return *pointer }

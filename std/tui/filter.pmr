@@ -1,0 +1,234 @@
+import "std/os"
+
+// ---- filtering many lines ----
+
+// Where query first occurs in text at or after the byte from, or none. The search is smart-case, as in vim and ripgrep:
+// it ignores the case of ASCII letters unless query has a capital letter. An empty query matches at from.
+// cost: no allocation; O(len(text) * len(query)) at worst
+pub fn find_match(text: Str, query: Str, from: int = 0) -> ?int {
+    return match_at(text, query, max(from, 0), has_capital(query))
+}
+
+// whether text has an ASCII capital letter, which makes a smart-case search exact
+fn has_capital(text: Str) -> bool { return text.as_bytes().contains_where({ byte => is_upper(byte) }) }
+
+// find_match with the case rule already decided: exact, or ignoring the case of ASCII letters
+fn match_at(text: Str, query: Str, from: int, exact: bool) -> ?int {
+    let size = query.len()
+    if from > text.len() then return none
+    if size == 0 then return some(from)
+    let bytes = text.as_bytes()
+    let want  = query.as_bytes()
+    let first = fold_case(want[0], exact)
+    let last  = text.len() - size
+    let mut start = from
+    while start <= last {
+        if fold_case(bytes[start], exact) == first {
+            let mut same = 1
+            while (same < size) and (fold_case(bytes[start + same], exact) == fold_case(want[same], exact)) {
+                set same += 1
+            }
+            if same == size then return some(start)
+        }
+        set start += 1
+    }
+    return none
+}
+
+// byte as a case-blind search compares it: an ASCII capital as its small letter
+fn fold_case(byte: u8, exact: bool) -> u8 { return if (not exact) and is_upper(byte) then byte + 32 else byte }
+
+// The lines that hold a query, found a slice of time at a time so that a frame stays quick over millions of lines.
+// Call update every frame with the lines and the query; count lines match so far, at(i) gives the index of the i-th
+// in order, and done says every line was looked at. An empty query matches every line.
+// A query that holds the one before it (typing on) looks only at the lines that matched before; lines added at the
+// end are looked at without starting over. When the lines change in another way, call reset.
+//
+//     let mut filter = tui::Filter(mut lasting, cap = 4096)
+//     let _ = mut filter.update(mut lasting, lines, query)
+//     if not filter.done { tui::animate(&mut f) }
+//     for i in top..min(top + rows, filter.count) { tui::draw_matches(&mut f, row(i), lines[filter.at(i)], query) }
+pub struct Filter {
+    // the lines matched so far
+    pub count: int,
+    // how many of the lines were looked at
+    pub scanned: int,
+    // every line was looked at for the query
+    pub done: bool,
+    // matched lines in order: matches[0..count] match the query, matches[pending_at..pending_end] matched a query
+    // the current one holds and are still to look at, then the lines from scanned on
+    matches:     Array[int],
+    pending_at:  int,
+    pending_end: int,
+    // the query the matches are for
+    query: String,
+    // the query is empty: every line matches, and at(i) is i
+    all: bool,
+}
+
+// An empty filter, with room for cap matches before update grows its Array.
+// cost: cap ints and 64 bytes of query in allocator; scratch remains until the allocator is reset or freed
+pub fn Filter(allocator: *mut mem::Allocator, cap: int = 1024) -> Filter {
+    return Filter.with_fields(
+        count       = 0,
+        scanned     = 0,
+        done        = false,
+        matches     = Array[int].with_cap(mut allocator, max(cap, 1)),
+        pending_at  = 0,
+        pending_end = 0,
+        query       = String.with_cap(mut allocator, 64),
+        all         = true,
+    )
+}
+
+// The index in the lines of the line matched index-th, from 0.
+// panics: index is not below count
+pub fn at(filter: *Filter, index: int) -> int {
+    assert((index >= 0) and (index < filter.count), "Filter.at past the lines matched")
+    return if filter.all then index else filter.matches[index]
+}
+
+// Starts the filter over, for lines that changed other than by lines added at the end.
+pub fn reset(filter: *mut Filter) {
+    set filter.count       = 0
+    set filter.scanned     = 0
+    set filter.done        = false
+    set filter.pending_at  = 0
+    set filter.pending_end = 0
+    // the query is empty again, which matches every line with no scan
+    set filter.all = true
+    mut filter.query.clear()
+}
+
+// how many lines update looks at between two looks at the clock
+let FILTER_BATCH = 1024
+
+// Brings the filter up to lines and query, looking at lines for about budget_ms milliseconds at most, and at least
+// at one batch of 1024 of them, so that each call gets on. Returns whether count, done or the matches changed.
+// A query that differs from the last, other than by holding it, starts over.
+// cost: the matches grow through allocator as they are found, to twice their capacity when full; the query is kept in
+// allocator too, so pass the one that lasts as long as the filter
+pub fn update(
+    filter:    *mut Filter,
+    allocator: *mut mem::Allocator,
+    lines:     []Str,
+    query:     Str,
+    budget_ms: f64 = 4.0,
+) -> bool {
+    let mut changed = false
+    if query != filter.query {
+        start_query(mut filter, mut allocator, query)
+        set changed = true
+    }
+    if len(lines) < filter.scanned {
+        // the lines were cut: they are other lines now
+        reset(mut filter)
+        start_query(mut filter, mut allocator, query)
+        set changed = true
+    }
+    if filter.all {
+        set changed        = changed or (filter.count != len(lines)) or not filter.done
+        set filter.count   = len(lines)
+        set filter.scanned = len(lines)
+        set filter.done    = true
+        return changed
+    }
+    if (filter.pending_at == filter.pending_end) and (filter.scanned == len(lines)) {
+        set changed     = changed or not filter.done
+        set filter.done = true
+        return changed
+    }
+    set filter.done = false
+    let exact       = has_capital(query)
+    let deadline    = os::now() + (budget_ms / 1000.0)
+    loop {
+        let before = filter.count
+        if filter.pending_at < filter.pending_end {
+            narrow_batch(mut filter, lines, query, exact)
+        } else {
+            scan_batch(mut filter, mut allocator, lines, query, exact)
+        }
+        set changed = changed or (filter.count != before)
+        if (filter.pending_at == filter.pending_end) and (filter.scanned == len(lines)) {
+            set filter.done = true
+            return true
+        }
+        if os::now() >= deadline then return changed
+    }
+}
+
+// the filter set for a new query: narrowed to the lines that matched the last one when query holds it, else empty
+fn start_query(filter: *mut Filter, allocator: *mut mem::Allocator, query: Str) {
+    let old       = filter.query.as_str()
+    let narrowing = (old.len() > 0) and (not filter.all) and query.contains(old)
+    if narrowing {
+        // the matches and the lines still to narrow become one run to look at again
+        let pending = filter.pending_end - filter.pending_at
+        for k in 0..pending { set filter.matches[filter.count + k] = filter.matches[filter.pending_at + k] }
+        set filter.pending_end = filter.count + pending
+        set filter.pending_at  = 0
+        set filter.count       = 0
+    } else {
+        set filter.count       = 0
+        set filter.scanned     = 0
+        set filter.pending_at  = 0
+        set filter.pending_end = 0
+    }
+    set filter.all  = query.len() == 0
+    set filter.done = false
+    mut filter.query.clear()
+    mut filter.query.push_str(mut allocator, query)
+}
+
+// up to a batch of the lines that matched an older query, kept where they match this one
+fn narrow_batch(filter: *mut Filter, lines: []Str, query: Str, exact: bool) {
+    let stop = min(filter.pending_at + FILTER_BATCH, filter.pending_end)
+    for k in filter.pending_at..stop {
+        let line = filter.matches[k]
+        if match_at(lines[line], query, 0, exact) != none {
+            // count never passes k, so the slot is free
+            set filter.matches[filter.count] = line
+            set filter.count += 1
+        }
+    }
+    set filter.pending_at = stop
+}
+
+// up to a batch of the lines not looked at yet, the matches added
+fn scan_batch(filter: *mut Filter, allocator: *mut mem::Allocator, lines: []Str, query: Str, exact: bool) {
+    let stop = min(filter.scanned + FILTER_BATCH, len(lines))
+    // nothing is pending while scanning: what a narrowing left past count goes
+    mut filter.matches.resize(mut allocator, filter.count)
+    for line in filter.scanned..stop {
+        if match_at(lines[line], query, 0, exact) == none then continue
+        mut filter.matches.push(mut allocator, line)
+        set filter.count += 1
+    }
+    set filter.scanned = stop
+}
+
+// Draws text on one line from r's top left, cut to r, with every match of query (smart-case, as find_match finds
+// them) in hit laid over style. Returns the x just after the last cell drawn.
+// cost: no allocation
+pub fn draw_matches(
+    frame: *mut Frame,
+    r:     Rect,
+    text:  Str,
+    query: Str,
+    style: Style  = Style(),
+    hit:   ?Style = none,
+) -> int {
+    let found = mixed(style, hit orelse frame.theme.hit)
+    let exact = has_capital(query)
+    let mut x    = r.x
+    let mut from = 0
+    if query.len() > 0 {
+        loop {
+            let start = match_at(text, query, from, exact) orelse break
+            set x     = put_in(mut frame, x, r.y, text.slice(from, start), style, r)
+            set x     = put_in(mut frame, x, r.y, text.slice(start, start + query.len()), found, r)
+            set from  = start + query.len()
+        }
+    }
+    return put_in(mut frame, x, r.y, text.slice(from, text.len()), style, r)
+}

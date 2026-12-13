@@ -1,0 +1,17 @@
+// a nested fill still needs a value that converts to some level of the array, and one that can be copied
+import "std/thread"
+enum Cell { Empty, Wall }
+fn leaf_no_copy() {
+    let locks = [2][2]thread::Mutex(fill = thread::Mutex())   // error: [2][2]Mutex cannot be filled: [2]Mutex cannot be copied
+}
+fn wrong_leaf() {
+    let a = [2][2]Cell(fill = 3)   // error: int does not convert to Cell
+}
+fn wrong_row() {
+    let a = [2][3]int(fill = [2]int(fill = 1))   // error: expected [3]int, found [2]int
+}
+fn main() {
+    leaf_no_copy()
+    wrong_leaf()
+    wrong_row()
+}

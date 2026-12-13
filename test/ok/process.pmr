@@ -1,0 +1,193 @@
+// std/process on linux and macos: spawn, pipes both ways, run, output, dir, env, Null, kill, poll, which
+import "std/os"
+import "std/process"
+import "std/thread"
+
+fn text(b: Slice[u8]) -> Str { return Str.from_bytes(b) }
+
+fn running(status: ?process::Status) -> bool {
+    if let x = status { return false }
+    return true
+}
+
+fn found(program: ?Str) -> bool {
+    if let x = program { return true }
+    return false
+}
+
+fn shell(allocator: *mut mem::Allocator, line: Str) -> process::Cmd {
+    return process::Cmd(mut allocator, "sh", clone(mut allocator, ["-c", line]))
+}
+
+own struct CountJob { arena: mem::Arena, file: own os::File }
+fn count_job(job: own CountJob) -> int {
+    let mut arena           = job.arena
+    let mut arena_allocator = mut arena.allocator()
+    return count_lines(&mut arena_allocator, own job.file)
+}
+
+// the lines of a pipe, counted on a thread of its own
+fn count_lines(allocator: *mut mem::Allocator, file: own os::File) -> int {
+    let mut line_count = 0
+    for line in os::lines(&mut file, mut allocator) { set line_count += 1 }
+    os::close(own file)
+    return line_count
+}
+
+#alloc fn missing(allocator: *mut mem::Allocator) {
+    let own missing_child = #alloc process::Child.spawn(
+        mut allocator,
+        process::Cmd.program(mut allocator, "pomar-no-such-program"),
+    ) orelse err {
+        if err as process::SpawnError.{
+            NoProgram => println("no program: ", err.program)
+            else      => println("other error")
+        }
+        return
+    }
+    println("started?")
+    process::wait(own missing_child)
+}
+
+#alloc fn main() {
+    let mut memory_arena        = #alloc mem::Arena.create(4 * mem::MB, name = "memory")
+    let mut memory              = mut memory_arena.allocator()
+    let mut stderr_memory_arena = #alloc mem::Arena.create(2 * mem::MB, name = "stderr_memory")
+    let mut stderr_memory       = mut stderr_memory_arena.allocator()
+
+    // output: both streams, the exit code
+    let output = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        shell(&mut memory, "echo out; echo err >&2; exit 3"),
+    ) orelse err { panic("output failed") }
+    println("code ", output.status.code, " signal ", output.status.signal, " ok ", output.status.success())
+    println("stdout [", text(output.stdout), "] stderr [", text(output.stderr), "]")
+
+    // arguments arrive as they are: no shell splits or expands them
+    let a = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        process::Cmd(&mut memory, "printf", ["<%s>", "a b", "$HOME", "", "*"]),
+    ) orelse err {
+        panic("printf failed")
+    }
+    println(text(a.stdout))
+
+    // a big output on both pipes at once does not hang
+    let big = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        shell(&mut memory, "head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2"),
+    ) orelse err {
+        panic("big failed")
+    }
+    println("big ", big.stdout.len(), " ", big.stderr.len())
+
+    // stdin and stdout piped: write, close, read what came back
+    let mut tr_cmd = process::Cmd(&mut memory, "tr", ["a-z", "A-Z"])
+    set tr_cmd.stdin  = process::Stdio.Pipe
+    set tr_cmd.stdout = process::Stdio.Pipe
+    let own tr_child    = #alloc process::Child.spawn(&mut memory, tr_cmd) orelse err { panic("spawn tr failed") }
+    let own child_stdin = process::take_stdin(&mut tr_child)
+    let own from        = process::take_stdout(&mut tr_child)
+    os::write(&mut child_stdin, "hello\nworld\n") orelse panic("write failed")
+    os::close(own child_stdin)
+    for line in os::lines(&mut from, &mut memory) { println("tr: ", line) }
+    os::close(own from)
+    println("tr ok ", process::wait(own tr_child).success())
+
+    // a pipe read on another thread while this one waits
+    let mut seq_cmd = process::Cmd(&mut memory, "seq", ["1", "1000"])
+    set seq_cmd.stdout = process::Stdio.Pipe
+    let own seq_child = #alloc process::Child.spawn(&mut memory, seq_cmd) orelse err { panic("spawn seq failed") }
+    let own counter   = #alloc thread::spawn(count_job, own CountJob(
+        arena = #alloc mem::Arena.create(1 * mem::MB),
+        file  = own process::take_stdout(&mut seq_child),
+    ))
+    println("seq lines ", thread::join(own counter))
+    println("seq code ", process::wait(own seq_child).code)
+
+    // the working folder, an added variable, a cleared environment
+    let mut dir_cmd = shell(&mut memory, "pwd; echo \"$POMAR_T\"; echo \"\${HOME:+home set}\"")
+    set dir_cmd.dir = some("/")
+    process::set_env(&mut dir_cmd, &mut memory, "POMAR_T", "yes")
+    let dout = #alloc process::Output.capture(&mut memory, &mut stderr_memory, dir_cmd) orelse err {
+        panic("dir failed")
+    }
+    print(text(dout.stdout))
+    let mut env_cmd = process::Cmd.program(&mut memory, "/usr/bin/env")
+    set env_cmd.clear_env = true
+    process::set_env(&mut env_cmd, &mut memory, "ONLY", "1")
+    let ceo = #alloc process::Output.capture(&mut memory, &mut stderr_memory, env_cmd) orelse err {
+        panic("env failed")
+    }
+    print("cleared: ", text(ceo.stdout))
+    #alloc os::setenv("POMAR_PARENT", "inherited") orelse panic("setenv failed")
+    let parent_output = #alloc process::Output.capture(
+        &mut memory,
+        &mut stderr_memory,
+        shell(&mut memory, "echo $POMAR_PARENT"),
+    ) orelse err {
+        panic("inherit failed")
+    }
+    print("parent: ", text(parent_output.stdout))
+
+    // Null: nothing to read, the output goes nowhere
+    let mut null_cmd = shell(&mut memory, "cat; echo gone; echo gone >&2")
+    set null_cmd.stdin  = process::Stdio.Null
+    set null_cmd.stdout = process::Stdio.Null
+    set null_cmd.stderr = process::Stdio.Null
+    let null_status     = #alloc process::Status.run(&mut memory, null_cmd) orelse err { panic("run failed") }
+    println("null code ", null_status.code)
+
+    // no such program
+    #alloc missing(&mut memory)
+
+    // kill, then poll and wait agree
+    let own sleep_child = #alloc process::Child.spawn(
+        &mut memory,
+        process::Cmd(&mut memory, "sleep", ["10"]),
+    ) orelse err {
+        panic("spawn sleep failed")
+    }
+    println("running: ", running(process::poll(&mut sleep_child)))
+    process::kill(&mut sleep_child)
+    let mut polled = process::poll(&mut sleep_child)
+    while running(polled) {
+        os::sleep(0.001)
+        set polled = process::poll(&mut sleep_child)
+    }
+    process::kill(&mut sleep_child)   // ended already: nothing happens
+    let kill_status = process::wait(own sleep_child)
+    println("killed: code ", kill_status.code, " signal ", kill_status.signal)
+
+    // writing to a child that ended is an error here, not SIGPIPE; the child gets SIGPIPE at its default
+    let mut gone = process::Cmd.program(&mut memory, "true")
+    set gone.stdin = process::Stdio.Pipe
+    let own g   = #alloc process::Child.spawn(&mut memory, gone) orelse err { panic("spawn true failed") }
+    let own gin = process::take_stdin(&mut g)
+    while running(process::poll(&mut g)) { os::sleep(0.001) }
+    let chunk = Array[u8].with_len(&mut memory, 65536)
+    let mut wrote = true
+    for i in 0..4 {
+        os::write(&mut gin, chunk) orelse {
+            set wrote = false
+        }
+    }
+    os::close(own gin)
+    println("write to ended child failed: ", not wrote, ", code ", process::wait(own g).code)
+    let sigpipe_status = #alloc process::Status.run(
+        &mut memory,
+        shell(&mut memory, "kill -PIPE $$; echo still here"),
+    ) orelse err {
+        panic("sigpipe run failed")
+    }
+    println("child SIGPIPE: signal ", sigpipe_status.signal)
+
+    // which
+    println("which sh: ",            found(process::which(&mut memory, "sh")))
+    println("which missing: ",       not found(process::which(&mut memory, "pomar-no-such-program")))
+    println("which path: ",          process::which(&mut memory, "/bin/sh") orelse "none")
+    println("which not a program: ", not found(process::which(&mut memory, "/etc/passwd")))
+}

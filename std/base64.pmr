@@ -1,0 +1,69 @@
+// Base64 encoding and decoding with the standard RFC 4648 alphabet (+ and /) and "=" padding.
+// Decoding is strict: only the canonical form that encode produces is accepted.
+
+let ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// The text is not canonical Base64. offset is the byte where decoding found the problem: an invalid digit,
+// misplaced padding, or the last digit when the unused bits at the end are not zero.
+// Text whose length is not a multiple of 4 reports its own length, the end of the input.
+pub error InvalidBase64 { offset: int }
+
+// The bytes encoded as Base64 with "=" padding and no line breaks.
+// cost: O(n), one string in allocator
+pub fn encode(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    let mut out   = String.with_cap(mut allocator, ((data.len() + 2) / 3) * 4)
+    let mut bits  = 0
+    let mut count = 0
+    for byte in data {
+        set bits = (bits << 8) | int(byte)
+        set count += 8
+        while count >= 6 {
+            set count -= 6
+            mut out.push(mut allocator, ALPHABET.as_bytes()[bits >> count])
+            set bits = bits & ((1 << count) - 1)
+        }
+    }
+    if count > 0 {
+        mut out.push(mut allocator, ALPHABET.as_bytes()[bits << (6 - count)])
+        while (out.len() % 4) != 0 { mut out.push(mut allocator, c'=') }
+    }
+    return out.as_str()
+}
+
+// The bytes that the canonical padded Base64 text stands for, or InvalidBase64 saying where it is not canonical.
+// Whitespace, misplaced padding and nonzero unused bits at the end are all errors.
+// cost: O(n), one byte array in allocator
+pub fn decode(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
+    if (text.len() % 4) != 0 then return InvalidBase64(offset = text.len())
+    let digits = text.trim_suffix("=").trim_suffix("=").len()
+    let mut out   = Array[u8].with_cap(mut allocator, (text.len() / 4) * 3 - (text.len() - digits))
+    let mut bits  = 0
+    let mut count = 0
+    for i, byte in text.slice(0, digits).as_bytes() {
+        let digit = value(byte) orelse {
+            out.free(mut allocator)
+            return InvalidBase64(offset = i)
+        }
+        set bits = (bits << 6) | digit
+        set count += 6
+        if count >= 8 {
+            set count -= 8
+            mut out.push(mut allocator, u8(bits >> count))
+            set bits = bits & ((1 << count) - 1)
+        }
+    }
+    if bits != 0 {
+        out.free(mut allocator)
+        return InvalidBase64(offset = digits - 1)
+    }
+    return out
+}
+
+fn value(byte: u8) -> ?int {
+    if is_upper(byte) then return int(byte - c'A')
+    if is_lower(byte) then return 26 + int(byte - c'a')
+    if is_digit(byte) then return 52 + int(byte - c'0')
+    if byte == c'+' then return some(62)
+    if byte == c'/' then return some(63)
+    return none
+}

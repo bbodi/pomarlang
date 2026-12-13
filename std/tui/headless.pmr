@@ -1,0 +1,50 @@
+import "std/utf8"
+
+// ---- for tests ----
+
+// The screen as text after the last show: one line per row, with the spaces at the end of each row dropped.
+// cost: one String in allocator; scratch remains until the allocator is reset or freed
+pub fn dump(terminal: *Terminal, allocator: *mut mem::Allocator) -> Str {
+    let mut screen = String.with_cap(mut allocator, (terminal.w * terminal.h * 4) + terminal.h)
+    for y in 0..terminal.h {
+        let mut line_end = screen.len()
+        for x in 0..terminal.w {
+            let codepoint = terminal.front[(y * terminal.w) + x].code_point
+            if codepoint == WIDE_REST then continue
+            if is_cluster(codepoint) {
+                mut screen.push_str(mut allocator, cluster_text(&terminal.front_text, codepoint))
+            } else {
+                utf8::encode(&mut screen, mut allocator, codepoint)
+            }
+            if codepoint != c' ' {
+                set line_end = screen.len()
+            }
+        }
+        mut screen.resize(mut allocator, line_end)
+        if y < (terminal.h - 1) {
+            mut screen.push(mut allocator, c'\n')
+        }
+    }
+    return screen.as_str()
+}
+
+// What the last frame of a headless terminal would have written to a real terminal: escape sequences and text,
+// from its set_title, bell and set_clipboard calls and its show. The Str is a view into the terminal's buffer, and
+// is valid until the next frame starts.
+pub fn output(terminal: *Terminal) -> Str { return Str.from_bytes(terminal.out.slice(0, terminal.out_n)) }
+
+// Moves a headless terminal's clock dt seconds on, as the time between two frames: the next frame's time and dt
+// follow it, so a test steps an animation with no sleep. A real terminal's clock is the system's.
+// panics: the terminal is real, or dt is negative
+pub fn advance(terminal: *mut Terminal, dt: f64) {
+    assert(not terminal.real, "advance moves a headless terminal's clock only")
+    assert(dt >= 0.0, "advance takes a time that is not negative")
+    set terminal.clock += dt
+}
+
+// Sets the cell size in pixels that a real terminal reports, w wide and h high, for image_box and draw_image.
+// panics: w or h is not positive
+pub fn set_cell_size(terminal: *mut Terminal, w: int, h: int) {
+    assert((w > 0) and (h > 0), "a cell is at least 1 by 1 pixels")
+    set terminal.cell_size = some(CellSize(w = w, h = h))
+}

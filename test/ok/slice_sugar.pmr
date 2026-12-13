@@ -1,0 +1,50 @@
+// []T is Slice[T] and []mut T is Slice[T, mut]; *[N]T is a pointer to a fixed array
+import "std/bin"
+
+let SIZE = 4
+let GRID = 3
+
+struct View { cells: Slice[int, mut], name: Str }
+
+fn by_sugar(numbers: []int)       -> int { return numbers.len }
+fn by_name (numbers: *Slice[int]) -> int { return numbers.len }
+fn by_sugar_mut(mut numbers: []mut int) { set numbers[0] = 1 }
+fn by_name_mut(numbers: *mut Slice[int, mut]) { set numbers[0] = 2 }
+fn fixed_lit  (array: *[4]int)                  -> int { return len(array) }   // a number: a pointer to [4]int
+fn fixed_const(array: *[SIZE]int)               -> int { return len(array) }   // a constant: the same
+fn fixed_qual (array: *[bin::MAX_VARINT_LEN]u8) -> int { return len(array) }   // mod::CONST
+fn fixed_mut(array: *mut [SIZE]int) { set array[3] = 9 }
+fn nested   (rows: *[GRID][]int)   -> int { return len(rows) }                 // a fixed array of slices
+fn of_type  (views: []View)        -> int { return views.len }                 // a type inside: a slice of View
+fn of_array (arrays: []Array[int]) -> int { return arrays[0].len() }           // a slice of Arrays
+fn of_slices(slices: [][]int)      -> int { return slices.len }                // and of slices
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut a = clone(&mut memory, [1, 2, 3, 4])
+    println(by_sugar(a), " ", by_name(a))
+    by_sugar_mut(&mut a)
+    println(a[0])
+    by_name_mut(&mut a)
+    println(a[0])
+
+    let mut fixed = [4]int(fill = 7)
+    let ten = [10]u8(fill = 0)
+    println(fixed_lit(&fixed), " ", fixed_const(&fixed), " ", fixed_qual(&ten))
+    fixed_mut(&mut fixed)
+    println(fixed[3])
+    println(by_sugar(fixed), " ", by_sugar(fixed.slice(1, 3)))
+
+    // a struct field and a local of the spelled-out type
+    let mut view = View(cells = mut a.slice(1, 4), name = "v")
+    println(view.cells.len, " ", view.name)
+    set view.cells[0] = 50
+    println(a[1])
+    let whole: Slice[int] = a
+    println(whole.len)
+
+    let rows = [2]Array[int][Array[int].with_len(&mut memory, 3), Array[int].with_len(&mut memory, 1)]
+    println(of_array(rows))
+}

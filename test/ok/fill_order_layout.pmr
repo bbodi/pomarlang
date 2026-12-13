@@ -1,0 +1,88 @@
+// A type named while the declarations are still filled is laid out only after they all are:
+// none of these sizes may come out 0, and the calls through *fn must pass the whole value.
+
+// a *fn field names a struct declared after it
+struct Hooks { done: *fn(done: Done) -> bool }
+struct Done  { base: Base }
+// the *fn's struct is declared before it, but one of its fields is not
+struct Later { check: *fn(done: Done) -> bool }
+struct Base  { commit: Str, name: Str }
+
+fn seen(done: Done) -> bool { return done.base.name == "b" }
+
+// a struct whose *fn field takes the struct itself
+struct Visitor { visit: *fn(node: Visitor) -> int, name: Str }
+fn name_len(node: Visitor) -> int { return node.name.len() }
+
+// a generic instantiated in a body for the first time, naming itself through a *fn and through an Array
+struct Node[T] { visit: *fn(node: Node[T]) -> bool, name: T }
+struct Tree[T] { children: Array[Tree[T]], name: T }
+fn named(node: Node[Str]) -> bool { return node.name == "n" }
+
+// own File reached through a mut T of a generic and written directly: one *fn type
+own struct File { fd: int }
+struct Wrap[T] { callback: *fn(mut value: T) }
+struct First   { wrap: Wrap[own File] }
+struct Second  { callback: *fn(value: own File) }
+fn take_file(file: own File) { #unsafe forget(own file) }
+
+// a generic whose *fn takes the instance itself, own only by a field after the *fn
+struct Rec[T] { callback: *fn(mut rec: Rec[T]) -> int, value: T }
+fn count_plain(mut rec: Rec[int]) -> int { return rec.value }
+fn count_own(rec: Rec[own File]) -> int {
+    let fd = rec.value.fd
+    #unsafe forget(own rec)
+    return fd
+}
+
+// a *fn taking the instance through an optional or an Array guesses its own-ness through them
+struct Wrapped[T] { maybe: *fn(rec: ?Wrapped[T]) -> int, all: *fn(recs: Array[Wrapped[T]]) -> int, value: T }
+
+// an error set holding an own error, named by a *fn while the structs are filled
+own error OwnErr { fd: int }
+error PlainErr {}
+error MyErrors = OwnErr | PlainErr
+struct ErrHooks { handler: *fn(err: MyErrors), result: *fn(res: int | MyErrors) }
+
+// own T of a generic, instantiated with an own struct declared after it
+struct Hold[T] { item: own T }
+own struct Wrapper  { hold: Hold[own Labelled] }
+own struct Labelled { first: int, label: Str }
+
+fn main() {
+    println(#sizeof(Done))
+    println(#sizeof(Base))
+    let hooks = Hooks(done = seen)
+    let later = Later(check = seen)
+    let done  = Done(base = Base(commit = "a", name = "b"))
+    println(hooks.done(done))
+    println(later.check(done))
+
+    println(#sizeof(Visitor))
+    let visitor = Visitor(visit = name_len, name = "four")
+    println(visitor.visit(visitor))
+
+    println(#sizeof(Node[Str]))
+    println(#sizeof(Tree[Str]))
+    let node = Node[Str](visit = named, name = "n")
+    println(node.visit(node))
+
+    let first  = First(wrap = Wrap[own File](callback = take_file))
+    let second = Second(callback = take_file)
+    let mut callback = first.wrap.callback
+    set callback = second.callback
+    callback(own File(fd = 3))
+
+    let plain = Rec[int](callback = count_plain, value = 7)
+    println(plain.callback(plain))
+    println(#sizeof(Rec[int]))
+    let own owned = Rec[own File](callback = count_own, value = own File(fd = 9))
+    let count = owned.callback
+    println(count(own owned))
+
+    println(#sizeof(Wrapped[own File]))
+    println(#sizeof(ErrHooks))
+
+    println(#sizeof(own Labelled))
+    println(#sizeof(own Wrapper))
+}

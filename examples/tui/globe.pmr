@@ -1,0 +1,479 @@
+// The earth in braille dots, turning: land from a coarse map, and requests arcing between regions, colored by
+// how slow they are. Beside a globe with room to spare, each region's latency as a gauge and a sparkline; now and
+// then a region slows down for a few seconds. Drawn on a braille tui::Canvas.
+//
+//     build/pomar run examples/tui/globe.pmr --release
+//
+// Drag with the mouse, or hold the arrows, to turn and tip the globe. space stops the spin, r puts the view back,
+// q, esc or ctrl+c quit.
+import "./theme"
+import "std/math"
+import "std/tui"
+
+use tui
+
+let RADIANS: f64 = math::PI / 180.0
+let TILT: f64    = 0.38
+// how fast the globe spins by itself, and turns while an arrow is held, in radians a second
+let SPIN: f64 = 0.25
+let TURN: f64 = 2.0
+// latency samples kept per region, four a second
+let SAMPLES = 48
+// latency where a gauge is full, and where it turns amber and red, in ms
+let SLOWEST: f64  = 400.0
+let AMBER_AT: f64 = 140.0
+let RED_AT: f64   = 260.0
+// the side panel's width, and the narrowest screen that shows it
+let PANEL_W  = 46
+let PANEL_AT = 100
+
+let LEAF: u32  = tui::hex_rgb(0x6EEBB9)
+let AMBER: u32 = tui::hex_rgb(0xFFB454)
+let CORAL: u32 = tui::hex_rgb(0xFF5F6D)
+let SEA: u32   = tui::hex_rgb(0x33466B)
+let RIM: u32   = tui::hex_rgb(0x3A4F7A)
+
+// Land, in bands of 10° from the north pole: the longitudes each stretch of it runs between, west then east.
+let LAND: Array[Array[f64]] = [
+    [],
+    [-120.0, -70.0, -55.0, -20.0, 60.0, 110.0],
+    [-165.0, -60.0, -50.0, -25.0, 5.0, 180.0],
+    [-130.0, -60.0, -10.0, 0.0, 5.0, 160.0],
+    [-125.0, -65.0, -5.0, 140.0],
+    [-120.0, -78.0, -8.0, 140.0],
+    [-110.0, -98.0, -15.0, 55.0, 65.0, 120.0],
+    [-100.0, -85.0, -15.0, 45.0, 75.0, 85.0, 95.0, 108.0, 120.0, 125.0],
+    [-78.0, -50.0, -10.0, 45.0, 95.0, 120.0],
+    [-80.0, -35.0, 12.0, 40.0, 100.0, 150.0],
+    [-78.0, -38.0, 12.0, 40.0, 45.0, 50.0, 125.0, 145.0],
+    [-70.0, -45.0, 15.0, 35.0, 114.0, 153.0],
+    [-72.0, -55.0, 18.0, 28.0, 116.0, 150.0, 172.0, 177.0],
+    [-74.0, -66.0, 168.0, 172.0],
+    [-72.0, -67.0],
+    [50.0, 150.0],
+    [-180.0, 180.0],
+    [-180.0, 180.0],
+]
+
+// A region: its city, where it is, and how fast it answers on a good day, in ms.
+struct Place { name: Str, latitude: f64, longitude: f64, base: f64 }
+
+let PLACES: Array[Place] = [
+    Place(name = "San Francisco", latitude = 37.8,  longitude = -122.4, base = 38.0),
+    Place(name = "New York",      latitude = 40.7,  longitude = -74.0,  base = 44.0),
+    Place(name = "São Paulo",     latitude = -23.5, longitude = -46.6,  base = 92.0),
+    Place(name = "London",        latitude = 51.5,  longitude = -0.1,   base = 41.0),
+    Place(name = "Cape Town",     latitude = -33.9, longitude = 18.4,   base = 118.0),
+    Place(name = "Mumbai",        latitude = 19.1,  longitude = 72.9,   base = 86.0),
+    Place(name = "Singapore",     latitude = 1.4,   longitude = 103.8,  base = 64.0),
+    Place(name = "Tokyo",         latitude = 35.7,  longitude = 139.7,  base = 52.0),
+    Place(name = "Sydney",        latitude = -33.9, longitude = 151.2,  base = 71.0),
+]
+
+// A route requests travel, as the places it runs between.
+struct Route { source: int, target: int }
+
+let ROUTES: Array[Route] = [
+    Route(source = 0, target = 1), Route(source = 1, target = 3), Route(source = 3, target = 5), Route(
+        source = 5,
+        target = 6,
+    ),
+    Route(source = 6, target = 7), Route(source = 7, target = 0), Route(source = 1, target = 2), Route(
+        source = 2,
+        target = 4,
+    ),
+    Route(source = 4, target = 3), Route(source = 6, target = 8), Route(source = 8, target = 7), Route(
+        source = 0,
+        target = 8,
+    ),
+    Route(source = 3, target = 7),
+]
+
+// How a region is doing: its recent latencies, oldest first, and the newest on a spring for the gauge.
+struct Region { samples: Array[f64], latency: Spring }
+
+// One region slowed down, until when.
+struct Incident { region: int, until: f64 }
+
+// The globe's turn about its axis and its tip toward the viewer, in radians, and where it sits on the canvas, in
+// dots.
+struct View { turn: f64, tilt: f64, center_x: f64, center_y: f64, radius: f64 }
+
+// Where a point of the globe lands on the canvas, and how far it faces the viewer: below 0 it is behind.
+struct Spot { x: f64, y: f64, facing: f64 }
+
+// a point of the unit sphere
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+struct App {
+    view:     View,
+    spinning: bool,
+    // seconds since the start, for the arcs and the samples
+    clock:   f64,
+    regions: Array[Region],
+    // when the next sample is due, on clock
+    sample_at: f64,
+    incident:  ?Incident,
+    // the cell a drag last passed, while the mouse button is down
+    drag:   ?Point,
+    random: u32,
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(4 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, held_keys = true) orelse err {
+        eprintln("globe: ", err.why)
+        return
+    }
+    let regions: Array[Region] = PLACES.iter().map_into_array(&mut session_memory, { place =>
+        Region(samples = Array[f64].with_cap(&mut session_memory, SAMPLES), latency = Spring(pos = place.base))
+    })
+    let mut app = App(
+        view      = View(turn = 0.0, tilt = TILT, center_x = 0.0, center_y = 0.0, radius = 1.0),
+        spinning  = true,
+        clock     = 0.0,
+        regions   = regions,
+        sample_at = 0.0,
+        incident  = none,
+        drag      = none,
+        random    = 2024,
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut session_memory, &mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    if pressed(mut frame, Key.Space) {
+        set app.spinning = not app.spinning
+    }
+    if pressed(mut frame, Key.R) {
+        set app.view.turn = 0.0
+        set app.view.tilt = TILT
+    }
+    animate(mut frame, fps = 60)
+    let dt = min(frame.dt, 0.1)
+    set app.clock += dt
+    steer(frame, mut app, dt)
+    sample(mut session, mut app, dt)
+
+    let area = frame.area
+    if area.h < 4 then return false
+    let panel = area.w >= PANEL_AT
+    let stage = Rect(x = 0, y = 1, w = if panel then area.w - PANEL_W else area.w, h = area.h - 2)
+    let mut canvas = Canvas(mut allocator, stage.w, stage.h)
+    let mut view   = &mut app.view
+    set view.center_x = f64(canvas.dots_w) / 2.0
+    set view.center_y = f64(canvas.dots_h) / 2.0
+    set view.radius   = max((f64(min(canvas.dots_w, canvas.dots_h)) / 2.0) - 3.0, 1.0)
+    globe(&mut canvas, app.view)
+    for i, route in ROUTES {
+        let progress = fmod((app.clock / 2.6) + (f64(i) * 0.37), 1.0) * 1.45
+        arc(&mut canvas, app.view, route, progress, latency_color(route_latency(app, route)))
+    }
+    draw_canvas(mut frame, stage, &canvas)
+    cities(mut frame, app, stage)
+    if panel {
+        side_panel(mut allocator, mut frame, app, Rect(x = area.w - PANEL_W, y = 1, w = PANEL_W - 1, h = area.h - 2))
+    }
+    labels(mut allocator, mut frame, app)
+    return false
+}
+
+// The spin, the held arrows, and a drag: across turns the globe, up and down tips it.
+fn steer(frame: *Frame, app: *mut App, dt: f64) {
+    let mut view = &mut app.view
+    if app.spinning {
+        set view.turn += SPIN * dt
+    }
+    if held(frame, Key.Left) {
+        set view.turn -= TURN * dt
+    }
+    if held(frame, Key.Right) {
+        set view.turn += TURN * dt
+    }
+    if held(frame, Key.Up) {
+        set view.tilt += dt
+    }
+    if held(frame, Key.Down) {
+        set view.tilt -= dt
+    }
+    if not taken(frame) {
+        if let event = frame.event {
+            if event as Event.Mouse {
+                let here = Point(x = event.x, y = event.y)
+                if event.kind == {
+                    MouseKind.Down => set app.drag = some(here)
+                    MouseKind.Drag => {
+                        if let from = app.drag {
+                            // a cell is two dots across and four down
+                            set view.turn += (f64(here.x - from.x) * 2.0) / view.radius
+                            set view.tilt += (f64(here.y - from.y) * 4.0) / view.radius
+                        }
+                        set app.drag = some(here)
+                    }
+                    MouseKind.Up => set app.drag = none
+                    else         => {}
+                }
+            }
+        }
+    }
+    set view.tilt = clamp(view.tilt, -1.3, 1.3)
+}
+
+// Four times a second each region adds a latency: its usual one with some noise, or several times that while it is
+// the one slowed down. Now and then another region slows down for a few seconds.
+fn sample(session: *mut mem::Allocator, app: *mut App, dt: f64) {
+    for mut region in &mut app.regions {
+        let target = if region.samples.len() > 0 then region.samples[region.samples.len() - 1] else region.latency.pos
+        step(&mut region.latency, target, dt, freq = 6.0)
+    }
+    if app.clock < app.sample_at then return
+    set app.sample_at = app.clock + 0.25
+    if let incident = app.incident {
+        if app.clock > incident.until {
+            set app.incident = none
+        }
+    } else if (app.clock > 4.0) and (random(mut app) < 0.035) {
+        let region       = min(int(random(mut app) * f64(PLACES.len())), PLACES.len() - 1)
+        set app.incident = some(Incident(region = region, until = app.clock + 3.0 + (random(mut app) * 3.0)))
+    }
+    for i, place in PLACES {
+        let slowed  = if let incident = app.incident then incident.region == i else false
+        let noise   = 1.0 + ((random(mut app) - 0.5) * 0.3) + (if random(mut app) < 0.04 then 0.6 else 0.0)
+        let latency = place.base * noise * (if slowed then 3.2 + random(mut app) else 1.0)
+        let mut samples = &mut app.regions[i].samples
+        if samples.len() >= SAMPLES {
+            mut samples.remove_at(0)
+        }
+        // never grows past its first size: one went out above when it was full
+        mut samples.push(mut session, latency)
+    }
+}
+
+// a number from 0 to 1, the next of a sequence that is the same each run
+fn random(app: *mut App) -> f64 {
+    set app.random = wrapping_add(wrapping_mul(app.random, 1664525), 1013904223)
+    return f64(app.random) / 4294967296.0
+}
+
+fn route_latency(app: *App, route: Route) -> f64 {
+    return (app.regions[route.source].latency.pos + app.regions[route.target].latency.pos) / 2.0
+}
+
+fn latency_color(latency: f64) -> u32 {
+    if latency >= RED_AT then return CORAL
+    if latency >= AMBER_AT then return AMBER
+    return LEAF
+}
+
+// ---- the globe ----
+
+// The sea as a few dim dots, its rim, and the land: a dot every few degrees, closer together where the map is
+// wider, brighter where it faces the viewer.
+fn globe(canvas: *mut Canvas, view: View) {
+    let sea = Style().fg(SEA)
+    let mut latitude = -80.0
+    while latitude <= 80.0 {
+        let mut longitude = -180.0
+        while longitude < 180.0 {
+            let spot = locate(view, latitude, longitude, 1.0)
+            if (spot.facing > 0.0) and not is_land(latitude, longitude) {
+                dot(mut canvas, spot, sea)
+            }
+            set longitude += 10.0
+        }
+        set latitude += 10.0
+    }
+    let rim = Style().fg(RIM)
+    let mut angle = 0.0
+    while angle < 360.0 {
+        let spot = Spot(
+            x      = view.center_x + (cos(angle * RADIANS) * view.radius),
+            y      = view.center_y + (sin(angle * RADIANS) * view.radius),
+            facing = 1.0,
+        )
+        dot(mut canvas, spot, rim)
+        set angle += 1.5
+    }
+    let grain = max(1.4, 105.0 / view.radius)
+    let mut land_latitude = -88.0
+    while land_latitude <= 88.0 {
+        let step = min(30.0, grain / max(0.05, cos(land_latitude * RADIANS)))
+        let mut longitude = -180.0
+        while longitude < 180.0 {
+            if is_land(land_latitude, longitude) {
+                let spot = locate(view, land_latitude, longitude, 1.0)
+                if spot.facing > 0.0 {
+                    dot(mut canvas, spot, Style().fg(shade(110, 235, 185, spot.facing)))
+                }
+            }
+            set longitude += step
+        }
+        set land_latitude += grain
+    }
+}
+
+fn is_land(latitude: f64, longitude: f64) -> bool {
+    let band = LAND[clamp(int(floor((90.0 - latitude) / 10.0)), 0, 17)]
+    for i in 0..(band.len() / 2) {
+        if (longitude >= band[2 * i]) and (longitude <= band[(2 * i) + 1]) then return true
+    }
+    return false
+}
+
+fn locate(view: View, latitude: f64, longitude: f64, height: f64) -> Spot {
+    let level = cos(latitude * RADIANS)
+    return project(
+        view,
+        Vec3(x = level * sin(longitude * RADIANS), y = sin(latitude * RADIANS), z = level * cos(longitude * RADIANS)),
+        height,
+    )
+}
+
+// a point of the unit sphere turned with the globe, tipped, and put on the canvas, height times out from the middle
+fn project(view: View, point: Vec3, height: f64) -> Spot {
+    let across = ((point.x * cos(view.turn)) + (point.z * sin(view.turn))) * height
+    let depth  = ((point.z * cos(view.turn)) - (point.x * sin(view.turn))) * height
+    let up     = point.y * height
+    return Spot(
+        x      = view.center_x + (across * view.radius),
+        y      = view.center_y - (((up * cos(view.tilt)) - (depth * sin(view.tilt))) * view.radius),
+        facing = (up * sin(view.tilt)) + (depth * cos(view.tilt)),
+    )
+}
+
+fn dot(canvas: *mut Canvas, spot: Spot, style: Style) { plot(mut canvas, int(spot.x), int(spot.y), style = style) }
+
+fn shade(red: int, green: int, blue: int, light: f64) -> u32 {
+    let share = 0.45 + (0.55 * clamp(light, 0.0, 1.0))
+    return tui::rgb(int(round(f64(red) * share)), int(round(f64(green) * share)), int(round(f64(blue) * share)))
+}
+
+// A request on its way: a stretch of the great circle between two places, lifted off the ground, its head white
+// and its tail fading in color behind it. Nothing is drawn ahead of the head.
+fn arc(canvas: *mut Canvas, view: View, route: Route, progress: f64, color: u32) {
+    let from  = on_sphere(PLACES[route.source])
+    let to    = on_sphere(PLACES[route.target])
+    let angle = acos(clamp((from.x * to.x) + (from.y * to.y) + (from.z * to.z), -1.0, 1.0))
+    let sine  = sin(angle)
+    if sine < 0.001 then return
+    let steps = max(8, int(round(angle * view.radius * 0.6)))
+    let head  = Style().fg(tui::rgb(255, 255, 255))
+    for i in 0..(steps + 1) {
+        let along  = f64(i) / f64(steps)
+        let behind = progress - along
+        if (behind < 0.0) or (behind > 0.45) then continue
+        let weight_from = sin((1.0 - along) * angle) / sine
+        let weight_to   = sin(along * angle) / sine
+        let point       = Vec3(
+            x = (weight_from * from.x) + (weight_to * to.x),
+            y = (weight_from * from.y) + (weight_to * to.y),
+            z = (weight_from * from.z) + (weight_to * to.z),
+        )
+        let spot = project(view, point, 1.0 + (0.22 * sin(math::PI * along)))
+        if spot.facing <= 0.0 then continue
+        dot(mut canvas, spot, if behind < 0.05 then head else Style().fg(tui::blend(color, SEA, behind * 1.6)))
+    }
+}
+
+fn on_sphere(place: Place) -> Vec3 {
+    let level = cos(place.latitude * RADIANS)
+    return Vec3(
+        x = level * sin(place.longitude * RADIANS),
+        y = sin(place.latitude * RADIANS),
+        z = level * cos(place.longitude * RADIANS),
+    )
+}
+
+// Each city that faces the viewer: a dot that pulses, in its latency's color, and its name beside it on a big
+// enough globe.
+fn cities(frame: *mut Frame, app: *App, stage: Rect) {
+    let muted = theme::colored(theme::dim())
+    for i, place in PLACES {
+        let spot = locate(app.view, place.latitude, place.longitude, 1.0)
+        if spot.facing <= 0.15 then continue
+        let column = stage.x + int(spot.x / 2.0)
+        let row    = stage.y + int(spot.y / 4.0)
+        let pulse  = (int((app.clock / 0.4) + f64(i)) % 3) == 0
+        let color  = latency_color(app.regions[i].latency.pos)
+        if (column >= (stage.x + stage.w)) or (row >= (stage.y + stage.h)) then continue
+        tui::put(mut frame, column, row, if pulse then "◉" else "●", style = Style().fg(color).bold())
+        let room = (stage.x + stage.w) - (column + 2)
+        if (app.view.radius > 40.0) and (spot.facing > 0.45) and (str_width(place.name) <= room) {
+            tui::put(mut frame, column + 2, row, place.name, style = muted)
+        }
+    }
+}
+
+// Each region's name, its latency's recent history and a gauge of it now, with the number. The history is scaled to
+// four times the region's usual latency, so a quiet region sits low and a slow one hits the top.
+fn side_panel(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, r: Rect) {
+    let muted = theme::colored(theme::dim())
+    tui::put(mut frame, r.x, r.y, "latency, last 12 s", style = muted)
+    for i, place in PLACES {
+        let y = r.y + 2 + (i * 2)
+        if y >= (r.y + r.h) then break
+        let region  = app.regions[i]
+        let latency = region.latency.pos
+        let color   = latency_color(latency)
+        tui::put(mut frame, r.x, y, place.name, style = Style().bold())
+        let number = fmt(mut allocator, "${int(round(latency))} ms")
+        tui::put(mut frame, r.x + r.w - str_width(number), y, number, style = Style().fg(color))
+        sparkline(
+            mut frame,
+            Rect(x = r.x + 14, y = y, w = r.w - 33, h = 1),
+            region.samples,
+            max_value = place.base * 4.0,
+            style     = Style().fg(color),
+        )
+        gauge(
+            mut frame,
+            Rect(x = r.x + r.w - 18, y = y, w = 10, h = 1),
+            clamp(latency / SLOWEST, 0.0, 1.0),
+            style = Style().fg(color),
+        )
+    }
+}
+
+fn labels(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
+    let area  = frame.area
+    let muted = theme::colored(theme::dim())
+    tui::put(mut frame, 2, 0, "◆ edge", style = Style().fg(LEAF).bold())
+    tui::put(mut frame, 10, 0, "requests between regions", style = muted)
+    if let incident = app.incident {
+        let warning = fmt(mut allocator, "▲ ${PLACES[incident.region].name} is slow")
+        tui::put(mut frame, area.w - str_width(warning) - 2, 0, warning, style = Style().fg(CORAL).bold())
+    }
+    let keys = [
+        "drag",
+        "turn",
+        "arrows",
+        "turn",
+        "space",
+        if app.spinning then "stop" else "spin",
+        "r",
+        "reset",
+        "q",
+        "quit",
+    ]
+    help(
+        mut frame,
+        Rect(x = 2, y = area.h - 1, w = area.w - 4, h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+}

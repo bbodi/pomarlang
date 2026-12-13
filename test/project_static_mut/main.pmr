@@ -1,0 +1,61 @@
+import "lib/state"
+import "lib/writer"
+
+#unsafe let mut local_note: Str = "local"
+
+fn report() {
+    let last = state::last orelse "-"
+    println(
+        "name=",
+        state::name,
+        " title=",
+        title(),
+        " log=",
+        len(state::log),
+        " last=",
+        last,
+        " entry=",
+        state::entry.id,
+        ":",
+        state::entry.tag,
+        " entries=",
+        len(state::entries),
+    )
+    let current_phase = state::phase
+    if current_phase as state::Phase.{
+        Start => println("phase start")
+        Run   => println("phase run ", current_phase.value)
+        Done  => println("phase done ", current_phase.value)
+    }
+}
+
+fn title() -> Str {
+    let current = state::title orelse return ""
+    return current.as_str()
+}
+
+#alloc fn main() {
+    let mut startup_memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "startup_memory")
+    let mut startup_memory       = mut startup_memory_arena.allocator()
+    #unsafe set state::title   = some(String.with_cap(&mut startup_memory, 64))
+    #unsafe set state::counts  = some(Map[Str, int].with_cap(&mut startup_memory, 8))
+    #unsafe set writer::banner = fmt(&mut startup_memory, "<", state::name, ">")
+
+    println("banner=[", writer::banner, "] local=", local_note)
+    report()
+    writer::rename(&mut startup_memory, "alpha")
+    writer::advance()
+    report()
+    writer::rename(&mut startup_memory, "beta")
+    writer::advance()
+    writer::advance()
+    report()
+    #unsafe set state::phase = state::Phase.Done("fin")
+    report()
+    writer::advance()
+    report()
+    #unsafe set local_note = state::name
+    let counts = state::counts orelse panic("main made the counts")
+    println("local=", local_note, " counts a=", get(counts, "alpha") orelse -1, " b=", get(counts, "beta") orelse -1)
+    println("entries ", state::entries[0].tag, " ", state::entries[1].id)
+}

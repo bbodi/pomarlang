@@ -1,0 +1,27 @@
+// Interpolation writes directly to text consumers; stored strings name their allocator.
+struct P { x: int, y: int }
+#impl(core::fmt) fn format(point: P, w: *mut Writer) { write(mut w, "P${point.x},${point.y}") }
+fn greet(allocator: *mut mem::Allocator, who: Str) -> String { return fmt(mut allocator, "hello ${who}") }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let number = 42
+    let name   = "bob"
+    println("hello ${name}, n = ${number}, sum ${1 + 2}")                              // a print splices the pieces in
+    let text = fmt(&mut memory, "took ${Fixed.from(1.25, 1)}ms id ${Hex.from(255)}")   // a String
+    println(text, " ", text.len())
+    println("${number}", " ", fmt(&mut memory, "${number}").len())
+    println("nested ${fmt(&mut memory, "<${number}>")} and ${fmt(&mut memory, "inner ${name}")}")
+    println("escaped \${n} and $n and ${"$"}")
+    assert(number == 42, "n is ${number}")
+    println(P(x = 1, y = 2), " ", "${P(x = 3, y = 4)}", " ", greet(&mut memory, name))
+    let parts = ["a", "b"]
+    println("map ${parts[0]}${parts[1]} ${if number > 1 then "big" else "small"}")
+    println("""raw ${n}""")
+    let long_text = fmt(
+        &mut memory,
+        "${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}${number}",
+    )
+    println(long_text.len())
+}

@@ -1,0 +1,286 @@
+// The compiler as a library (tools/pomarc): load test/lib/fixture.pmr, check it, and ask what an
+// editor asks: hover, definition, references, the names in scope, the members after a dot, format, and the
+// top-level declaration around a place.
+import "../../tools/pomarc/pomarc"
+
+let FIXTURE     = "test/lib/fixture.pmr"
+let AROUND      = "test/lib/around.pmr"   // only an overlay; its top-level let _ is the one check error
+let AROUND_TEXT = """
+struct Point { x: int, y: int }
+
+fn Point.zero() -> Point { return Point(x = 0, y = 0) }
+#impl(op::add) fn add(a: Point, b: Point) -> Point {
+    return Point(x = a.x + b.x, y = a.y + b.y)
+}
+
+// between
+let ORIGIN = Point.zero()
+fn main() {
+    let sum = ORIGIN + Point.zero()
+    println(sum.x)
+}
+fn discard(_: int) { let _ = _ }
+let _ = 1
+"""
+
+fn offset_of(text: Str, needle: Str, skip: int) -> int {
+    let found = text.index_of(needle) orelse panic("no ", needle, " in the fixture")
+    return found + skip
+}
+
+// line:col of a span in the fixture, or the file's name for another file
+fn place(allocator: *mut mem::Allocator, file: pomarc::File, maybe_span: ?pomarc::Span) -> String {
+    let span = maybe_span orelse return fmt(mut allocator, "nowhere")
+    if span.file != file then return fmt(mut allocator, span.file.module().name())
+    let text = file.text()
+    let mut line = 1
+    let mut col  = 1
+    for i in 0..span.off {
+        if text.as_bytes()[i] == c'\n' {
+            set line += 1
+            set col = 1
+        } else {
+            set col += 1
+        }
+    }
+    return fmt(mut allocator, line, ":", col)
+}
+
+// the type a check gave the node at off, as written; "" for none
+fn type_text(file: pomarc::File, off: int) -> Str {
+    let node = file.node_at(off) orelse return ""
+    let type = node.type()       orelse return ""
+    return type.text()
+}
+
+fn hover(allocator: *mut mem::Allocator, file: pomarc::File, what: Str, off: int) {
+    let declaration = file.decl_at(off)
+    let sig         = fmt(mut allocator, if let found = declaration then found.signature() else "")
+    println(
+        what,
+        ": type ",
+        type_text(file, off),
+        ", [",
+        sig,
+        "], defined at ",
+        place(mut allocator, file, if let found = declaration then found.span() else none),
+    )
+}
+
+fn refs(allocator: *mut mem::Allocator, file: pomarc::File, name: Str, off: int) {
+    let mut out = String.with_cap(mut allocator, 4096)
+    let declaration = file.decl_at(off) orelse panic("nothing declared at ", off)
+    for reference in declaration.refs(mut allocator) {
+        mut out.push_str(mut allocator, " ")
+        mut out.push_str(mut allocator, place(mut allocator, file, some(reference)))
+    }
+    println("refs of ", name, ":", out)
+}
+
+// the type a check gave the node at off
+fn type_at(file: pomarc::File, off: int) -> pomarc::Type {
+    let node = file.node_at(off) orelse panic("no node at ", off)
+    return node.type()           orelse panic("no type at ", off)
+}
+
+fn names(allocator: *mut mem::Allocator, decls: []pomarc::Decl) -> String {
+    let mut out = String.with_cap(mut allocator, 4096)
+    for declaration in decls {
+        if out.len() > 0 {
+            mut out.push_str(mut allocator, " ")
+        }
+        mut out.push_str(mut allocator, declaration.name())
+    }
+    return out
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut empty = Array[u8].with_cap(&mut memory, 0)
+    if let _ = pomarc::set_memory(&mut empty) {
+        panic("an empty compiler workspace was accepted")
+    } else err {
+        assert(err.bytes == 0)
+    }
+    pomarc::set_syntax_memory(&mut empty)
+    pomarc::set_std_dir("std")
+    println("load: ", pomarc::load(FIXTURE), " errors, check: ", pomarc::check(), " errors")
+    let file = pomarc::File.find(FIXTURE) orelse panic("no ", FIXTURE)
+    let text = file.text()
+
+    hover(&mut memory, file, "p.x",       offset_of(text, "point.x", 6))
+    hover(&mut memory, file, "let p",     offset_of(text, "let point", 4))
+    hover(&mut memory, file, "Point(",    offset_of(text, "Point(x", 1))
+    hover(&mut memory, file, "p.dist2()", offset_of(text, "point.dist2", 7))
+    hover(&mut memory, file, "push",      offset_of(text, "push(", 1))
+    hover(&mut memory, file, "first(",    offset_of(text, "first(&", 1))
+    hover(&mut memory, file, "path::",    offset_of(text, "path::", 1))
+    hover(&mut memory, file, "join",      offset_of(text, "join(&", 1))
+    hover(&mut memory, file, "*Point",    offset_of(text, "*Point", 2))
+    hover(&mut memory, file, "for x",     offset_of(text, ", x in", 2))
+    let field_node = file.node_at(offset_of(text, "point.x", 6)) orelse panic("no node at point.x")
+    println("p.x: the field is at ", place(&mut memory, file, field_node.def()))
+
+    let point = file.decl_at(offset_of(text, "Point(x", 1)) orelse panic("no Point")
+    let push  = file.decl_at(offset_of(text, "push(", 1))   orelse panic("no push")
+    println("doc of Point: ", point.doc())
+    println("doc of push: ", push.doc())
+
+    refs(&mut memory, file, "xs",    offset_of(text, "let mut numbers", 8))
+    refs(&mut memory, file, "dist2", offset_of(text, "fn dist2", 3))
+    refs(&mut memory, file, "first", offset_of(text, "fn first", 3))
+
+    for spot in ["println(i, \" \", x", "let first_item", "return (point.x", "return items[0]"] {
+        let decls = file.scope(&mut memory, offset_of(text, spot, 0))
+        println("in scope at ", spot, ": ", names(&mut memory, decls))
+    }
+
+    let iterator_scope = file.scope(&mut memory, offset_of(text, "in numbers", 3))
+    assert(not iterator_scope.contains_where({ decl => (decl.name() == "i") or (decl.name() == "x") }))
+
+    let point_type = type_at(file, offset_of(text, "point.dist2", 0))
+    let ms         = point_type.members(&mut memory, file)
+    println("members of ", point_type.text(), ": ", names(&mut memory, ms))
+    let xs_type    = type_at(file, offset_of(text, "&mut numbers, &mut memory, distance", 6))
+    let xs_members = xs_type.members(&mut memory, file)
+    println(
+        "members of ",
+        xs_type.text(),
+        ": more than 20 ",
+        xs_members.len() > 20,
+        ", the first ",
+        names(&mut memory, xs_members).slice(0, 5),
+    )
+    let field_count = point_type.field_count()
+    let field_type  = point_type.field_type(1) orelse panic("no type for Point's second field")
+    println("fields of Point: ", field_count, ", ", point_type.field_name(0), " ", field_type.text())
+
+    // an unsaved buffer with errors stands for the file, and the checker still answers
+    pomarc::overlay(FIXTURE, "fn main() {\n    let a = 1\n    let b: Str = a\n    let c = (a +\n}\n")
+    println("broken buffer: load ", pomarc::load(FIXTURE), " errors, check ", pomarc::check(), " errors")
+    let second_file = pomarc::File.find(FIXTURE) orelse panic("no ", FIXTURE)
+    for i in 0..pomarc::diag_count() {
+        let diag = pomarc::Diag(i)
+        println(
+            "  ",
+            if diag.kind as pomarc::DiagKind.{
+                Error   => "error"
+                Note    => "note"
+                Warning => "warning"
+            },
+            " at ",
+            place(&mut memory, second_file, diag.span),
+            "+",
+            if let span = diag.span then span.len else 0,
+            ": ",
+            pomarc::diag_msg(i),
+        )
+    }
+    hover(&mut memory, second_file, "a in the buffer", offset_of(second_file.text(), "= a", 2))
+    pomarc::overlay_drop(FIXTURE)
+
+    assert(pomarc::load("test/err/export_missing_name.pmr") == 1)
+    assert(pomarc::check() == 1)
+    assert(pomarc::diag_msg(0) == "expected string, found )")
+
+    let generic_source = """
+import "std/time"
+use time
+fn uncalled[T](arg: T, stamp: Date) -> int { return stamp.year }
+"""
+    pomarc::overlay(FIXTURE, generic_source)
+    assert(pomarc::load(FIXTURE) == 0)
+    assert(pomarc::check() == 0)
+    let generic_file = pomarc::File.find(FIXTURE) orelse panic("missing generic fixture")
+    let calendar     = generic_file.decl_at(offset_of(generic_source, "Date)", 0)) orelse panic("unresolved Date")
+    assert(calendar.name() == "Date")
+    pomarc::overlay_drop(FIXTURE)
+
+    // the errors a quick fix answers: their code, the name each is about, the compiler's edits
+    pomarc::overlay(
+        FIXTURE,
+        "struct Counter { count: int }\nfn bump(counter: *mut Counter) { set counter.count += 1 }\nfn main() {\n    let mut counter = Counter(count = 0)\n    bump(counter)\n    counter.bump()\n    println(totl)\n}\n",
+    )
+    println("coded buffer: load ", pomarc::load(FIXTURE), " errors, check ", pomarc::check(), " errors")
+    let coded_file = pomarc::File.find(FIXTURE) orelse panic("no ", FIXTURE)
+    for i in 0..pomarc::diag_count() {
+        let diag = pomarc::Diag(i)
+        let code = diag.code orelse continue
+        println("  ", code, " at ", place(&mut memory, coded_file, diag.span), " about ", diag.subject orelse "nothing")
+        for fix in pomarc::diag_fixes(&mut memory, i) {
+            println("    edit ", fix.off, "+", fix.len, ": \"", fix.text, "\"")
+        }
+    }
+    pomarc::overlay_drop(FIXTURE)
+
+    pomarc::overlay(
+        FIXTURE,
+        "fn zero(mut xs: []mut int) { for mut x in mut xs { set *x = 0 } }\nfn main() { zero([1, 2]) }\n",
+    )
+    assert(pomarc::load(FIXTURE) == 0)
+    assert(pomarc::check() == 1)
+    for i in 0..pomarc::diag_count() { assert(pomarc::diag_fixes(&mut memory, i).len() == 0) }
+    pomarc::overlay_drop(FIXTURE)
+
+    if let out = pomarc::fmt("fn  main( ) {\nlet x=1\n}\n") {
+        print("fmt:\n", out)
+    }
+    let broken = pomarc::fmt("fn main( {") orelse "none"
+    println("fmt of broken code: ", broken)
+    println("again: load ", pomarc::load(FIXTURE), " errors, check ", pomarc::check(), " errors")
+
+    // the top-level declaration around a place, and its whole extent, in a buffer no file has
+    pomarc::overlay(AROUND, AROUND_TEXT)
+    println("around: load ", pomarc::load(AROUND), " errors, check ", pomarc::check(), " errors")
+    let around = pomarc::File.find(AROUND) orelse panic("no ", AROUND)
+    check_discards(&mut memory, around)
+    for spot in ["x: int", "return Point(x = 0", "a.x + b.x", "// between", "ORIGIN =", "sum.x", "\n\n// between"] {
+        let spot_off = offset_of(AROUND_TEXT, spot, 0)
+        if let declaration = around.enclosing(spot_off) {
+            println(
+                "around ",
+                spot.replace(&mut memory, "\n", "|"),
+                ": ",
+                declaration.name(),
+                ", ",
+                extent(&mut memory, around, declaration.extent()),
+            )
+        } else {
+            println("around ", spot.replace(&mut memory, "\n", "|"), ": none")
+        }
+    }
+    let local = around.decl_at(offset_of(AROUND_TEXT, "sum =", 0)) orelse panic("no sum")
+    println("extent of the local sum: ", extent(&mut memory, around, local.extent()))
+    pomarc::overlay_drop(AROUND)
+}
+
+fn check_discards(allocator: *mut mem::Allocator, file: pomarc::File) {
+    let tokens = file.tokens(mut allocator)
+    for form in ["let _ = _", "let _ = 1"] {
+        let discard = offset_of(AROUND_TEXT, form, 4)
+        assert(file.own_word(discard) == some("_: evaluates and discards the initializer"))
+        assert(file.decl_at(discard) == none)
+        assert(file.name_key(discard) == none)
+        assert(tokens.contains_where({ token => (token.off == discard) and (token.sem == some(pomarc::Sem.Keyword)) }))
+    }
+    assert(file.decl_at(offset_of(AROUND_TEXT, "let _ = _", 8)) != none)
+    let global_discard = offset_of(AROUND_TEXT, "let _ = 1", 4)
+    assert(file.enclosing(global_discard) == none)
+    assert(not file.module().decls(mut allocator).contains_where({ decl => decl.name() == "_" }))
+    assert(not pomarc::outline(mut allocator, AROUND_TEXT).contains_where({ item => item.off == global_discard }))
+    for binding in ["let ORIGIN", "let sum"] {
+        assert(
+            file.rename_problem(offset_of(AROUND_TEXT, binding, 4), "_") ==
+                some("_ would turn this binding into a discard"),
+        )
+    }
+}
+
+// from line:col to line:col
+fn extent(allocator: *mut mem::Allocator, file: pomarc::File, maybe_span: ?pomarc::Span) -> String {
+    let span = maybe_span orelse return fmt(mut allocator, "nowhere")
+    let end  = pomarc::Span(file = span.file, off = span.off + span.len, len = 0)
+    return fmt(mut allocator, place(mut allocator, file, some(span)), " to ", place(mut allocator, file, some(end)))
+}

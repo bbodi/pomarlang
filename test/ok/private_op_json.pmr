@@ -1,0 +1,44 @@
+// A module's private json::from_json, json::to_json and iterator::iter serve the generics it calls: json::decode and json::encode,
+// also for a field, and a generic of another module that takes anything iterable.
+import "std/json"
+import "std/iterator"
+import "lib/private_op_iter_lib"
+
+struct Point   { kind: Str }
+enum Mode      { Fast, Slow }
+struct Job     { mode: Mode }
+struct Counter { limit: int }
+struct Grid    { size: int }
+
+#impl(json::from_json) fn read_point(value: *json::Value, allocator: *mut mem::Allocator) -> Point | json::Mismatch {
+    let kind = json::read[Str](value, mut allocator, "type") orelse return
+    return Point(kind = kind)
+}
+
+#impl(json::to_json) fn write_json(mode: Mode, w: *mut json::Writer) {
+    json::write(mut w, if mode == Mode.Fast then "fast" else "slow")
+}
+
+#impl(json::from_json) fn read_mode(value: *json::Value, allocator: *mut mem::Allocator) -> Mode | json::Mismatch {
+    let word = json::from_value[Str](value, mut allocator) orelse return
+    return if word == "fast" then Mode.Fast else Mode.Slow
+}
+
+#impl(op::each) fn visit(counter: *Counter, body: #block(x: int)) {
+    for i in 0..counter.limit { body(i) }
+}
+
+#impl(iterator::iter) fn as_iter(grid: *Grid) -> iterator::Iter[Counter, int] {
+    return iterator::Iter.from(Counter(limit = grid.size))
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let point = json::decode[Point](&mut memory, "{\"type\":\"dot\"}") orelse err { panic("decode failed: ", err) }
+    println(point.kind)
+    let text = json::encode(&mut memory, Job(mode = Mode.Slow))
+    let job  = json::decode[Job](&mut memory, text) orelse err { panic("decode failed: ", err) }
+    println(text, " ", job.mode == Mode.Slow)
+    println(private_op_iter_lib::gathered(&mut memory, &Grid(size = 5)))
+}

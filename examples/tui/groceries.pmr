@@ -1,0 +1,320 @@
+// A shopping list: a title badge, items of two lines with the selected one marked by a bar, fuzzy filtering with /,
+// pagination dots, adding and deleting, and status messages that fade.
+//
+//     build/pomar run examples/tui/groceries.pmr
+import "./theme"
+import "std/os"
+import "std/rand"
+import "std/tui"
+import "std/unicode"
+import "std/utf8"
+
+use tui
+
+struct Item { title: Str, desc: Str }
+
+let POOL: Array[Item] = [
+    Item(title = "Artichoke",        desc = "Spiky outside, tender heart"),
+    Item(title = "Baking flour",     desc = "Essential for bread and brownies"),
+    Item(title = "Bananas",          desc = "Ripe ones for the bread"),
+    Item(title = "Barley",           desc = "Soup's best friend"),
+    Item(title = "Bean sprouts",     desc = "Crunch for the noodles"),
+    Item(title = "Bitter melon",     desc = "An acquired taste"),
+    Item(title = "Black cod",        desc = "Miso glaze tonight"),
+    Item(title = "Blood orange",     desc = "Red inside, like a sunset"),
+    Item(title = "Brown sugar",      desc = "For the cookies, obviously"),
+    Item(title = "Cashew apple",     desc = "The fruit the nut grows on"),
+    Item(title = "Chocolate chips",  desc = "A whole bag, no questions"),
+    Item(title = "Coconut milk",     desc = "Curry base and smoothies"),
+    Item(title = "Corn",             desc = "On the cob, with butter"),
+    Item(title = "Cucumber",         desc = "Cool as one"),
+    Item(title = "Curry leaves",     desc = "Fresh, from the market"),
+    Item(title = "Dill",             desc = "For the pickles"),
+    Item(title = "Dragonfruit",      desc = "Pink and speckled"),
+    Item(title = "Dried shrimp",     desc = "A pinch of umami"),
+    Item(title = "Eggs",             desc = "A dozen, free range"),
+    Item(title = "Fish cake",        desc = "Sliced, for the ramen"),
+    Item(title = "Furikake",         desc = "On everything"),
+    Item(title = "Garlic",           desc = "Never enough"),
+    Item(title = "Gherkin",          desc = "Small and sour"),
+    Item(title = "Ginger",           desc = "Fresh root, not powder"),
+    Item(title = "Granulated sugar", desc = "The everyday kind"),
+    Item(title = "Jicama",           desc = "Crisp and sweet"),
+    Item(title = "Kohlrabi",         desc = "The alien vegetable"),
+    Item(title = "Leeks",            desc = "Wash them well"),
+    Item(title = "Mangosteen",       desc = "Queen of fruits"),
+    Item(title = "Mustard",          desc = "Dijon and wholegrain"),
+    Item(title = "Oranges",          desc = "For juice in the morning"),
+    Item(title = "Party gherkin",    desc = "The fun kind of gherkin"),
+    Item(title = "Pocky",            desc = "Strawberry, for the train"),
+    Item(title = "Quince",           desc = "Jam that takes all day"),
+    Item(title = "Sriracha",         desc = "The rooster bottle"),
+    Item(title = "Yuzu",             desc = "Zest for the ponzu"),
+]
+
+struct Note { text: Str, color: u32, shown_at: f64 }
+
+struct App {
+    items:  Array[Item],
+    sel:    int,
+    filter: String,
+    // typing the filter; with a filter set but not typing, the list shows its matches
+    typing:    bool,
+    note:      ?Note,
+    note_text: String,
+    rng:       rand::Rng,
+}
+
+let NOTE_SECS = 2.5
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory) orelse err {
+        eprintln("groceries: ", err.why)
+        return
+    }
+    let mut app = App(
+        items     = Array[Item].with_cap(&mut session_memory, 256),
+        sel       = 0,
+        filter    = String.with_cap(&mut session_memory, 40),
+        typing    = false,
+        note      = none,
+        note_text = String.with_cap(&mut session_memory, 256),
+        rng       = rand::Rng(3),
+    )
+    mut app.items.extend(&mut session_memory, POOL)
+    loop {
+        mut frame_memory_arena.free_all()
+        // only a fading note needs frames without events
+        let mut fading = false
+        if let note = app.note {
+            set fading = (os::now() - note.shown_at) < NOTE_SECS
+        }
+        let mut frame = Frame(&mut frame_memory, &mut terminal, wait = if fading then some(0.05) else none)
+        let quit = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+// the titles, for the library's filter
+fn titles(allocator: *mut mem::Allocator, items: []Item) -> Array[Str] {
+    return items.iter().map_into_array(mut allocator, { item => item.title })
+}
+
+// the items the filter lets through, as indexes into items
+fn shown_of(allocator: *mut mem::Allocator, app: *App) -> Array[int] {
+    return filtered(mut allocator, titles(mut allocator, app.items), app.filter.as_str())
+}
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    let area     = inset(frame.area, 1)
+    let shown    = shown_of(mut allocator, app)
+    let count    = len(shown)
+    let per_page = max((area.h - 6) / 3, 1)
+    // before the branch, so the filter line shows in this frame
+    if (not app.typing) and pressed(mut frame, Key.Slash) {
+        set app.typing = true
+    }
+    if app.typing {
+        let filter_area = Rect(x = area.x, y = area.y, w = area.w, h = 1)
+        let x = tui::put(mut frame, filter_area.x, filter_area.y, "Filter: ", style = theme::colored(theme::pink()))
+        if input(
+            mut frame,
+            mut allocator,
+            Rect(x = x, y = filter_area.y, w = min(filter_area.w - 8, 30), h = 1),
+            &mut app.filter,
+        ) {
+            set app.typing = false
+        }
+        if pressed(mut frame, Key.Esc) {
+            set app.typing = false
+            mut app.filter.clear()
+        }
+        // the header above was drawn for typing
+        if not app.typing {
+            again(mut frame)
+        }
+        set app.sel = 0
+    } else {
+        if pressed(mut frame, Key.Esc) {
+            mut app.filter.clear()
+        }
+        let x = tui::badge(
+            mut frame,
+            area.x,
+            area.y,
+            "Groceries",
+            style = Style().fg(theme::cream()).bg(theme::mint()).bold(),
+        )
+        if app.filter.len() > 0 {
+            tui::put(
+                mut frame,
+                x + 1,
+                area.y,
+                fmt(mut allocator, "“", app.filter.as_str(), "”"),
+                style = theme::colored(theme::dim()),
+            )
+        }
+        if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+            set app.sel -= 1
+        }
+        if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+            set app.sel += 1
+        }
+        if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) or pressed(mut frame, Key.PageDown) {
+            set app.sel += per_page
+        }
+        if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) or pressed(mut frame, Key.PageUp) {
+            set app.sel -= per_page
+        }
+        if pressed(mut frame, Key.Home) or pressed(mut frame, Key.G) {
+            set app.sel = 0
+        }
+        if pressed(mut frame, Key.End) or pressed(mut frame, Key.G, shift = true) {
+            set app.sel = count - 1
+        }
+        set app.sel = clamp(app.sel, 0, max(count - 1, 0))
+        if pressed(mut frame, Key.A) {
+            let item = POOL[rand::intn(&mut app.rng, len(POOL))]
+            if not mut app.items.try_insert_at(0, item) then panic("items full")
+            set app.sel = 0
+            mut app.filter.clear()
+            say(mut app, fmt(mut allocator, "Added ", item.title), theme::green())
+        }
+        if (count > 0) and (pressed(mut frame, Key.X) or pressed(mut frame, Key.Delete)) {
+            let item = mut app.items.remove_at(shown[app.sel])
+            say(mut app, fmt(mut allocator, "Deleted ", item.title), theme::red())
+            if app.sel >= (count - 1) {
+                set app.sel = max(count - 2, 0)
+            }
+        }
+        if (count > 0) and pressed(mut frame, Key.Enter) {
+            say(
+                mut app,
+                fmt(mut allocator, "You chose ", app.items[shown[app.sel]].title),
+                theme::pink(),
+            )
+        }
+        if pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) then return true
+    }
+    // the shown set may have changed above: count again
+    let shown   = shown_of(mut allocator, app)
+    let count   = len(shown)
+    set app.sel = clamp(app.sel, 0, max(count - 1, 0))
+    // the status line: a count, or a note fading into the background
+    let status = Rect(x = area.x, y = area.y + 2, w = area.w, h = 1)
+    let mut noted = false
+    if let note = app.note {
+        set noted = toast(
+            mut frame,
+            status,
+            note.text,
+            os::now() - note.shown_at,
+            life   = NOTE_SECS,
+            fade   = 1.0,
+            corner = Corner.TopLeft,
+            style  = Style().fg(theme::cream()).bg(note.color).bold(),
+        )
+    }
+    if not noted {
+        tui::put(
+            mut frame,
+            status.x,
+            status.y,
+            fmt(mut allocator, count, " item", if count == 1 then "" else "s"),
+            style = theme::colored(theme::dim()),
+        )
+    }
+    // the page the selection is on
+    let page  = app.sel / per_page
+    let pages = max((count + per_page) - 1, 0) / per_page
+    let from  = page * per_page
+    for k in 0..per_page {
+        let idx = from + k
+        if idx >= count then break
+        let y    = area.y + 4 + (k * 3)
+        let item = app.items[shown[idx]]
+        let row  = Rect(x = area.x, y = y, w = area.w, h = 2)
+        if clicked(mut frame, row) {
+            set app.sel = idx
+        }
+        if idx == app.sel {
+            tui::put(mut frame, area.x, y, "│", style = theme::colored(theme::orchid()))
+            tui::put(mut frame, area.x, y + 1, "│", style = theme::colored(theme::orchid()))
+            title(mut allocator, mut frame, area.x + 2, y, item.title, app.filter.as_str(), theme::pink())
+            tui::put(mut frame, area.x + 2, y + 1, item.desc, style = theme::colored(theme::orchid()))
+        } else {
+            title(mut allocator, mut frame, area.x + 2, y, item.title, app.filter.as_str(), theme::text())
+            tui::put(mut frame, area.x + 2, y + 1, item.desc, style = theme::colored(theme::dim()))
+        }
+    }
+    // pagination dots and the help line
+    let dots_y = (area.y + area.h) - 3
+    if pages > 1 {
+        paginator(
+            mut frame,
+            mut allocator,
+            Rect(x = area.x + 2, y = dots_y, w = area.w - 2, h = 1),
+            page,
+            pages,
+            style  = theme::colored(theme::faint()),
+            active = theme::colored(theme::text()),
+        )
+    }
+    let keys = if app.typing {
+        ["enter", "apply", "esc", "cancel"]
+    } else {
+        ["↑/k", "up", "↓/j", "down", "/", "filter", "a", "add", "x", "delete", "q", "quit"]
+    }
+    help(
+        mut frame,
+        Rect(x = area.x, y = (area.y + area.h) - 1, w = area.w, h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+    return false
+}
+
+// a title with the letters the filter matched underlined, picked in order as fuzzy does
+fn title(allocator: *mut mem::Allocator, frame: *mut Frame, x: int, y: int, text: Str, filter: Str, color: u32) {
+    let style = theme::colored(color)
+    let mut matched = 0
+    let mut col     = x
+    for code_point in text.chars() {
+        let hit = {
+            let mut found = false
+            if matched < filter.len() {
+                let decoded = utf8::decode(filter, matched)
+                if unicode::lower(code_point) == unicode::lower(decoded.code_point) {
+                    set found = true
+                    set matched += decoded.size
+                }
+            }
+            found
+        }
+        set col = tui::put(
+            mut frame,
+            col,
+            y,
+            utf8::to_str(mut allocator, code_point),
+            style = if hit then style.underline().bold() else style,
+        )
+    }
+}
+
+// Keep the notification in the fixed buffer made at setup.
+fn say(app: *mut App, text: Str, color: u32) {
+    mut app.note_text.clear()
+    if not mut app.note_text.try_push_str(text.slice(0, min(text.len(), app.note_text.cap()))) {
+        panic("note_text full")
+    }
+    set app.note = some(Note(text = app.note_text.as_str(), color = color, shown_at = os::now()))
+}

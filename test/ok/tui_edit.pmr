@@ -1,0 +1,393 @@
+// std/tui text areas on a headless terminal: wrapping at words, line numbers, undo and redo; the log view
+import "std/tui"
+import "std/utf8"
+
+fn screen(allocator: *mut mem::Allocator, terminal: *tui::Terminal) {
+    println("+------------+")
+    println(tui::dump(terminal, mut allocator))
+    println("+------------+")
+}
+
+// where the last show put the cursor: row;column, 1-based
+fn cursor_of(terminal: *tui::Terminal) -> Str {
+    let out = tui::output(terminal)
+    let mut last_escape = out.find_last("\x1b[") orelse -1
+    // past the modes set after the move: the cursor shown, the frame's end
+    while (last_escape >= 0) and (out.slice(last_escape, out.len())).starts_with("\x1b[?") {
+        set last_escape = out.slice(0, last_escape).find_last("\x1b[") orelse -1
+    }
+    if last_escape < 0 then return "none"
+    let rest = out.slice(last_escape + 2, out.len())
+    return rest.slice(0, rest.index_of("H") orelse 0)
+}
+
+// the events in keys: an escape sequence, a character or a byte of its own
+fn events(allocator: *mut mem::Allocator, keys: Str) -> Array[Str] {
+    let mut out    = Array[Str].with_cap(mut allocator, keys.len() + 1)
+    let mut offset = 0
+    while offset < keys.len() {
+        let mut end = offset + 1
+        if keys.as_bytes()[offset] == 27 {
+            if (end < keys.len()) and (keys.as_bytes()[end] == c'[') {
+                set end += 1
+                while (end < keys.len()) and ((keys.as_bytes()[end] < 0x40) or (keys.as_bytes()[end] > 0x7E)) {
+                    set end += 1
+                }
+                set end += 1
+                // a paste is one event, up to its end
+                if keys.slice(offset, end) == "\x1b[200~" {
+                    set end = (offset +
+                        ((keys.slice(offset, keys.len())).index_of("\x1b[201~") orelse (keys.len() - offset))) +
+                        6
+                }
+            }
+        } else if keys.as_bytes()[offset] >= 0xC0 {
+            set end = offset + utf8::decode(keys, offset).size
+        }
+        mut out.push(mut allocator, keys.slice(offset, min(end, keys.len())))
+        set offset = end
+    }
+    return out
+}
+
+struct App {
+    text:    String,
+    other:   String,
+    words:   bool,
+    numbers: bool,
+    changed: int,
+    log:     tui::Log,
+    view:    tui::LogState,
+}
+
+fn App(allocator: *mut mem::Allocator, cap: int) -> App {
+    return App.with_fields(
+        text    = String.with_cap(mut allocator, cap),
+        other   = String.with_cap(mut allocator, 32),
+        words   = false,
+        numbers = false,
+        changed = 0,
+        log     = tui::Log(mut allocator, 5),
+        view    = tui::LogState(),
+    )
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
+    let rows = tui::rows(mut allocator, frame.area, [tui::Size.Fill(1), tui::Size.Len(1)])
+    if tui::textarea(
+        mut frame,
+        mut allocator,
+        rows[0],
+        &mut a.text,
+        hint    = "type here",
+        numbers = a.numbers,
+        words   = a.words,
+    ) {
+        set a.changed += 1
+    }
+    tui::input(mut frame, mut allocator, rows[1], &mut a.other, hint = "other")
+}
+
+// keys fed one event at a time, each drawn in two frames as a program would; each frame's memory goes after its show
+fn run(allocator: *mut mem::Allocator, frames: *mut mem::Arena, terminal: *mut tui::Terminal, a: *mut App, keys: Str) {
+    if keys.len() == 0 {
+        app_frame(mut frames, mut terminal, mut a)
+    }
+    for k in events(mut allocator, keys) {
+        tui::feed(mut terminal, k)
+        app_frame(mut frames, mut terminal, mut a)
+        app_frame(mut frames, mut terminal, mut a)
+    }
+}
+
+fn app_frame(frames: *mut mem::Arena, terminal: *mut tui::Terminal, a: *mut App) {
+    let mut frame_memory = mut frames.allocator()
+    let mut frame        = tui::Frame(&mut frame_memory, mut terminal)
+    draw(&mut frame_memory, &mut frame, mut a)
+    tui::show(&mut frame)
+    mut frames.free_all()
+}
+
+fn shown(allocator: *mut mem::Allocator, text: Str) -> Str {
+    let mut out = String.with_cap(mut allocator, text.len() * 6)
+    for byte in text.as_bytes() {
+        if (byte < 32) or (byte == 127) {
+            mut out.push_str(mut allocator, fmt(mut allocator, "<", byte, ">"))
+        } else {
+            mut out.push(mut allocator, byte)
+        }
+    }
+    return out.as_str()
+}
+
+fn wrapping(allocator: *mut mem::Allocator, frames: *mut mem::Arena) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 7, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator, 200)
+    let text = "the quick brown fox jumps over the lazy dog"
+    mut a.text.push_str(mut allocator, text)
+    println(">>> wrapped anywhere")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    screen(mut allocator, &terminal)
+    println("cursor ", cursor_of(&terminal))
+    println(">>> wrapped at words; the spaces stay at the end of their row")
+    set a.words = true
+    run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    screen(mut allocator, &terminal)
+    println("cursor ", cursor_of(&terminal))
+    println(">>> up and down walk the rows, home and end stop at the row's edges")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[A")
+    println("up: ", cursor_of(&terminal))
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[A\x1b[A")
+    println("up up: ", cursor_of(&terminal))
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[F")
+    println("end: ", cursor_of(&terminal))
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[H")
+    println("home: ", cursor_of(&terminal))
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[B\x1b[B\x1b[F")
+    println("down down end: ", cursor_of(&terminal))
+    tui::close(own terminal)
+}
+
+// a row that is exactly full, with and without words: the cursor after it is on the next row
+// each case's terminal and frame live in frames, emptied after the case
+fn full_rows(frames: *mut mem::Arena) {
+    for words in [false, true] {
+        println(">>> words ", words)
+        for text in ["abcd", "abcd efgh", "abcd ", "abcd  ef", "abcdefghijklmnop", "ab\ncd", "abcd\nx"] {
+            let mut case_memory = mut frames.allocator()
+            // a new terminal each time puts the cursor at the end of the text
+            let own terminal = tui::Terminal.headless(&mut case_memory, 12, 5, max_width = 80, max_height = 32)
+            let mut row_text = String.with_cap(&mut case_memory, 40)
+            mut row_text.push_str(&mut case_memory, text)
+            // a narrow area: 4 cells
+            let mut frame = tui::Frame(&mut case_memory, &mut terminal)
+            tui::textarea(
+                &mut frame,
+                &mut case_memory,
+                tui::Rect(x = 0, y = 0, w = 4, h = 4),
+                &mut row_text,
+                words = words,
+            )
+            tui::show(&mut frame)
+            println("[", shown(&mut case_memory, text), "]  cursor ", cursor_of(&terminal))
+            println(tui::dump(&terminal, &mut case_memory))
+            tui::close(own terminal)
+            mut frames.free_all()
+        }
+    }
+}
+
+fn gutter(allocator: *mut mem::Allocator, frames: *mut mem::Arena) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 6, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator, 300)
+    set a.numbers = true
+    set a.words   = true
+    run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(">>> an empty area has its line 1")
+    screen(mut allocator, &terminal)
+    tui::close(own terminal)
+    println(">>> a wrapped line has its number once; the cursor is at the end")
+    let own second_terminal = tui::Terminal.headless(mut allocator, 12, 6, max_width = 80, max_height = 32)
+    for line in ["one", "two two two two two", "three", "", "five"] {
+        mut a.text.push_str(mut allocator, line)
+        mut a.text.push(mut allocator, c'\n')
+    }
+    mut a.text.push_str(mut allocator, "six")
+    run(mut allocator, mut frames, &mut second_terminal, &mut a, "")
+    screen(mut allocator, &second_terminal)
+    println("cursor ", cursor_of(&second_terminal))
+    tui::close(own second_terminal)
+    println(">>> more lines: the numbers get wider and the text scrolls")
+    let own third_terminal = tui::Terminal.headless(mut allocator, 12, 6, max_width = 80, max_height = 32)
+    for i in 7..13 { mut a.text.push_str(mut allocator, fmt(mut allocator, "\nl", i)) }
+    run(mut allocator, mut frames, &mut third_terminal, &mut a, "")
+    screen(mut allocator, &third_terminal)
+    println("cursor ", cursor_of(&third_terminal))
+    run(mut allocator, mut frames, &mut third_terminal, &mut a, "\x1b[<0;6;3M")
+    println("click: ", cursor_of(&third_terminal))
+    run(mut allocator, mut frames, &mut third_terminal, &mut a, "\x1b[H\x1b[A")
+    println("up from there: ", cursor_of(&third_terminal))
+    tui::close(own third_terminal)
+}
+
+fn undo(allocator: *mut mem::Allocator, frames: *mut mem::Arena) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 4, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator, 400)
+    run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(">>> typing in words: one undo takes back a word")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "hello world")
+    println("[", a.text.as_str(), "]")
+    for k in ["\x1a", "\x1a", "\x1a", "\x19", "\x19", "\x19"] {
+        run(mut allocator, mut frames, &mut terminal, &mut a, k)
+        println(shown(mut allocator, k), " [", a.text.as_str(), "] cursor ", cursor_of(&terminal))
+    }
+    println(">>> a new edit drops what was left to redo")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a\x1a")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "x")
+    println("[", a.text.as_str(), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x19")
+    println("redo: [", a.text.as_str(), "]")
+    println(">>> deletes, line breaks and kills come back")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\r\x7f\x7f\x1b[D\x1b[3~\x0b")
+    println("[", shown(mut allocator, a.text.as_str()), "]")
+    for i in 0..9 {
+        run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+        println("undo: [", shown(mut allocator, a.text.as_str()), "] cursor ", cursor_of(&terminal))
+    }
+    println(">>> pasted text is one edit")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[200~one\ntwo\x1b[201~")
+    println("[", shown(mut allocator, a.text.as_str()), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+    println("undo: [", shown(mut allocator, a.text.as_str()), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x19")
+    println("redo: [", shown(mut allocator, a.text.as_str()), "]")
+    println(">>> multi-byte text")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "é漢\x7f")
+    println("[", a.text.as_str(), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+    println("undo: [", a.text.as_str(), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+    println("undo: [", a.text.as_str(), "]")
+    tui::close(own terminal)
+}
+
+fn undo_reset(allocator: *mut mem::Allocator, frames: *mut mem::Arena) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 4, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator, 400)
+    run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "abc")
+    println(">>> the focus moves to another widget and back: the history is gone")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\t")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "zz")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\t")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+    println("[", a.text.as_str(), "] other [", a.other.as_str(), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "d")
+    println(">>> the program changes the text itself: the history no longer fits")
+    mut a.text.clear()
+    mut a.text.push_str(mut allocator, "something new")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a")
+    println("[", a.text.as_str(), "]")
+    run(mut allocator, mut frames, &mut terminal, &mut a, "!\x1a")
+    println("[", a.text.as_str(), "]")
+    println(">>> the history is bounded: 128 edits")
+    mut a.text.clear()
+    run(mut allocator, mut frames, &mut terminal, &mut a, "\x15")
+    for i in 0..150 { run(mut allocator, mut frames, &mut terminal, &mut a, "\r") }
+    let mut lines = 0
+    for byte in a.text.as_str().as_bytes() {
+        if byte == c'\n' {
+            set lines += 1
+        }
+    }
+    println("breaks ", lines)
+    for i in 0..200 { run(mut allocator, mut frames, &mut terminal, &mut a, "\x1a") }
+    set lines = 0
+    for byte in a.text.as_str().as_bytes() {
+        if byte == c'\n' {
+            set lines += 1
+        }
+    }
+    println("after undoing all there is: breaks ", lines)
+    tui::close(own terminal)
+}
+
+// ---- the log ----
+
+fn log_draw(frame: *mut tui::Frame, a: *mut App) {
+    let r = tui::Rect(x = 0, y = 0, w = 12, h = 3)
+    tui::log_view(mut frame, r, &a.log, &mut a.view)
+}
+
+// a line made in an arena that then dies: the log keeps its own copy
+fn add_line(lines: *mut mem::Arena, a: *mut App, line_number: int) {
+    let mut allocator = mut lines.allocator()
+    let line = fmt(&mut allocator, "line ", line_number)
+    mut a.log.push(line)
+    mut lines.free_all()
+}
+
+fn log_run(allocator: *mut mem::Allocator, frames: *mut mem::Arena, terminal: *mut tui::Terminal, a: *mut App, keys: Str) {
+    if keys.len() == 0 {
+        log_frame(mut frames, mut terminal, mut a)
+    }
+    for k in events(mut allocator, keys) {
+        tui::feed(mut terminal, k)
+        log_frame(mut frames, mut terminal, mut a)
+    }
+}
+
+fn log_frame(frames: *mut mem::Arena, terminal: *mut tui::Terminal, a: *mut App) {
+    let mut frame_memory = mut frames.allocator()
+    let mut frame        = tui::Frame(&mut frame_memory, mut terminal)
+    log_draw(&mut frame, mut a)
+    tui::show(&mut frame)
+    mut frames.free_all()
+}
+
+fn log_state(allocator: *mut mem::Allocator, a: *App) -> Str {
+    return fmt(mut allocator, "lines ", a.log.len(), " top ", a.view.top, " follow ", a.view.follow)
+}
+
+fn log(allocator: *mut mem::Allocator, frames: *mut mem::Arena, lines: *mut mem::Arena) {
+    let own terminal = tui::Terminal.headless(mut allocator, 12, 3, max_width = 80, max_height = 32)
+    let mut a        = App(mut allocator, 10)
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    for i in 1..3 { add_line(mut lines, &mut a, i) }
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(log_state(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    println(">>> at the end it follows")
+    for i in 3..7 { add_line(mut lines, &mut a, i) }
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(log_state(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    println(">>> the ring keeps 5 lines")
+    for i in 7..9 { add_line(mut lines, &mut a, i) }
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(log_state(mut allocator, &a), " first [", a.log.get(0), "] last [", a.log.get(4), "]")
+    screen(mut allocator, &terminal)
+    println(">>> up stops following: new lines come, the view stays on its lines")
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "k")
+    println(log_state(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    for i in 9..11 { add_line(mut lines, &mut a, i) }
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(log_state(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    println(">>> the end follows again")
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[F")
+    println(log_state(mut allocator, &a))
+    add_line(mut lines, &mut a, 11)
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println(log_state(mut allocator, &a))
+    screen(mut allocator, &terminal)
+    println(">>> the wheel up and down")
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[<64;2;2M")
+    println(log_state(mut allocator, &a))
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "\x1b[<65;2;2M")
+    println(log_state(mut allocator, &a))
+    mut a.log.clear()
+    log_run(mut allocator, mut frames, &mut terminal, &mut a, "")
+    println("cleared: ", log_state(mut allocator, &a))
+    tui::close(own terminal)
+}
+
+// each part is a session of its own: its terminals and app in memory, emptied after it, and its frames in frames
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(4 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut frames       = #alloc mem::Arena.create(2 * mem::MB, name = "frames")
+    let mut lines_arena  = #alloc mem::Arena.create(64 * mem::KB, name = "lines")
+
+    wrapping(&mut memory, &mut frames)
+    mut memory_arena.free_all()
+    full_rows(&mut frames)
+    gutter(&mut memory, &mut frames)
+    mut memory_arena.free_all()
+    undo(&mut memory, &mut frames)
+    mut memory_arena.free_all()
+    undo_reset(&mut memory, &mut frames)
+    mut memory_arena.free_all()
+    log(&mut memory, &mut frames, &mut lines_arena)
+}

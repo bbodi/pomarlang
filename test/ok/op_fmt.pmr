@@ -1,0 +1,26 @@
+// a struct or enum prints through its core::fmt, which writes into the Writer it is given
+struct Point { x: int, y: int }
+#impl(core::fmt) fn format(point: Point, w: *mut Writer) {
+    put_str(mut w, "(")
+    write(mut w, point.x)
+    put_str(mut w, ", ")
+    write(mut w, point.y)
+    put_str(mut w, ")")
+}
+enum Shape { Dot, Box { w: int, h: int } }
+#impl(core::fmt) fn format(shape: Shape, w: *mut Writer) {
+    if shape as Shape.Box {
+        put_str(mut w, "box")
+        return
+    }
+    put_str(mut w, "dot")
+}
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let point = Point(x = 1, y = -2)
+    println(point, " and ", Shape.Box(w = 1, h = 2))
+    let text = fmt(&mut memory, "[", Shape.Dot, "]")
+    println(text, " ", point)
+}

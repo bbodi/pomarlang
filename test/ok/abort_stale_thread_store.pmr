@@ -1,0 +1,25 @@
+// A worker stores a pointer into its arena in a local of the main thread; after the main thread
+// resets that arena, its read traps and names the worker's line.
+import "std/thread"
+
+struct Out { name: Str }
+struct Job { names: *mut mem::Arena, out: *mut Out }
+
+fn work(job: *mut Job) -> int {
+    let mut names = mut job.names.allocator()
+    let text         = fmt(&mut names, "from worker")
+    let length       = #unsafe mem::new(&mut names, text.len())   // a local pointer: its record ends with the worker
+    set job.out.name = text.as_str()
+    return *length
+}
+
+#alloc fn main() {
+    let mut names_arena = #alloc mem::Arena.create(64 * mem::KB, name = "worker names")
+    let mut result      = Out(name = "")
+    let mut job         = Job(names = &mut names_arena, out = &mut result)
+    let own worker      = #alloc thread::spawn(work, &mut job)
+    println(thread::join(own worker))
+    println(result.name)
+    mut names_arena.free_all()
+    println(result.name)
+}

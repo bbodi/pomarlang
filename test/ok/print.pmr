@@ -1,0 +1,55 @@
+// print, println, eprintln, fmt and panic take values and print them one after another
+struct V2 { x: f64, y: f64 }
+#impl(core::fmt) fn format(vector: V2, w: *mut Writer) {
+    put_str(mut w, "(")
+    write(mut w, vector.x)
+    put_str(mut w, ", ")
+    write(mut w, vector.y)
+    put_str(mut w, ")")
+}
+enum Color { Red, Green }
+error NotFound
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let number        = 42
+    let small: u8     = 200
+    let negative: i32 = -7
+    let big: u64      = 18446744073709551615
+    println("hello ", number, " and ", 1 + 2, "!")
+    println()
+    print("no", " newline")
+    println()
+    println(
+        3.5,
+        " ",
+        0.1,
+        " ",
+        1e22,
+        " ",
+        Fixed.from(3.14159, 2),
+        " ",
+        Fixed.from(2.0, 0),
+        " ",
+        true,
+        " ",
+        small,
+        " ",
+        negative,
+        " ",
+        big,
+    )
+    println(Hex.from(255), " ", Hex.from(small), " ", Hex.from(big), " ", Hex.from(-1))
+    let tenth: f32 = 0.1
+    println(tenth, " ", Fixed.from(tenth, 3))
+    let text = fmt(&mut memory, "v = ", V2(x = 1.5, y = -2.0), " color ", Color.Green, " ", NotFound)
+    println(text, " len ", text.len())
+    let mut long = String.with_cap(&mut memory, 8)
+    push_str(&mut long, &mut memory, "abcdefgh")
+    println(fmt(&mut memory, long, long, long, long, long, long, long, long, long, long, long, long, long).len())   // grew past 64
+    let braces = fmt(&mut memory, "{} {{}} ", number)                                                               // braces mean nothing
+    println(braces)
+    let blank = fmt(&mut memory)
+    println(blank.len(), " ", fmt(&mut memory, "x").len())
+}

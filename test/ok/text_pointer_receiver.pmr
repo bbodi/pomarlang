@@ -1,0 +1,76 @@
+// a *Str, *mut Str, *String or *mut String receiver reaches every text function, std or builtin, as len and slice do
+struct Point { x: int }
+
+fn doubled(point: Point) -> int { return point.x * 2 }
+
+fn show(text: *Str) {
+    let bytes = text.as_bytes()
+    println(text.len(), " [", text.slice(0, 2), "] [", text.trim(), "] ", text.is_empty(), " ", bytes.len(), " ", text.parse_int() orelse -1, " ", text.ptr() == text.as_bytes().ptr)
+}
+
+fn show_mut(text: *mut Str) {
+    let bytes = text.as_bytes()
+    println(text.len(), " [", text.slice(0, 2), "] [", text.trim(), "] ", text.is_empty(), " ", bytes.len(), " ", text.parse_int() orelse -1, " ", text.ptr() == text.as_bytes().ptr)
+}
+
+fn show_string(text: *String) {
+    let bytes = text.as_bytes()
+    println(text.len(), " [", text.slice(0, 2), "] [", text.trim(), "] ", text.is_empty(), " ", bytes.len(), " ", text.parse_int() orelse -1, " ", text.ptr() == text.as_bytes().ptr)
+}
+
+fn show_string_mut(text: *mut String) {
+    let bytes = text.as_bytes()
+    println(text.len(), " [", text.slice(0, 2), "] [", text.trim(), "] ", text.is_empty(), " ", bytes.len(), " ", text.parse_int() orelse -1, " ", text.ptr() == text.as_bytes().ptr)
+}
+
+// starts_with, ends_with, index_of and equal on each pointer receiver; the pointer also goes in as the argument
+fn search(text: *Str, part: Str) {
+    println(text.starts_with(part), " ", text.ends_with(part), " ", text.index_of(part) orelse -1, " ", text.equal(part), " ", part.equal(text))
+}
+
+fn search_mut(text: *mut Str, part: Str) {
+    println(text.starts_with(part), " ", text.ends_with(part), " ", text.index_of(part) orelse -1, " ", text.equal(part), " ", part.equal(text))
+}
+
+fn search_string(text: *String, part: Str) {
+    println(text.starts_with(part), " ", text.ends_with(part), " ", text.index_of(part) orelse -1, " ", text.equal(part), " ", part.equal(text), " ", equal(text, part))
+}
+
+fn search_string_mut(text: *mut String, part: Str) {
+    println(text.starts_with(part), " ", text.ends_with(part), " ", text.index_of(part) orelse -1, " ", text.equal(part), " ", part.equal(text), " ", equal(text, part))
+}
+
+fn parsed(text: *Str) {
+    if let number = text.parse_int() {
+        println(text.len(), " ", number)
+    } else {
+        println(text.len(), " none")
+    }
+}
+
+fn through(point: *Point) -> int { return point.doubled() }
+
+#alloc fn main() {
+    let mut arena       = #alloc mem::Arena.create(4096, name = "main")
+    let mut allocator   = mut arena.allocator()
+    let mut number: Str = " 42 "
+    show(&number)
+    show_mut(&mut number)
+    let mut owned = fmt(&mut allocator, "17")
+    show_string(&owned)
+    show_string_mut(&mut owned)
+    let point = Point(x = 21)
+    println(through(&point))
+    search(&number, " 4")
+    search_mut(&mut number, " 42 ")
+    search_string(&owned, "7")
+    search_string_mut(&mut owned, "17")
+    search(&number, "")
+    search_string(&owned, "x")
+    let empty: Str  = ""
+    let zero: Str   = "-0"
+    let spaced: Str = " 4"
+    parsed(&empty)
+    parsed(&zero)
+    parsed(&spaced)
+}

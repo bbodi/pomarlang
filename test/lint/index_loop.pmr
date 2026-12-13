@@ -1,0 +1,60 @@
+// for i in 0..xs.len() that uses i only as xs[i] gets a warning naming the element loop; test/run.sh compares with index_loop.expected
+struct Cell  { n: int }
+struct Model { cells: Array[Cell] }
+struct App   { model: Model, logins: Array[int] }
+
+fn launch(c: *mut Cell, logins: *Array[int]) { set c.n += logins.len() }
+fn collect(a: *mut App, i: int) { set a.model.cells[i].n = i }
+fn show(x: int) { println(x) }
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut allocator = mut arena.allocator()
+    let mut a         = App(
+        model  = Model(cells = Array[Cell].with_cap(&mut allocator, 4)),
+        logins = Array[int].with_cap(&mut allocator, 4),
+    )
+    mut a.model.cells.push(&mut allocator, Cell(n = 1))
+    mut a.model.cells.push(&mut allocator, Cell(n = 2))
+    mut a.logins.push(&mut allocator, 7)
+    let mut xs = Array[int].with_cap(&mut allocator, 8)
+    mut xs.push(&mut allocator, 3)
+    mut xs.push(&mut allocator, 4)
+    let ys = xs
+
+    for i in 0..xs.len() { show(xs[i]) }                                           // W1 for x in &xs
+    for i in 0..xs.len() { set xs[i] += 1 }                                        // W2 for mut x in &mut xs
+    for i in 0..a.model.cells.len() { launch(&mut a.model.cells[i], &a.logins) }   // W3
+    for i in 0..a.model.cells.len() { show(a.model.cells[i].n) }                   // W4
+    for i in 0..xs.len() { show(xs[i] + i) }                                       // quiet: i as a number
+    for i in 0..xs.len() { set xs[i] = i * 2 }                                     // quiet: i as a number
+    for i in 0..xs.len() { show(xs[i] + ys[i]) }                                   // quiet: i reaches ys too
+    for i in 0..ys.len() { set a.model.cells[i].n = ys[i] }                        // quiet: i reaches a.model.cells too
+    for i in 1..xs.len() { show(xs[i]) }                                           // quiet: not from 0
+    for i in 0..xs.len() { show(xs[i - 1 + 1]) }                                   // quiet: not xs[i]
+    // quiet: xs used whole
+    for i in 0..xs.len() {
+        show(xs[i])
+        show(xs.len())
+    }
+    for i in 0..a.model.cells.len() { collect(&mut a, i) }   // quiet: all of a lent
+    // quiet: all of a lent, beside a.model.cells[i]
+    for i in 0..a.model.cells.len() {
+        collect(&mut a, i)
+        show(a.model.cells[i].n)
+    }
+    for i in 0..xs.len() { for j in 0..xs.len() { show(xs[i] + xs[j]) } }   // quiet outer and inner
+    // quiet: another i
+    for i in 0..xs.len() {
+        let i = 0
+        show(xs[i])
+    }
+    for i in 0..xs.len() { show(i) }       // quiet: counts, never reads xs
+    for x in 0..xs.len() { show(xs[x]) }   // W5 for v in &xs
+    for i in 0..3 { show(i) }              // quiet: no container
+    // quiet: grows xs
+    for i in 0..xs.len() {
+        mut xs.push(&mut allocator, xs[i])
+        break
+    }
+}

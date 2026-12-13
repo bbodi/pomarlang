@@ -1,0 +1,135 @@
+import "std/time"
+import "std/tui"
+
+// ---- calendar ----
+
+// The selected day. The month that contains it is the month shown.
+// Make one with CalendarState(day).
+pub struct CalendarState { pub sel: time::Date }
+
+// A new calendar state with day selected.
+pub fn CalendarState(day: time::Date) -> CalendarState { return CalendarState.with_fields(sel = day) }
+
+// "January" to "December" for month 1 to 12.
+fn month_name(month: int) -> Str {
+    let names = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ]
+    return names[clamp(month, 1, 12) - 1]
+}
+
+// The cells in front of the 1st of sel's month, counted from the week's first day
+fn month_lead(sel: time::Date, monday_first: bool) -> int {
+    return (time::weekday(time::Date(sel.year, sel.month, 1)) + (if monday_first then 6 else 0)) % 7
+}
+
+// Draws one month in r: a header with the month and year between ‹ and ›, then the weekday names and the days.
+// Returns true when enter is pressed.
+// The calendar is 20 cells wide and up to 8 rows high, and sits in the middle of r.
+// Today is drawn bold and underlined, and the selected day is drawn reversed. today is the current date, which
+// the program provides.
+// When the calendar has the focus, the arrows (h j k l) move the selection by a day or a week, pgup and pgdown
+// move it by a month, and t goes to today. A click selects a day, and a click on ‹ or › changes the month.
+// With monday_first, weeks start on Monday. style is the base style of everything drawn.
+pub fn calendar(
+    frame:     *mut tui::Frame,
+    allocator: *mut mem::Allocator,
+    r:         tui::Rect,
+    state:     *mut CalendarState,
+    today:     time::Date,
+    monday_first: bool       = false,
+    style:        tui::Style = tui::Style(),
+) -> bool {
+    let focused = tui::focusable(mut frame, r)
+    let hit     = {
+        let mut hit = false
+        if focused {
+            if tui::pressed(mut frame, tui::Key.Left) or tui::pressed(mut frame, tui::Key.H) {
+                set state.sel = time::add_days(state.sel, -1)
+            } else if tui::pressed(mut frame, tui::Key.Right) or tui::pressed(mut frame, tui::Key.L) {
+                set state.sel = time::add_days(state.sel, 1)
+            } else if tui::pressed(mut frame, tui::Key.Up) or tui::pressed(mut frame, tui::Key.K) {
+                set state.sel = time::add_days(state.sel, -7)
+            } else if tui::pressed(mut frame, tui::Key.Down) or tui::pressed(mut frame, tui::Key.J) {
+                set state.sel = time::add_days(state.sel, 7)
+            } else if tui::pressed(mut frame, tui::Key.PageUp) {
+                set state.sel = time::add_months(state.sel, -1)
+            } else if tui::pressed(mut frame, tui::Key.PageDown) {
+                set state.sel = time::add_months(state.sel, 1)
+            } else if tui::pressed(mut frame, tui::Key.T) {
+                set state.sel = today
+            } else if tui::pressed(mut frame, tui::Key.Enter) {
+                set hit = true
+            }
+        }
+        hit
+    }
+    let w      = 20
+    let grid_x = r.x + max((r.w - w) / 2, 0)
+    // the first cell of the month, counted from the week's first day
+    let lead = month_lead(state.sel, monday_first)
+    let days = time::days_in_month(state.sel.year, state.sel.month)
+    let prev = tui::Rect(x = grid_x, y = r.y, w = 1, h = 1)
+    let next = tui::Rect(x = (grid_x + w) - 1, y = r.y, w = 1, h = 1)
+    if tui::clicked(mut frame, prev) {
+        set state.sel = time::add_months(state.sel, -1)
+    } else if tui::clicked(mut frame, next) {
+        set state.sel = time::add_months(state.sel, 1)
+    } else {
+        for day_number in 1..(days + 1) {
+            let cell = tui::Rect(
+                x = grid_x + ((((lead + day_number) - 1) % 7) * 3),
+                y = r.y + 2 + (((lead + day_number) - 1) / 7),
+                w = 2,
+                h = 1,
+            )
+            if tui::clicked(mut frame, cell) {
+                set state.sel = time::Date(state.sel.year, state.sel.month, day_number)
+            }
+        }
+    }
+    // a click may have moved the month
+    let lead = month_lead(state.sel, monday_first)
+    let days = time::days_in_month(state.sel.year, state.sel.month)
+    tui::put(mut frame, prev.x, r.y, "‹", style = style)
+    tui::put(mut frame, next.x, r.y, "›", style = style)
+    let title = fmt(mut allocator, month_name(state.sel.month), " ", state.sel.year)
+    tui::text(
+        mut frame,
+        tui::Rect(x = grid_x + 2, y = r.y, w = w - 4, h = 1),
+        title,
+        style = style.bold(),
+        align = tui::Align.Center,
+    )
+    let names = if monday_first {
+        ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    } else {
+        ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    }
+    for i in 0..7 { tui::put(mut frame, grid_x + (i * 3), r.y + 1, names[i], style = style.dim()) }
+    for day_number in 1..(days + 1) {
+        let slot = (lead + day_number) - 1
+        let cell = tui::Rect(x = grid_x + ((slot % 7) * 3), y = r.y + 2 + (slot / 7), w = 2, h = 1)
+        let day  = time::Date(state.sel.year, state.sel.month, day_number)
+        let mut cst = style
+        if day == today {
+            set cst = style.bold().underline()
+        }
+        if day == state.sel {
+            set cst = if focused then cst.reverse().bold() else cst.reverse()
+        }
+        tui::text(mut frame, cell, fmt(mut allocator, day_number), style = cst, align = tui::Align.Right)
+    }
+    return hit
+}

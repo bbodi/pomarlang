@@ -1,0 +1,24 @@
+// "a ${x}" is text only as a print or #text argument itself; nested in an if, a block or a call it needs a buffer
+fn length(s: Str) -> int { return s.len() }
+fn show(t: #text) { println(t) }
+fn relay(t: #text, u: #text, c: bool) {
+    println(if c then t else u)                                   // error: interp_nested_text.pmr:5:23: error: #text can only
+    println({ t })                                                // error: interp_nested_text.pmr:6:15: error: #text can only
+}
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::KB, name = "main")
+    let mut allocator = mut arena.allocator()
+    let x = 7
+    let opt: ?Str = none
+    let s = fmt(&mut allocator, if x > 1 then "a ${x}" else "b ${x}") // error: interp_nested_text.pmr:13:47: error: this String needs a buffer
+    let m = fmt(&mut allocator, if x > 1 then "a ${x}" else "b")  // error: interp_nested_text.pmr:14:47: error: this String needs a buffer
+    println({ "c ${x}" })                                         // error: interp_nested_text.pmr:15:15: error: this String
+    println(length("d ${x}"))                                     // error: interp_nested_text.pmr:16:20: error: this String
+    show(if x > 1 then "f ${x}" else "g")                         // error: interp_nested_text.pmr:17:24: error: this String
+    println(opt orelse "o ${x}")                                  // error: interp_nested_text.pmr:18:24: error: this String
+    assert(x > 1, if x > 1 then "p ${x}" else "q ${x}")           // error: interp_nested_text.pmr:19:33: error: this String
+    println(s, m, "h ${x}")                                       // no error: interp_nested_text.pmr:20:
+    show("i ${x}")                                                // no error: interp_nested_text.pmr:21:
+    show(t = "j ${x}")                                            // no error: interp_nested_text.pmr:22:
+    println("k ${"l ${x}"}")                                      // no error: interp_nested_text.pmr:23:
+}

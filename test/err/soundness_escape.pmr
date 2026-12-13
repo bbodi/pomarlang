@@ -1,0 +1,41 @@
+// Regression checks for stack escapes through as_str() and thread::spawn().
+import "std/thread"
+
+fn worker(value: *int) -> int {
+    return *value
+}
+
+fn escape_fixed_str() -> Str {
+    let bytes: [4]u8 = [c'a', c'b', c'c', c'd']
+    return bytes.slice(0, 4).as_str()   // error: this points into a local variable
+}
+
+#alloc fn escape_thread_direct() -> own thread::Thread[int] {
+    let local = 1
+    return own #alloc thread::spawn(worker, &local)   // error: this points into a local variable
+}
+
+#alloc fn escape_thread_array(allocator: *mut mem::Allocator) -> own Array[own thread::Thread[int]] {
+    let local    = 1
+    let own jobs = Array[own thread::Thread[int]].with_cap(mut allocator, 1)
+    mut jobs.push(mut allocator, own #alloc thread::spawn(worker, &local))
+    return own jobs   // error: this points into a local variable
+}
+
+#alloc fn escape_thread_param(allocator: *mut mem::Allocator, out: *mut Array[own thread::Thread[int]]) {
+    let local = 1
+    mut out.push(mut allocator, own #alloc thread::spawn(worker, &local))   // error: this points into a local variable
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "escape")
+    let mut memory = mut arena.allocator()
+    let _          = escape_fixed_str()
+    let own t1     = #alloc escape_thread_direct()
+    let _          = thread::join(own t1)
+    let own ts     = #alloc escape_thread_array(&mut memory)
+    for job in consume(own ts) { let _ = thread::join(own job) }
+    let own out = Array[own thread::Thread[int]].with_cap(&mut memory, 1)
+    #alloc escape_thread_param(&mut memory, &mut out)
+    for job in consume(own out) { let _ = thread::join(own job) }
+}

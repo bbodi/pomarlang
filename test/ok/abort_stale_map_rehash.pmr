@@ -1,0 +1,20 @@
+// A pointer to a Map value kept across an in-place tombstone rehash traps at its next read.
+#alloc fn main() {
+    let mut store_arena = #alloc mem::Arena.create(64 * mem::KB, name = "store")
+    let mut store       = mut store_arena.allocator()
+    let mut table       = Map[int, int].with_cap(&mut store, 16)
+    mut table.put(&mut store, 1, 42)
+    let kept = &mut table[1]
+    println(*kept)
+    // Stay within capacity (len never exceeds 16, so it never grows) while cycling keys so tombstones exceed slots/4 and trigger in-place rehash.
+    for i in 100..115 { mut table.put(&mut store, i, i) }
+    for round in 0..8 {
+        let base = 200 + round * 16
+        for i in 0..10 {
+            let old = if round == 0 then 100 + i else 200 + (round - 1) * 16 + i
+            mut table.remove(old)
+        }
+        for i in 0..10 { mut table.put(&mut store, base + i, i) }
+    }
+    println(*kept)
+}

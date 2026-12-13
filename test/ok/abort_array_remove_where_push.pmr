@@ -1,0 +1,12 @@
+// remove_where aborts when the block changes the length of the Array, and not with a wrong count.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut numbers = clone(&mut memory, [1, 2, 3, 4])
+    let removed = mut numbers.remove_where({ x =>
+        mut numbers.push(&mut memory, 9)
+        x == 2
+    })
+    println("unreachable ", removed)
+}

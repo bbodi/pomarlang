@@ -1,0 +1,24 @@
+// s.byte_at(i) reads one byte; a String takes every Str function as a dot-call
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let word = "héllo"
+    println(word.byte_at(0), " ", word.byte_at(1), " ", word.byte_at(word.len() - 1))
+    let padded = fmt(&mut memory, "  ab,cd  ")
+    println(
+        padded.byte_at(2),
+        " [",
+        padded.trim(),
+        "] ",
+        padded.contains("b,"),
+        " ",
+        padded.trim().split_collect(&mut memory, ",").len(),
+    )
+    let mut digits = 0
+    for i in 0..word.len() {
+        if is_digit(word.byte_at(i)) {
+            set digits += 1
+        }
+    }
+    println(digits)
+}

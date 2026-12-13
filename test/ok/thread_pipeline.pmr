@@ -1,0 +1,57 @@
+// A pool of workers takes jobs from one channel and sends text back on another. Every job is queued
+// before the workers start and the result channel has room for all of them, so it also runs under
+// wasm, where spawn runs a thread to its end.
+import "std/thread"
+
+struct Job { id: int, word: Str }
+struct Crew { memory: mem::Arena, jobs: thread::Channel[Job], done: thread::Channel[Str] }
+
+fn shout(mut crew: Crew) -> int {
+    let mut memory           = crew.memory
+    let mut memory_allocator = mut memory.allocator()
+    let mut allocator        = &mut memory_allocator
+    let mut count            = 0
+    for j in crew.jobs {
+        let mut shouted = String.with_cap(mut allocator, j.word.len() + 8)
+        for byte in j.word.as_bytes() {
+            push(&mut shouted, mut allocator, if (byte >= 97) and (byte <= 122) then byte - 32 else byte)
+        }
+        crew.done.send(fmt(mut allocator, j.id, ":", shouted).as_str())
+        set count += 1
+    }
+    return count
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+    let jobs  = thread::Channel[Job].make(&mut memory, 8)
+    let done  = thread::Channel[Str].make(&mut memory, 8)
+    for i, w in words { jobs.send(Job(id = i, word = w)) }
+    jobs.close()
+    let own workers = Array[own thread::Thread[int]].with_cap(&mut memory, 3)
+    for i in 0..3 {
+        push(
+            &mut workers,
+            &mut memory,
+            own #alloc thread::spawn(shout, Crew(
+                memory = #alloc mem::Arena.create(64 * mem::KB),
+                jobs   = jobs,
+                done   = done,
+            )),
+        )
+    }
+    let mut got = Array[Str].with_len(&mut memory, 8)
+    for k in 0..8 {
+        let answer      = done.recv()                        orelse panic("short")
+        let colon       = answer.index_of(":")               orelse panic("no colon")
+        let job_id      = answer.slice(0, colon).parse_int() orelse panic("no id")
+        set got[job_id] = answer.slice(colon + 1, answer.len())
+    }
+    let mut total = 0
+    for worker in consume(own workers) { set total += thread::join(own worker) }
+    for reply in got { println(reply) }
+    println("jobs done: ", total)
+}

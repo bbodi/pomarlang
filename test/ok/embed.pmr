@@ -1,0 +1,40 @@
+// #embed("file") is the file's bytes, a read-only Slice[u8], found next to this source file.
+// Text is Str.from_bytes(#embed("file")).
+
+let TEXT = Str.from_bytes(#embed("data/embed_text.txt"))
+let BIN  = #embed("data/embed_bin.bin")
+
+fn byte_sum(bytes: Slice[u8]) -> int {
+    let mut h = 0
+    for byte in bytes { set h += int(byte) }
+    return h
+}
+
+fn in_fn() -> int {
+    return #embed("data/embed_bin.bin").len()
+}
+
+// nothing calls it: the file is checked, never read into the program
+fn never_called() -> int {
+    return #embed("data/embed_unused.txt").len()
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    println(TEXT.len(), " ", BIN.len())
+    println(TEXT.starts_with("hello"))
+    println(TEXT.ends_with("two\n"))
+    println(BIN[0], " ", BIN[2], " ", BIN[3], " ", BIN[4])
+    println(byte_sum(BIN), " ", in_fn())
+    // a nul in the middle does not end it
+    println(BIN[6], " ", Str.from_bytes(BIN.slice(7, 8)) == "\"")
+    let empty = #embed("data/embed_empty.bin")
+    println("[", Str.from_bytes(empty), "] ", empty.len())
+    // clone copies into the arena
+    let copied = clone(&mut memory, #embed("data/embed_bin.bin"))
+    println(len(copied), " ", copied[5])
+    // a path through ../ names the same file
+    println(Str.from_bytes(#embed("../ok/data/embed_text.txt")) == TEXT)
+}

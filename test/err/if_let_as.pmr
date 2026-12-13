@@ -1,0 +1,39 @@
+// if let k = x as V: the forms it refuses. What the checker refuses is in if_let_as_types.pmr.
+enum Kind { Empty, Mesh: int, Light { power: f64 } }
+own enum Job { Idle, Run { id: int } }
+fn Job.next(id: int) -> own Job { return if id > 0 then Job.Run(id = id) else Job.Idle }
+fn finish(job: own Job) { #unsafe forget(own job) }
+fn Kind.poll(turn: int) -> Kind { return if turn > 0 then Kind.Mesh(turn) else Kind.Empty }
+fn maybe(turn: int) -> ?int { return some(turn) }
+
+fn writable(turn: int) -> int {
+    if let mut mesh = Kind.poll(turn) as Kind.Mesh {   // error: if let mesh = x as V binds a read-only copy: for one to write, let mut mesh = x, then if mesh as V
+        return mesh.value
+    }
+    return 0
+}
+fn own_on_the_value(turn: int) {
+    if let job = own Job.next(turn) as Job.Run {   // error: own goes on the binding: if let own job = x as V
+        finish(own job)
+    } else {
+        finish(own job)
+    }
+}
+fn own_without_as(turn: int) -> int {
+    if let own value = maybe(turn) {   // error: if let own is for a match on an own value: if let own value = x as V; an optional is taken with if let value = own x
+        return value
+    }
+    return 0
+}
+fn guarded_own(turn: int) {
+    if let own job = (Job.next(turn) as Job.Run) and job.id > 2 {   // error: if let own x as V takes no guard: nest the if inside the arm
+        finish(own job)
+    } else {
+        finish(own job)
+    }
+}
+fn main() {
+    println(writable(1), own_without_as(1))
+    own_on_the_value(1)
+    guarded_own(1)
+}

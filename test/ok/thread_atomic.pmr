@@ -1,0 +1,43 @@
+// AtomicInt and AtomicBool: shared as globals and by read-only pointer, written without mut or #unsafe.
+import "std/thread"
+
+let HITS    = thread::AtomicInt(3)
+let STOPPED = thread::AtomicBool(false)
+
+struct Job { rounds: int, total: *thread::AtomicInt, entered: *thread::AtomicBool }
+
+fn work(job: Job) -> int {
+    let first = if job.entered.swap(true) then 0 else 1
+    for round in 0..job.rounds {
+        HITS.add(1)
+        // add by hand: retried until no other thread got in between
+        let mut seen = job.total.load()
+        while not job.total.compare_exchange(seen, seen + 2) { set seen = job.total.load() }
+    }
+    return first
+}
+
+#alloc fn main() {
+    println("global ", HITS.load(), " ", STOPPED.load())
+    HITS.store(10)
+    println("before add ", HITS.add(5), ", after ", HITS.load())
+    println("swap gives ", HITS.swap(0), ", leaves ", HITS.load())
+    println("exchange 1 for 2: ", HITS.compare_exchange(1, 2), ", holds ", HITS.load())
+    println("exchange 0 for 2: ", HITS.compare_exchange(0, 2), ", holds ", HITS.load())
+    HITS.store(0)
+
+    STOPPED.store(true)
+    println("stopped ", STOPPED.load(), ", swap gives ", STOPPED.swap(false), ", leaves ", STOPPED.load())
+    println("exchange true for true: ", STOPPED.compare_exchange(true, true), ", holds ", STOPPED.load())
+    println("exchange false for true: ", STOPPED.compare_exchange(false, true), ", holds ", STOPPED.load())
+
+    // locals, shared by read-only pointer
+    let total   = thread::AtomicInt(0)
+    let entered = thread::AtomicBool(false)
+    let job     = Job(rounds = 20000, total = &total, entered = &entered)
+    let own one   = #alloc thread::spawn(work, job)
+    let own two   = #alloc thread::spawn(work, job)
+    let own three = #alloc thread::spawn(work, job)
+    let firsts = thread::join(own one) + thread::join(own two) + thread::join(own three)
+    println("hits ", HITS.load(), ", total ", total.load(), ", first in: ", firsts, ", entered ", entered.load())
+}

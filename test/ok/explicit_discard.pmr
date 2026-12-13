@@ -1,0 +1,24 @@
+error Failed
+
+fn value(calls: *mut int, fail: bool) -> int | Failed {
+    set *calls += 1
+    if fail then return Failed()
+    return *calls
+}
+
+fn cleanup(calls: *mut int, fail: bool) -> Nothing | Failed {
+    set *calls += 1
+    if fail then return Failed()
+}
+
+fn main() {
+    let mut calls = 0
+    let _ = cleanup(&mut calls, fail = true)
+    let _ = cleanup(&mut calls, fail = false)
+    let _ = value(&mut calls, fail = true)
+    let _ = value(&mut calls, fail = false)
+    let pending = value(&mut calls, fail = true)
+    let _ = pending
+    let _ = calls
+    assert(calls == 5)
+}

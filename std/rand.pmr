@@ -1,0 +1,146 @@
+// A seeded pseudo-random generator that keeps no global state.
+// It works like Go's math/rand, except that you hold the generator yourself: `let mut r = rand::Rng(42)`,
+// then `rand::intn(&mut r, 10)` or `mut r.intn(10)`. Go's Intn is called intn here, because `int` is a type
+// name and cannot name a function.
+// The same seed gives the same sequence on every OS and target.
+//
+// The algorithm is xoshiro256** (Blackman and Vigna), with its 256 bits of state filled from the seed by
+// splitmix64. It is fast and good for games and simulations, but it is NOT for cryptography.
+// For keys, tokens and UUIDs, use `rand::os_bytes`, which reads the operating system's random source as Go's
+// crypto/rand does. `rand::Rng.from_os()` seeds a generator from that source.
+
+// The generator, made of four private words of state.
+// It is a plain value: copy it to fork a sequence.
+pub struct Rng { first_word: u64, second_word: u64, third_word: u64, fourth_word: u64 }
+
+// One step of splitmix64: moves the state on and gives the next mixed word.
+fn splitmix(state: *mut u64) -> u64 {
+    set *state = wrapping_add(*state, 0x9E3779B97F4A7C15)
+    let mut z = *state
+    set z = wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    set z = wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EB)
+    return z ^ (z >> 31)
+}
+
+fn rotl(x: u64, bits: int) -> u64 {
+    return (x << bits) | (x >> (64 - bits))
+}
+
+// Makes a generator from seed, which may be any value, 0 included.
+// Call it as rand::Rng(seed) or, with the module imported, Rng(seed).
+pub fn Rng(seed: u64) -> Rng {
+    let mut splitmix_state = seed
+    let first_word  = splitmix(&mut splitmix_state)
+    let second_word = splitmix(&mut splitmix_state)
+    let third_word  = splitmix(&mut splitmix_state)
+    let fourth_word = splitmix(&mut splitmix_state)
+    return Rng.with_fields(
+        first_word  = first_word,
+        second_word = second_word,
+        third_word  = third_word,
+        fourth_word = fourth_word,
+    )
+}
+
+// Returns the next 64 random bits.
+pub fn next_u64(r: *mut Rng) -> u64 {
+    let result        = wrapping_mul(rotl(wrapping_mul(r.second_word, 5), 7), 9)
+    let shifted       = r.second_word << 17
+    set r.third_word  = r.third_word ^ r.first_word
+    set r.fourth_word = r.fourth_word ^ r.second_word
+    set r.second_word = r.second_word ^ r.third_word
+    set r.first_word  = r.first_word ^ r.fourth_word
+    set r.third_word  = r.third_word ^ shifted
+    set r.fourth_word = rotl(r.fourth_word, 45)
+    return result
+}
+
+// Returns an int in 0..bound, every value equally likely.
+// There is no modulo bias: a draw from the short last bucket is thrown away and redrawn.
+// panics: bound <= 0
+pub fn intn(r: *mut Rng, bound: int) -> int {
+    assert(bound > 0, "rand::intn: bound must be positive")
+    let limit = u64(bound)
+    // 2^64 mod bound: the first values of the 64-bit range that would make the low residues likelier
+    let floor = wrapping_sub(0, limit) % limit
+    loop {
+        let x = next_u64(mut r)
+        if x >= floor then return int(x % limit)
+    }
+}
+
+// Returns an int in lo..hi, with lo included and hi not.
+// panics: lo >= hi, or hi - lo overflows
+pub fn range(r: *mut Rng, lo: int, hi: int) -> int {
+    assert(lo < hi, "rand::range: lo must be below hi")
+    return lo + intn(mut r, hi - lo)
+}
+
+// Returns an f64 in [0, 1). It uses 53 random bits, so every value is a multiple of 2^-53.
+pub fn float(r: *mut Rng) -> f64 {
+    return f64(next_u64(mut r) >> 11) * 0.00000000000000011102230246251565404236316680908203125
+}
+
+// Returns an f64 in [lo, hi).
+pub fn float_range(r: *mut Rng, lo: f64, hi: f64) -> f64 {
+    return lo + (float(mut r) * (hi - lo))
+}
+
+// Returns true with the given probability: always when probability is 1 or more, never when it is 0 or less.
+pub fn chance(r: *mut Rng, probability: f64) -> bool {
+    return float(mut r) < probability
+}
+
+// Returns a normally distributed f64 (mean 0, standard deviation 1), made by the Box-Muller transform.
+// It uses two draws per value.
+pub fn normal(r: *mut Rng) -> f64 {
+    let radial  = 1.0 - float(mut r)   // in (0, 1], so log is finite
+    let angular = float(mut r)
+    return sqrt(-2.0 * log(radial)) * cos(6.283185307179586 * angular)
+}
+
+// Shuffles the elements in place, uniformly (Fisher-Yates).
+// Plain elements only.
+// cost: O(n), no allocation
+pub fn shuffle[T](r: *mut Rng, mut a: []mut T) {
+    let mut top = a.len() - 1
+    while top > 0 {
+        let chosen    = intn(mut r, top + 1)
+        let held      = a[top]
+        set a[top]    = a[chosen]
+        set a[chosen] = held
+        set top -= 1
+    }
+}
+
+// Returns a copy of a random element of a.
+// Plain elements only.
+// panics: a is empty
+pub fn pick[T](r: *mut Rng, a: []T) -> T {
+    assert(a.len() > 0, "rand::pick: empty array")
+    return a[intn(mut r, a.len())]
+}
+
+// Fills buf with random bytes from the operating system, which are fit for keys, tokens and UUIDs.
+// The source is getentropy on linux and macos, BCryptGenRandom on windows and crypto.getRandomValues on wasm.
+// panics: the OS gives no random bytes
+// cost: one OS call per 256 bytes, no allocation
+pub fn os_bytes(mut buf: []mut u8) {
+    let mut done = 0
+    while done < buf.len() {
+        let size = min(buf.len() - done, 256)
+        let mut chunk = mut buf.slice(done, done + size)
+        assert(fill_from_os(mut chunk.ptr, size), "rand::os_bytes: the OS gave no random bytes")
+        set done += size
+    }
+}
+
+// Makes a generator seeded with 64 bits from the operating system, so each run gets a different sequence.
+// panics: the OS gives no random bytes
+pub fn Rng.from_os() -> Rng {
+    let mut seed = [8]u8(fill = 0)
+    os_bytes(&mut seed)
+    let mut word: u64 = 0
+    for byte in seed { set word = (word << 8) | u64(byte) }
+    return Rng(word)
+}

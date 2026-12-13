@@ -1,0 +1,27 @@
+// fn Type(...): the constructor is the type's own, one per type, and makes the type.
+import "lib/fn_ctor_lib"
+
+struct Inch { count: int }
+struct Foot { count: int }
+struct Yard { count: int }
+struct Mile { count: int }
+struct Span { start: int, end: int }
+fn Inch            (count: int)                  -> Foot { return Foot.with_fields(count = count) }           // error: fn Inch returns Foot: a type's constructor makes one
+fn Missing         (count: int)                  -> Inch { return Inch.with_fields(count = count) }           // error: fn Missing: Missing is not a type declared in this module
+fn Foot            (count: int)                  -> Foot { return Foot.with_fields(count = count) }
+fn Foot            (count: int, extra: int)      -> Foot { return Foot.with_fields(count = count + extra) }   // error: fn Foot already declared: a type has one constructor
+fn Mile            (count: int)                  -> Mile { return Mile(count = count) }                       // error: Mile(...) inside fn Mile calls fn Mile again: Mile.with_fields(...) builds the value from its fields
+fn Span            (start: int, length: int = 1) -> Span { return Span.with_fields(start = start, end = start + length) }
+fn Yard.with_fields(count: int)                  -> Yard { return Yard(count = count) }                       // error: with_fields is built in: Yard.with_fields(field = value, ...) builds a Yard from its fields
+
+fn main() {
+    println(fn_ctor_lib::Open(3).width)
+    println(fn_ctor_lib::Shut(3).width)        // error: the constructor fn Shut is private to module fn_ctor_lib
+    println(fn_ctor_lib::Bare(3).width)        // error: a Bare literal names every field: Bare(field = value); for Bare(a, b) its module declares a constructor, fn Bare(...) -> Bare
+    println(Foot("x").count)                   // error: expected int, found Str
+    println(Foot(1, 2, 3).count)               // error: too many arguments
+    println(Foot(size = 1).count)              // error: Foot has no parameter size
+    println(Span(start = 1, end = 2).end)      // error: Span has no parameter end: Span(...) calls fn Span; Span.with_fields(end = ...) sets the fields
+    println(Span.with_fields(start = 1).end)   // error: Span literal is missing end
+    println(Yard(3).count)                     // error: for Yard(a, b) its module declares a constructor, fn Yard(...) -> Yard
+}

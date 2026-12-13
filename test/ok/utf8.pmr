@@ -1,0 +1,92 @@
+// std/utf8: strict decoding, encoding, counting, boundaries, and the chars loops.
+import "std/utf8"
+
+fn show(text: Str) {
+    print(text.len(), " bytes, valid ", utf8::valid(text), ", ", utf8::count(text), " code points:")
+    for offset, code_point in text.chars_indexed() { print(" ", offset, ":", code_point) }
+    println("")
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    show("héllo €𝄞")
+    show("")
+    show("a\xC0\xAFb")         // overlong slash
+    show("\xED\xA0\x80")       // a surrogate
+    show("\xF4\x90\x80\x80")   // past U+10FFFF
+    show("\xE2\x82")           // cut short
+    show("\x80z")              // a stray continuation byte
+    show("\xEF\xBF\xBD")       // a real U+FFFD is valid
+
+    let decoded = utf8::decode("€", 0)
+    println(
+        "decode ",
+        decoded.code_point,
+        " ",
+        decoded.size,
+        ", at the end ",
+        utf8::decode("€", 3).code_point,
+        " ",
+        utf8::decode("€", 3).size,
+    )
+
+    // encode round-trips, and a value that is no code point becomes U+FFFD
+    let mut buf = String.with_cap(&mut memory, 32)
+    for code_point in "aé€𝄞".chars() { utf8::encode(&mut buf, &mut memory, code_point) }
+    utf8::encode(&mut buf, &mut memory, 0xD800)
+    utf8::encode(&mut buf, &mut memory, 0x110000)
+    println(buf, " (", buf.len(), " bytes)")
+    println(
+        "lens ",
+        utf8::encoded_len(0x41) orelse -1,
+        " ",
+        utf8::encoded_len(0xE9) orelse -1,
+        " ",
+        utf8::encoded_len(0x20AC) orelse -1,
+        " ",
+        utf8::encoded_len(0x1D11E) orelse -1,
+        " ",
+        utf8::encoded_len(0xDFFF) orelse -1,
+        " ",
+        utf8::encoded_len(0x110000) orelse -1,
+    )
+    let mut raw = [8]u8(fill = 0)
+    let written = utf8::encode_at(&mut raw, 2, 0x1F600)
+    println("encode_at ", written, " ", raw[2], " ", raw[3], " ", raw[4], " ", raw[5])
+    println("to_str ", utf8::to_str(&mut memory, 0x1F600))
+
+    // backwards
+    let text = "aé€𝄞"
+    let mut end_offset = text.len()
+    while end_offset > 0 {
+        let last = utf8::decode_last(text, end_offset)
+        print(last.code_point, "/", last.size, " ")
+        set end_offset -= last.size
+    }
+    println("")
+    let bad_last = utf8::decode_last("a\x80", 2)
+    println("decode_last of a stray byte ", bad_last.code_point, " ", bad_last.size)
+
+    // boundaries: é is bytes 1..3, € 3..6
+    println(
+        "boundary ",
+        utf8::is_boundary(text, 1),
+        " ",
+        utf8::is_boundary(text, 2),
+        " ",
+        utf8::is_boundary(text, text.len()),
+    )
+    println("floor ", utf8::floor_boundary(text, 4), " ceil ", utf8::ceil_boundary(text, 4))
+    println("truncate [", utf8::truncate(text, 5), "] [", utf8::truncate(text, 0), "] [", utf8::truncate(text, 99), "]")
+
+    // break and continue in the loop
+    let mut seen = 0
+    for code_point in "ab€cd".chars() {
+        if code_point == 0x20AC then continue
+        if code_point == 0x64 then break
+        set seen += 1
+    }
+    println("seen ", seen)
+}

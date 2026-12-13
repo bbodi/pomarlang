@@ -1,0 +1,161 @@
+// std/rand: xoshiro256** seeded by splitmix64. Expected values come from a C reference of the same algorithm.
+import "std/rand"
+
+struct P { x: int, y: int }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    // fixed sequences
+    let mut r = rand::Rng(42)
+    for i in 0..5 { println(rand::next_u64(&mut r)) }
+    let mut z = rand::Rng(0)
+    for i in 0..3 { println("zero ", rand::next_u64(&mut z)) }
+
+    let mut fixed_rng = rand::Rng(7)
+    for i in 0..8 { print(rand::intn(&mut fixed_rng, 100), " ") }
+    println("")
+    let mut float_rng = rand::Rng(7)
+    for i in 0..3 { println(Fixed.from(rand::float(&mut float_rng), 6)) }
+    let mut normal_rng = rand::Rng(5)
+    println("normal ", Fixed.from(rand::normal(&mut normal_rng), 6))
+
+    // same seed, same sequence; a copy forks the sequence
+    let mut a    = rand::Rng(99)
+    let mut b    = rand::Rng(99)
+    let mut same = true
+    for i in 0..100 {
+        if rand::next_u64(&mut a) != rand::next_u64(&mut b) {
+            set same = false
+        }
+    }
+    println("same ", same)
+    let mut forked = a
+    println("fork ", rand::next_u64(&mut a) == rand::next_u64(&mut forked))
+
+    // bounds
+    let mut g = rand::Rng(1)
+    println("n=1: ", rand::intn(&mut g, 1), " ", rand::intn(&mut g, 1), " ", rand::intn(&mut g, 1))
+    let mut ok   = true
+    let mut seen = [10]int(fill = 0)
+    for i in 0..20000 {
+        let roll = rand::intn(&mut g, 10)
+        if (roll < 0) or (roll >= 10) {
+            set ok = false
+        } else {
+            set seen[roll] += 1
+        }
+        let w = rand::range(&mut g, -5, 5)
+        if (w < -5) or (w >= 5) {
+            set ok = false
+        }
+        let x = rand::float(&mut g)
+        if (x < 0.0) or (x >= 1.0) {
+            set ok = false
+        }
+        let y = rand::float_range(&mut g, 2.0, 3.0)
+        if (y < 2.0) or (y >= 3.0) {
+            set ok = false
+        }
+    }
+    println("bounds ", ok)
+    // every bucket of 10 got 2000 +- a lot
+    let mut spread = true
+    for k in seen {
+        if (k < 1700) or (k > 2300) {
+            set spread = false
+        }
+    }
+    println("spread ",        spread)
+    println("range 1 wide: ", rand::range(&mut g, 7, 8))
+    println("big n ok ",      rand::intn(&mut g, 9223372036854775807) >= 0)
+
+    // chance
+    let mut hits = 0
+    for i in 0..10000 {
+        if rand::chance(&mut g, 0.25) {
+            set hits += 1
+        }
+    }
+    println("chance ", (hits > 2200) and (hits < 2800))
+    println("chance 0 ", rand::chance(&mut g, 0.0), " 1 ", rand::chance(&mut g, 1.0))
+
+    // normal: mean near 0, deviation near 1
+    let mut sum        = 0.0
+    let mut square_sum = 0.0
+    for i in 0..20000 {
+        let sample = rand::normal(&mut g)
+        set sum        += sample
+        set square_sum += sample * sample
+    }
+    let mean = sum / 20000.0
+    let var  = (square_sum / 20000.0) - (mean * mean)
+    println("normal mean ", abs(mean) < 0.05, " var ", abs(var - 1.0) < 0.05)
+
+    // shuffle is a permutation, for ints and structs; edge sizes
+    let numbers = {
+        let mut numbers = Array[int].with_cap(&mut memory, 50)
+        for i in 0..50 { push(&mut numbers, &mut memory, i) }
+        rand::shuffle(&mut g, &mut numbers)
+        numbers
+    }
+    let mut mark = [50]int(fill = 0)
+    for number in numbers { set mark[number] += 1 }
+    let perm = {
+        let mut is_permutation = true
+        for count in mark {
+            if count != 1 {
+                set is_permutation = false
+            }
+        }
+        is_permutation
+    }
+    let mut moved = 0
+    for i, number in numbers {
+        if number != i {
+            set moved += 1
+        }
+    }
+    println("perm ", perm, " moved ", moved > 30)
+    let mut shuffle_rng = rand::Rng(9)
+    let mut shuffled    = Array[int].with_cap(&mut memory, 8)
+    for i in 0..8 { push(&mut shuffled, &mut memory, i) }
+    rand::shuffle(&mut shuffle_rng, &mut shuffled)
+    for number in shuffled { print(number, " ") }
+    println("")
+    let mut empty = Array[int].with_cap(&mut memory, 1)
+    rand::shuffle(&mut g, &mut empty)
+    let mut one = clone(&mut memory, [7])
+    rand::shuffle(&mut g, &mut one)
+    println("empty ", empty.len(), " one ", one[0])
+    let mut points = Array[P].with_cap(&mut memory, 3)
+    push(&mut points, &mut memory, P(x = 1, y = 2))
+    push(&mut points, &mut memory, P(x = 3, y = 4))
+    push(&mut points, &mut memory, P(x = 5, y = 6))
+    rand::shuffle(&mut g, &mut points)
+    let mut x_sum = 0
+    for point in points {
+        set x_sum += point.x
+        if point.y != (point.x + 1) {
+            set x_sum = -1000
+        }
+    }
+    println("structs ", x_sum)
+
+    // pick
+    let names = ["a", "b", "c"]
+    let mut got = [3]int(fill = 0)
+    for i in 0..300 {
+        let picked = rand::pick(&mut g, names)
+        if picked == "a" {
+            set got[0] += 1
+        }
+        if picked == "b" {
+            set got[1] += 1
+        }
+        if picked == "c" {
+            set got[2] += 1
+        }
+    }
+    println("pick ", (got[0] > 50) and (got[1] > 50) and (got[2] > 50) and ((got[0] + got[1] + got[2]) == 300))
+}

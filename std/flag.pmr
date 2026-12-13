@@ -1,0 +1,622 @@
+// Command-line flags, after Go's flag package.
+//
+// A FlagSet holds the flags a program accepts. Each add_ function registers one and returns a typed handle,
+// and get reads its value after parse. -name and --name are the same flag. A value follows as -name=value or
+// as the next argument; a bool flag takes only -name or -name=value. Parsing stops at the first argument that
+// is not a flag, at a bare "-", or after "--", and args gives what is left. -h and -help ask for the usage
+// text unless the program registers those names itself.
+//
+//     import "std/flag"
+//     let mut flags = flag::FlagSet(mut allocator, "serve")
+//     let port      = mut flags.add_int(mut allocator, "port", 8080, "port to listen on", alias = "p")
+//     let verbose   = mut flags.add_bool(mut allocator, "verbose", default = false, usage = "log every request", alias = "v")
+//     mut flags.parse_or_exit(mut allocator, os::args())
+//     println(port.get(flags), " ", verbose.get(flags), " ", flags.args())
+//
+// A usage text may name its value in backticks: "read config from `file`" shows -config file.
+
+import "std/os"
+import "std/time"
+
+// The arguments asked for the usage text with -h, --h, -help or --help.
+pub error HelpRequested
+// An argument starts with a dash but is not a flag: ---x, -=1.
+pub error BadSyntax { arg: Str }
+// No flag of that name or alias is registered.
+pub error UnknownFlag { name: Str }
+// A flag that takes a value came last, with no value after it.
+pub error MissingValue { name: Str }
+// A flag's value does not parse as its kind; expected names the kind: bool, int, uint, float or duration.
+pub error InvalidValue { name: Str, value: Str, expected: Str }
+
+// Every way parse can fail.
+pub error FlagError = HelpRequested | BadSyntax | UnknownFlag | MissingValue | InvalidValue
+
+// Prints the error as Go's flag package words it.
+pub #impl(core::fmt) fn format(err: HelpRequested, w: *mut Writer) { mut w.put_str("help requested") }
+
+// Prints "bad flag syntax: " and the argument.
+pub #impl(core::fmt) fn format(err: BadSyntax, w: *mut Writer) {
+    mut w.put_str("bad flag syntax: ")
+    mut w.put_str(err.arg)
+}
+
+// Prints "unknown flag: -" and the name.
+pub #impl(core::fmt) fn format(err: UnknownFlag, w: *mut Writer) {
+    mut w.put_str("unknown flag: -")
+    mut w.put_str(err.name)
+}
+
+// Prints "flag needs an argument: -" and the name.
+pub #impl(core::fmt) fn format(err: MissingValue, w: *mut Writer) {
+    mut w.put_str("flag needs an argument: -")
+    mut w.put_str(err.name)
+}
+
+// Prints the value, the flag and the kind it should have been.
+pub #impl(core::fmt) fn format(err: InvalidValue, w: *mut Writer) {
+    mut w.put_str("invalid value \"")
+    mut w.put_str(err.value)
+    mut w.put_str("\" for flag -")
+    mut w.put_str(err.name)
+    mut w.put_str(": expected ")
+    mut w.put_str(err.expected)
+}
+
+// The type of value a flag holds.
+pub enum Kind { Bool, Int, Uint, Float, Str, Duration, StrList }
+
+// What lookup, visit and visit_all report about one flag. alias is "" when it has none.
+pub struct Info {
+    pub name:   Str,
+    pub alias:  Str,
+    pub usage:  Str,
+    pub kind:   Kind,
+    pub is_set: bool,
+}
+
+// Handles to a registered flag, one type per kind, so get returns the right type. Use one only with the
+// FlagSet that made it.
+pub struct BoolFlag     { index: int }
+pub struct IntFlag      { index: int }
+pub struct UintFlag     { index: int }
+pub struct FloatFlag    { index: int }
+pub struct StrFlag      { index: int }
+pub struct DurationFlag { index: int }
+pub struct StrListFlag  { index: int }
+
+// The flags of one program or subcommand, and what parse found.
+pub struct FlagSet {
+    name:    Str,
+    flags:   Array[Entry],
+    by_name: Map[Str, int],   // name and alias to the index in flags
+    rest:    []Str,
+    parsed:  bool,
+    n_set:   int,
+}
+
+enum Value {
+    Bool { value: bool, default: bool },
+    Int { value: int, default: int },
+    Uint { value: u64, default: u64 },
+    Float { value: f64, default: f64 },
+    Str { value: Str, default: Str },
+    Duration { value: time::Duration, default: time::Duration },
+    StrList: Array[Str],
+}
+
+struct Entry {
+    name:   Str,
+    alias:  Str,
+    usage:  Str,
+    value:  Value,
+    is_set: bool,
+}
+
+// An empty FlagSet; name heads the usage text, and "" leaves the heading out.
+// cost: no allocation until the first flag
+pub fn FlagSet(allocator: *mut mem::Allocator, name: Str) -> FlagSet {
+    return FlagSet.with_fields(
+        name    = name,
+        flags   = Array[Entry].with_cap(mut allocator, 0),
+        by_name = Map[Str, int].with_cap(mut allocator, 0),
+        rest    = [],
+        parsed  = false,
+        n_set   = 0,
+    )
+}
+
+// Gives the FlagSet's tables and its string lists back to allocator. The names and values stay where they were.
+pub fn free(fs: FlagSet, allocator: *mut mem::Allocator) {
+    for entry in fs.flags {
+        if let list = entry.value as Value.StrList {
+            list.value.free(mut allocator)
+        }
+    }
+    fs.flags.free(mut allocator)
+    fs.by_name.free(mut allocator)
+}
+
+// Registers a bool flag and returns its handle; -name sets it to true, and -name=false to false.
+// alias, when not "", is a second name for the same flag.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_bool(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: bool, usage: Str, alias: Str = "") -> BoolFlag {
+    return BoolFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Bool(value = default, default = default)))
+}
+
+// Registers an int flag and returns its handle. Its value may be written in decimal, 0x hex, 0b binary or 0o octal.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_int(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: int, usage: Str, alias: Str = "") -> IntFlag {
+    return IntFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Int(value = default, default = default)))
+}
+
+// Registers a u64 flag and returns its handle. Its value may be written in decimal, 0x hex, 0b binary or 0o octal.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_uint(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: u64, usage: Str, alias: Str = "") -> UintFlag {
+    return UintFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Uint(value = default, default = default)))
+}
+
+// Registers an f64 flag and returns its handle.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_float(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: f64, usage: Str, alias: Str = "") -> FloatFlag {
+    return FloatFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Float(value = default, default = default)))
+}
+
+// Registers a text flag and returns its handle. The value parse gives it is a slice of the args.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_str(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: Str, usage: Str, alias: Str = "") -> StrFlag {
+    return StrFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Str(value = default, default = default)))
+}
+
+// Registers a time::Duration flag and returns its handle. Its value is written as Go writes one: 1h30m, 250ms, 1.5s.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_duration(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, default: time::Duration, usage: Str, alias: Str = "") -> DurationFlag {
+    return DurationFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.Duration(value = default, default = default)))
+}
+
+// Registers a flag that collects every value it is given, in order, and returns its handle; it starts empty.
+// panics: name is empty, starts with - or holds =, the alias does too or equals name, or either is taken
+// cost: amortized O(1); grows the FlagSet in allocator
+pub fn add_str_list(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, usage: Str, alias: Str = "") -> StrListFlag {
+    let list = Array[Str].with_cap(mut allocator, 0)
+    return StrListFlag(index = mut fs.register(mut allocator, name, alias, usage, Value.StrList(list)))
+}
+
+fn register(fs: *mut FlagSet, allocator: *mut mem::Allocator, name: Str, alias: Str, usage: Str, value: Value) -> int {
+    if (name.len() == 0) or name.starts_with("-") or name.contains("=") then panic("flag: bad flag name \"${name}\"")
+    if fs.by_name.has(name) then panic("flag: flag redefined: ${name}")
+    if alias.len() > 0 {
+        if alias.starts_with("-") or alias.contains("=") or (alias == name) {
+            panic("flag: bad alias \"${alias}\" for ${name}")
+        }
+        if fs.by_name.has(alias) then panic("flag: flag redefined: ${alias}")
+    }
+    let index = fs.flags.len()
+    mut fs.flags.push(mut allocator, Entry(name = name, alias = alias, usage = usage, value = value, is_set = false))
+    let _ = mut fs.by_name.put(mut allocator, name, index)
+    if alias.len() > 0 {
+        let _ = mut fs.by_name.put(mut allocator, alias, index)
+    }
+    return index
+}
+
+// Reads the flags at the start of args and keeps the rest for args. Values of str flags are slices of args.
+// It stops at the first error; the flags before it keep the values they got.
+// cost: O(len of args); a str_list value grows its list in allocator
+pub fn parse(fs: *mut FlagSet, allocator: *mut mem::Allocator, args: []Str) -> Nothing | FlagError {
+    set fs.parsed = true
+    set fs.rest   = []
+    let mut position = 0
+    while position < args.len() {
+        let arg = args[position]
+        if (arg.len() < 2) or (arg.as_bytes()[0] != c'-') {
+            set fs.rest = args.slice(position, args.len())
+            return
+        }
+        let dashes = if arg.as_bytes()[1] == c'-' then 2 else 1
+        if (dashes == 2) and (arg.len() == 2) {
+            set fs.rest = args.slice(position + 1, args.len())
+            return
+        }
+        let body = arg.slice(dashes, arg.len())
+        if (body.len() == 0) or (body.as_bytes()[0] == c'-') or (body.as_bytes()[0] == c'=') {
+            return BadSyntax(arg = arg)
+        }
+        let cut          = body.split_once("=")
+        let name         = if let parts = cut then parts.before      else body
+        let inline: ?Str = if let parts = cut then some(parts.after) else none
+        let index        = fs.by_name.get(name) orelse {
+            if (name == "h") or (name == "help") then return HelpRequested
+            return UnknownFlag(name = name)
+        }
+        set position += 1
+        // a bool flag never takes the next argument: -v file.txt leaves file.txt alone
+        let raw = {
+            let mut text = inline orelse "true"
+            if (inline == none) and not (fs.flags[index].value as Value.Bool) {
+                if position == args.len() then return MissingValue(name = name)
+                set text = args[position]
+                set position += 1
+            }
+            text
+        }
+        mut fs.store(mut allocator, index, name, raw) orelse return
+        if not fs.flags[index].is_set {
+            set fs.flags[index].is_set = true
+            set fs.n_set += 1
+        }
+    }
+}
+
+fn store(fs: *mut FlagSet, allocator: *mut mem::Allocator, index: int, name: Str, raw: Str) -> Nothing | InvalidValue {
+    let old = fs.flags[index].value
+    let new = if old as Value.{
+        Bool => {
+            let enabled = raw.parse_bool() orelse return InvalidValue(name = name, value = raw, expected = "bool")
+            Value.Bool(value = enabled, default = old.default)
+        }
+        Int => {
+            let number = raw.parse_int_base(0) orelse return InvalidValue(name = name, value = raw, expected = "int")
+            Value.Int(value = number, default = old.default)
+        }
+        Uint => {
+            let number = raw.parse_uint_base(0) orelse return InvalidValue(name = name, value = raw, expected = "uint")
+            Value.Uint(value = number, default = old.default)
+        }
+        Float => {
+            let number = raw.parse_float() orelse return InvalidValue(name = name, value = raw, expected = "float")
+            Value.Float(value = number, default = old.default)
+        }
+        Str      => Value.Str(value = raw, default = old.default)
+        Duration => {
+            let length = parse_duration(raw) orelse return InvalidValue(name = name, value = raw, expected = "duration")
+            Value.Duration(value = length, default = old.default)
+        }
+        StrList => {
+            let mut list = old.value
+            mut list.push(mut allocator, raw)
+            Value.StrList(list)
+        }
+    }
+    set fs.flags[index].value = new
+}
+
+// The Duration that text spells as Go's time.ParseDuration reads it: an optional sign, then one or more
+// numbers with a unit each (ns, us, µs, μs, ms, s, m, h), as in 1h30m or -1.5s. "0" needs no unit.
+// Digits past the nanosecond are cut off, and a length past int nanoseconds gives none.
+fn parse_duration(text: Str) -> ?time::Duration {
+    if text.len() == 0 then return none
+    let first = text.as_bytes()[0]
+    let neg   = first == c'-'
+    let rest  = if (first == c'-') or (first == c'+') then text.slice(1, text.len()) else text
+    if rest == "0" then return some(time::Duration.from_nanos(0))
+    if rest.len() == 0 then return none
+    // the magnitude of the smallest int is one more than the largest int
+    let max_mag: u64 = if neg then 9223372036854775808 else 9223372036854775807
+    let bytes        = rest.as_bytes()
+    let mut total: u64 = 0
+    let mut cursor     = 0
+    while cursor < bytes.len() {
+        let start      = cursor
+        let whole_end  = digits_end(bytes, start)
+        let has_dot    = (whole_end < bytes.len()) and (bytes[whole_end] == c'.')
+        let frac_start = if has_dot then whole_end + 1                 else whole_end
+        let frac_end   = if has_dot then digits_end(bytes, frac_start) else frac_start
+        if (whole_end == start) and (frac_end == frac_start) then return none
+        let unit_start = frac_end
+        set cursor     = unit_start
+        while (cursor < bytes.len()) and (bytes[cursor] != c'.') and (not is_digit(bytes[cursor])) { set cursor += 1 }
+        let unit  = unit_nanos(rest.slice(unit_start, cursor))                orelse return
+        let whole = whole_nanos(bytes.slice(start, whole_end), unit, max_mag) orelse return
+        let part  = whole + fraction_nanos(bytes.slice(frac_start, frac_end), unit)
+        if (part > max_mag) or (part > (max_mag - total)) then return none
+        set total += part
+    }
+    let zero: u64 = 0
+    if neg then return some(time::Duration.from_nanos(#cast(int, wrapping_sub(zero, total))))
+    return some(time::Duration.from_nanos(#cast(int, total)))
+}
+
+fn digits_end(bytes: []u8, start: int) -> int {
+    let mut end = start
+    while (end < bytes.len()) and is_digit(bytes[end]) { set end += 1 }
+    return end
+}
+
+// digits * unit, or none past max_mag
+fn whole_nanos(digits: []u8, unit: u64, max_mag: u64) -> ?u64 {
+    let mut whole: u64 = 0
+    for byte in digits {
+        let digit = u64(byte - c'0')
+        if whole > ((max_mag - digit) / 10) then return none
+        set whole = (whole * 10) + digit
+    }
+    if whole > (max_mag / unit) then return none
+    return some(whole * unit)
+}
+
+fn unit_nanos(unit: Str) -> ?u64 {
+    return if unit == {
+        "ns" => some(1)
+        "us", "\xC2\xB5s", "\xCE\xBCs" => some(1000)
+        "ms" => some(1000000)
+        "s"  => some(1000000000)
+        "m"  => some(60000000000)
+        "h"  => some(3600000000000)
+        else => none
+    }
+}
+
+// floor(0.digits * unit), exact: Horner's rule from the last digit, where each floor division loses nothing
+// that the next one would keep. Every step stays below 10 * unit, so it cannot overflow.
+fn fraction_nanos(digits: []u8, unit: u64) -> u64 {
+    let mut nanos: u64 = 0
+    let mut i          = digits.len()
+    while i > 0 {
+        set i -= 1
+        set nanos = ((u64(digits[i] - c'0') * unit) + nanos) / 10
+    }
+    return nanos
+}
+
+// Parses args and exits on an error, as Go's flag.ExitOnError does.
+// -h or --help prints the usage text to stdout and exits with 0. Any other error prints the error and the usage
+// text to stderr and exits with 2.
+// cost: as parse; the usage text in allocator when it prints it
+pub fn parse_or_exit(fs: *mut FlagSet, allocator: *mut mem::Allocator, args: []Str) {
+    mut fs.parse(mut allocator, args) orelse err {
+        // an unnamed FlagSet with no flags has an empty usage text: no blank line for it
+        let text = fs.usage(mut allocator).trim_suffix("\n")
+        if err as HelpRequested {
+            if text.len() > 0 {
+                println(text)
+            }
+            os::exit(0)
+        }
+        eprintln("error: ", err)
+        if text.len() > 0 {
+            eprintln(text)
+        }
+        os::exit(2)
+    }
+}
+
+// The value of a bool flag: its default until parse sets it.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: BoolFlag, fs: *FlagSet) -> bool {
+    if let found = fs.value_at(flag.index) as Value.Bool then return found.value
+    panic("flag: BoolFlag of another FlagSet")
+}
+
+// The value of an int flag: its default until parse sets it.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: IntFlag, fs: *FlagSet) -> int {
+    if let found = fs.value_at(flag.index) as Value.Int then return found.value
+    panic("flag: IntFlag of another FlagSet")
+}
+
+// The value of a uint flag: its default until parse sets it.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: UintFlag, fs: *FlagSet) -> u64 {
+    if let found = fs.value_at(flag.index) as Value.Uint then return found.value
+    panic("flag: UintFlag of another FlagSet")
+}
+
+// The value of a float flag: its default until parse sets it.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: FloatFlag, fs: *FlagSet) -> f64 {
+    if let found = fs.value_at(flag.index) as Value.Float then return found.value
+    panic("flag: FloatFlag of another FlagSet")
+}
+
+// The value of a str flag: its default until parse sets it.
+// The text is a slice of the args given to parse, or the default.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: StrFlag, fs: *FlagSet) -> Str {
+    if let found = fs.value_at(flag.index) as Value.Str then return found.value
+    panic("flag: StrFlag of another FlagSet")
+}
+
+// The value of a duration flag: its default until parse sets it.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: DurationFlag, fs: *FlagSet) -> time::Duration {
+    if let found = fs.value_at(flag.index) as Value.Duration then return found.value
+    panic("flag: DurationFlag of another FlagSet")
+}
+
+// The values a str_list flag collected, in the order given; empty until parse sees it.
+// The values are slices of the args given to parse.
+// panics: the handle comes from another FlagSet
+pub fn get(flag: StrListFlag, fs: *FlagSet) -> []Str {
+    if let found = fs.value_at(flag.index) as Value.StrList then return found.value
+    panic("flag: StrListFlag of another FlagSet")
+}
+
+// Reports whether parse saw the flag, by its name or its alias.
+// panics: the handle comes from another FlagSet
+pub fn is_set(flag: BoolFlag, fs: *FlagSet)     -> bool { return fs.is_set_kind(flag.index, Kind.Bool) }
+pub fn is_set(flag: IntFlag, fs: *FlagSet)      -> bool { return fs.is_set_kind(flag.index, Kind.Int) }
+pub fn is_set(flag: UintFlag, fs: *FlagSet)     -> bool { return fs.is_set_kind(flag.index, Kind.Uint) }
+pub fn is_set(flag: FloatFlag, fs: *FlagSet)    -> bool { return fs.is_set_kind(flag.index, Kind.Float) }
+pub fn is_set(flag: StrFlag, fs: *FlagSet)      -> bool { return fs.is_set_kind(flag.index, Kind.Str) }
+pub fn is_set(flag: DurationFlag, fs: *FlagSet) -> bool { return fs.is_set_kind(flag.index, Kind.Duration) }
+pub fn is_set(flag: StrListFlag, fs: *FlagSet)  -> bool { return fs.is_set_kind(flag.index, Kind.StrList) }
+
+// The handle's index points at a flag of its kind, or it came from another FlagSet.
+fn is_set_kind(fs: *FlagSet, index: int, expected: Kind) -> bool {
+    let entry = fs.entry_at(index)
+    if kind_of(entry.value) != expected then panic("flag: handle of another FlagSet")
+    return entry.is_set
+}
+
+fn value_at(fs: *FlagSet, index: int) -> Value { return fs.entry_at(index).value }
+
+fn entry_at(fs: *FlagSet, index: int) -> *Entry {
+    if (index < 0) or (index >= fs.flags.len()) then panic("flag: handle of another FlagSet")
+    return &fs.flags[index]
+}
+
+// The name given to FlagSet.
+pub fn name(fs: *FlagSet) -> Str { return fs.name }
+
+// Reports whether parse has run.
+pub fn parsed(fs: *FlagSet) -> bool { return fs.parsed }
+
+// The arguments after the flags, as a slice of the args given to parse; empty before parse.
+pub fn args(fs: *FlagSet) -> []Str { return fs.rest }
+
+// The argument at index after the flags, or none past the last.
+pub fn arg(fs: *FlagSet, index: int) -> ?Str {
+    if (index < 0) or (index >= fs.rest.len()) then return none
+    return some(fs.rest[index])
+}
+
+// The number of arguments after the flags.
+pub fn narg(fs: *FlagSet) -> int { return fs.rest.len() }
+
+// The number of different flags parse set; a flag given twice, or by name and alias, counts once.
+pub fn nflag(fs: *FlagSet) -> int { return fs.n_set }
+
+// The flag with this name or alias, or none.
+pub fn lookup(fs: *FlagSet, flag_name: Str) -> ?Info {
+    let index = fs.by_name.get(flag_name) orelse return
+    return some(info(&fs.flags[index]))
+}
+
+// Calls body for each flag that parse set, in the order they were registered.
+// cost: no allocation
+pub fn visit(fs: *FlagSet, body: #block(info: Info)) {
+    for entry in &fs.flags {
+        if entry.is_set {
+            body(info(entry))
+        }
+    }
+}
+
+// Calls body for every flag, in the order they were registered.
+// cost: no allocation
+pub fn visit_all(fs: *FlagSet, body: #block(info: Info)) {
+    for entry in &fs.flags { body(info(entry)) }
+}
+
+fn info(entry: *Entry) -> Info {
+    return Info(name = entry.name, alias = entry.alias, usage = entry.usage, kind = kind_of(entry.value), is_set = entry.is_set)
+}
+
+fn kind_of(value: Value) -> Kind {
+    return if value as Value.{
+        Bool     => Kind.Bool
+        Int      => Kind.Int
+        Uint     => Kind.Uint
+        Float    => Kind.Float
+        Str      => Kind.Str
+        Duration => Kind.Duration
+        StrList  => Kind.StrList
+    }
+}
+
+// The usage text as Go's PrintDefaults writes it: "Usage of name:", then each flag sorted by name, its value's
+// placeholder after it, the usage text indented below, and the default when it is not the zero value.
+// cost: one Str in allocator; nothing else stays there
+pub fn usage(fs: *FlagSet, allocator: *mut mem::Allocator) -> Str {
+    let mut out = String.with_cap(mut allocator, 64 * (fs.flags.len() + 1))
+    if fs.name.len() > 0 {
+        mut out.push_str(mut allocator, "Usage of ")
+        mut out.push_str(mut allocator, fs.name)
+        mut out.push_str(mut allocator, ":\n")
+    }
+    let sorted = {
+        let mut order = Array[int].with_cap(mut allocator, fs.flags.len())
+        for index in 0..fs.flags.len() { mut order.push(mut allocator, index) }
+        mut order.sort_by({ a, b => fs.flags[a].name < fs.flags[b].name })
+        order
+    }
+    for index in sorted { mut out.write_entry(mut allocator, &fs.flags[index]) }
+    sorted.free(mut allocator)
+    return out.as_str()
+}
+
+// The usage text split at its first pair of backticks: the text between them is the placeholder, and the
+// description is the usage without the two backticks.
+struct Unquoted { before: Str, quoted: Str, after: Str, placeholder: Str }
+
+fn unquote(entry: *Entry) -> Unquoted {
+    if let open = entry.usage.index_of("`") {
+        let tail = entry.usage.slice(open + 1, entry.usage.len())
+        if let close = tail.index_of("`") {
+            let quoted = tail.slice(0, close)
+            return Unquoted(before = entry.usage.slice(0, open), quoted = quoted, after = tail.slice(close +
+                1, tail.len()), placeholder = quoted)
+        }
+    }
+    let placeholder = if entry.value as Value.{
+        Bool         => ""
+        Int          => "int"
+        Uint         => "uint"
+        Float        => "float"
+        Str, StrList => "string"
+        Duration     => "duration"
+    }
+    return Unquoted(before = entry.usage, quoted = "", after = "", placeholder = placeholder)
+}
+
+fn write_entry(out: *mut String, allocator: *mut mem::Allocator, entry: *Entry) {
+    let parts      = unquote(entry)
+    let header_len = out.len()
+    mut out.push_str(mut allocator, "  -")
+    mut out.push_str(mut allocator, entry.name)
+    if entry.alias.len() > 0 {
+        mut out.push_str(mut allocator, ", -")
+        mut out.push_str(mut allocator, entry.alias)
+    }
+    if parts.placeholder.len() > 0 {
+        mut out.push_str(mut allocator, " ")
+        mut out.push_str(mut allocator, parts.placeholder)
+    }
+    let has_text    = (parts.before.len() + parts.quoted.len() + parts.after.len()) > 0
+    let own_default = default_text(entry.value, mut allocator)
+    if has_text or (own_default != none) {
+        // a header as short as "  -v" keeps its text on the same line
+        mut out.push_str(mut allocator, if (out.len() - header_len) <= 4 then "    " else "\n    ")
+        mut out.push_indented(mut allocator, parts.before)
+        mut out.push_indented(mut allocator, parts.quoted)
+        mut out.push_indented(mut allocator, parts.after)
+        if let text = own_default {
+            if has_text {
+                mut out.push_str(mut allocator, " ")
+            }
+            mut out.push_str(mut allocator, text)
+            text.free(mut allocator)
+        }
+    }
+    mut out.push_str(mut allocator, "\n")
+}
+
+// text with every line after the first indented by four spaces
+fn push_indented(out: *mut String, allocator: *mut mem::Allocator, text: Str) {
+    for byte in text.as_bytes() {
+        mut out.push(mut allocator, byte)
+        if byte == c'\n' {
+            mut out.push_str(mut allocator, "    ")
+        }
+    }
+}
+
+// "(default x)" when the default is not the zero value of its kind; the caller frees it
+fn default_text(value: Value, allocator: *mut mem::Allocator) -> ?String {
+    return if value as Value.{
+        Bool     => if value.default then some(fmt(mut allocator, "(default true)")) else none
+        Int      => if value.default != 0 then some(fmt(mut allocator, "(default ${value.default})")) else none
+        Uint     => if value.default != 0 then some(fmt(mut allocator, "(default ${value.default})")) else none
+        Float    => if value.default != 0.0 then some(fmt(mut allocator, "(default ${value.default})")) else none
+        Str      => if value.default.len() > 0 then some(fmt(mut allocator, "(default \"${value.default}\")")) else none
+        Duration => if value.default.nanos() != 0 then some(fmt(mut allocator, "(default ${value.default})")) else none
+        StrList  => none
+    }
+}

@@ -1,0 +1,23 @@
+// ?(T | E) prints with its parentheses, and is neither a T nor a ?T | E
+error Bad { code: int }
+fn take(turn: int) -> ?(int | Bad) {
+    if turn == 0 then return none
+    return turn
+}
+fn as_value(turn: int) -> int {
+    return take(turn)   // error: expected int, found ?(int | Bad)
+}
+fn other_way(turn: int) -> ?int | Bad {
+    return take(turn)   // error: expected ?int | Bad, found ?(int | Bad)
+}
+fn through(answer: *(int | Bad)) -> int {
+    return answer   // error: expected int, found *(int | Bad)
+}
+fn dropped(turn: int) {
+    take(turn)   // error: a value that may be an error must be handled: orelse, if let, or return it
+}
+fn main() {
+    let answer = take(1) orelse { return }
+    dropped(1)
+    println(as_value(1), other_way(1) orelse none, through(&answer))
+}

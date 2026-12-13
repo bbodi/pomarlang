@@ -1,0 +1,45 @@
+// parse_int and parse_float: good input, signs, and rejected input all give none (handled with orelse).
+
+fn parsed_int  (text: Str) -> int { return text.parse_int()   orelse -999 }
+fn parsed_float(text: Str) -> f64 { return text.parse_float() orelse -999.0 }
+
+fn main() {
+    println(parsed_int("0"), " ", parsed_int("42"), " ", parsed_int("-17"))
+    println(parsed_int(""), " ", parsed_int("abc"), " ", parsed_int("12x"))
+    println(parsed_int("9223372036854775807"), " ", parsed_int("-9223372036854775807"))
+    // past the range of int: none, not a wrapped value
+    println(
+        parsed_int("99999999999999999999"),
+        " ",
+        parsed_int("9223372036854775808"),
+        " ",
+        parsed_int("-9223372036854775808"),
+    )
+    println(parsed_float("3.5"), " ", parsed_float("-0.25"), " ", parsed_float("10"))
+    println(parsed_float(""), " ", parsed_float("x"))
+    // exact in doubles; 17 digits and a tie; past 19 digits, a subnormal, too big; odd but valid forms
+    println(parsed_float("0.1"), " ", parsed_float("1e22"), " ", parsed_float("-1.5e-10"))
+    println(parsed_float("-65.613616999999977"), " ", parsed_float("9007199254740993"), " ", parsed_float("1e23"))
+    println(parsed_float("123456789012345678901234567890"), " ", parsed_float("4.9e-324"), " ", parsed_float("1e400"))
+    println(parsed_float(".5"), " ", parsed_float("5."), " ", parsed_float("+7"), " ", parsed_float("-0"))
+    println(parsed_float("1e"), " ", parsed_float("1.2.3"), " ", parsed_float("--1"), " ", parsed_float("1e5x"))
+    // what C's strtod would take but the grammar does not have: the same none on every target
+    println(parsed_float(" 1.5"), " ", parsed_float("inf"), " ", parsed_float("nan"), " ", parsed_float("0x10"))
+    println(parsed_float(" 123456789012345678901234567890"), " ", parsed_float("1,5"), " ", parsed_float("infinity"))
+    // longer than 128 bytes
+    println(
+        parsed_float(
+            "0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+        ),
+    )
+    if let number = "5".parse_int() {
+        println("got ", number)
+    } else {
+        println("none")
+    }
+    if let number = "five".parse_int() {
+        println("got ", number)
+    } else {
+        println("none")
+    }
+}

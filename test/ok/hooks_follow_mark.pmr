@@ -1,0 +1,29 @@
+// One op::index and one op::each per type, following the mark: reads through x[i] and for, writes through
+// set x[i], &mut x[i] and for mut, with no op::index_mut or op::each_mut.
+struct Bag { items: [4]int, count: int }
+
+#impl(op::index) fn at[m](b: *m Bag, index: int) -> *m int {
+    assert(index < b.count, "index out of range")
+    return &m b.items[index]
+}
+#impl(op::each) fn visit[m](b: *m Bag, body: #block(index: int, x: *m int)) {
+    for i in 0..b.count { body(i, &m b.items[i]) }
+}
+
+fn main() {
+    let mut b = Bag(items = [1, 2, 3, 4], count = 3)
+    println(b[0], " ", b[2])
+    set b[1] = 20
+    set b[2] += 1
+    let mut first = &mut b[0]
+    set *first = 10
+    for i, x in b { println(i, " ", *x) }
+    for i, mut x in &mut b { set *x *= 2 }
+    println(b[0], " ", b[1], " ", b[2])
+    let shared = &b
+    println(shared[1])
+    let mut r = &mut b
+    set r[0] = 5
+    for i, mut x in mut r { set *x += 1 }
+    println(b[0], " ", b[1])
+}

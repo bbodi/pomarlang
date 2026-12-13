@@ -1,0 +1,24 @@
+fn load(allocator: *mut mem::Allocator, config: []u8) -> Array[Page] | Failure {
+    let cipher = page_cipher(mut allocator, Str.from_bytes(config)) orelse err { return err }
+    let script = fetch(mut allocator, DESTRING_URL) orelse err { return err }
+    let list = decrypt(mut allocator, script, cipher) orelse err { return err }
+    return json::decode[Array[Page]](mut allocator, list) orelse err { return err }
+}
+
+// the first line sticks out past the others by more than OUTLIER: it stays where it is
+fn outlier(values: *Array[int]) -> int {
+    let middle = values.index_of_where({ v => v > 1000000 and v < 2000000 and v != 1500000 }) orelse 0
+    let first = values.first() orelse 0
+    let last = values.last() orelse 0
+    return middle + first + last
+}
+
+// only the statement's own orelse lines up, and a line that opens a block stays out
+fn nested(values: *Array[int]) {
+    let first = pick(values.first() orelse 0) orelse 1
+    let second = pick(values.last() orelse 9) orelse 2
+    let third = pick(2) orelse {
+        return
+    }
+    let fourth = pick(3) orelse 3
+}

@@ -1,0 +1,138 @@
+import "std/utf8"
+
+// ---- a stack of toasts ----
+
+// What a toast is about. It picks the toast's mark and its default colors.
+pub enum ToastKind { Info, Success, Warning, Error }
+
+// one toast: its text in its own buffer, when it was pushed and how long it lasts; style none is its kind's
+struct StackedToast { text: String, kind: ToastKind, style: ?Style, born: f64, life: f64 }
+
+// Toasts that show at once, stacked in a corner, each until its life runs out.
+// Each toast's text is copied into one of cap buffers made with the stack, so the text can come from any arena.
+// Make it with ToastStack(...) where it lasts, in the program's state, and not in a frame's arena.
+pub struct ToastStack {
+    // the live toasts are slots[0..count], oldest first; the rest are free buffers
+    slots: Array[StackedToast],
+    count: int,
+}
+
+// An empty stack of at most cap toasts, each of up to room bytes of text.
+// cost: cap Strings of room bytes in allocator; scratch remains until the allocator is reset or freed
+pub fn ToastStack(allocator: *mut mem::Allocator, cap: int = 8, room: int = 120) -> ToastStack {
+    let mut slots = Array[StackedToast].with_cap(mut allocator, max(cap, 1))
+    for _ in 0..max(cap, 1) {
+        mut slots.push(mut allocator, StackedToast(
+            text  = String.with_cap(mut allocator, max(room, 1)),
+            kind  = ToastKind.Info,
+            style = none,
+            born  = 0.0,
+            life  = 0.0,
+        ))
+    }
+    return ToastStack.with_fields(slots = slots, count = 0)
+}
+
+// Adds a toast that shows from now, a time in seconds on the program's clock (os::now()), for life seconds.
+// When the stack is full, the oldest toast goes. Text past the stack's room is cut, at a whole code point.
+// style, when given, takes the place of the kind's colors: the theme's note for Info and danger for Error, green for
+// Success and yellow for Warning.
+// cost: no allocation; text is copied into the stack's buffers
+pub fn push(
+    stack: *mut ToastStack,
+    text:  Str,
+    now:   f64,
+    kind:  ToastKind = ToastKind.Info,
+    life:  f64       = 3.0,
+    style: ?Style    = none,
+) {
+    if stack.count == len(stack.slots) {
+        drop_toast(mut stack, 0)
+    }
+    let mut slot = &mut stack.slots[stack.count]
+    mut slot.text.clear()
+    let _ = mut slot.text.try_push_str(utf8::truncate(text, slot.text.cap()))
+    set slot.kind  = kind
+    set slot.style = style
+    set slot.born  = now
+    set slot.life  = life
+    set stack.count += 1
+}
+
+// The number of toasts in the stack, those whose life ran out included until toast_stack drops them.
+pub fn toast_count(stack: *ToastStack) -> int { return stack.count }
+
+// Drops every toast.
+pub fn clear_toasts(stack: *mut ToastStack) { set stack.count = 0 }
+
+// the toast at index goes; the ones after it move up, and its buffer goes to the free end
+fn drop_toast(stack: *mut ToastStack, index: int) {
+    let freed = stack.slots[index]
+    for i in index..(stack.count - 1) { set stack.slots[i] = stack.slots[i + 1] }
+    set stack.slots[stack.count - 1] = freed
+    set stack.count -= 1
+}
+
+fn kind_style(kind: ToastKind, theme: *Theme) -> Style {
+    return if kind as ToastKind.{
+        Info    => theme.note
+        Success => Style().fg(BLACK).bg(GREEN)
+        Warning => Style().fg(BLACK).bg(YELLOW)
+        Error   => theme.danger
+    }
+}
+
+fn kind_mark(kind: ToastKind) -> Str {
+    return if kind as ToastKind.{
+        Info    => "•"
+        Success => "✓"
+        Warning => "!"
+        Error   => "✗"
+    }
+}
+
+// Draws the toasts of stack in a corner of area, one row each, the newest nearest the corner, and drops those
+// whose life has run out at now (seconds on the program's clock, as given to push). Returns how many show.
+// Each toast is its kind's mark and its text, as wide as it needs and cut to area. Toasts that do not fit in
+// area's height wait below the ones shown. Each fades as toast does, and stays above what is drawn after it.
+// While it returns more than 0, the program draws frames with a wait (Frame(..., wait = some(0.1))), so the toasts
+// go when their time is up.
+// cost: no allocation
+pub fn toast_stack(
+    frame: *mut Frame,
+    area:  Rect,
+    stack: *mut ToastStack,
+    now:   f64,
+    corner: Corner = Corner.BottomRight,
+    fade:   f64    = 0.5,
+) -> int {
+    let mut index = 0
+    while index < stack.count {
+        if (now - stack.slots[index].born) >= stack.slots[index].life {
+            drop_toast(mut stack, index)
+        } else {
+            set index += 1
+        }
+    }
+    if (area.w <= 0) or (area.h <= 0) then return 0
+    let top   = (corner == Corner.TopLeft) or (corner == Corner.TopRight)
+    let left  = (corner == Corner.TopLeft) or (corner == Corner.BottomLeft)
+    let shown = min(stack.count, area.h)
+    for row in 0..shown {
+        let toast  = &stack.slots[(stack.count - 1) - row]
+        let mark   = kind_mark(toast.kind)
+        let w      = min(str_width(mark) + str_width(toast.text.as_str()) + 3, area.w)
+        let x      = if left then area.x       else (area.x + area.w) - w
+        let y      = if top  then area.y + row else ((area.y + area.h) - 1) - row
+        let box    = Rect(x = x, y = y, w = w, h = 1)
+        let base   = toast.style orelse kind_style(toast.kind, &frame.theme)
+        let look   = faded(base, toast.life - (now - toast.born), fade)
+        let inside = Rect(x = x + 1, y = y, w = max(w - 2, 0), h = 1)
+        overlay(mut frame, box, {
+            fill(mut frame, box, look)
+            let after = put_in(mut frame, inside.x, y, mark, look.bold(), inside)
+            put_in(mut frame, after + 1, y, toast.text.as_str(), look, inside)
+        })
+    }
+    return shown
+}

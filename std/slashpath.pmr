@@ -1,0 +1,151 @@
+// Functions on slash-separated paths as plain text, after Go's package path. No file is touched.
+//
+// Use it for a path that uses '/' on every OS: a URL, a git path, a path inside an archive.
+// Only '/' separates elements. A '\' is an ordinary character, and a drive such as "C:" is part of the
+// first element, so is_abs("C:/x") is false.
+// std/path has the same functions for a path written the way this OS writes it.
+// A result is either allocated in the allocator you pass or is a part of the argument.
+
+// The two halves of a path: dir ends with the last '/' (or is empty), and file is what follows that '/'.
+pub struct Split { pub dir: Str, pub file: Str }
+
+// The index of the last '/' in s, or -1.
+fn last_slash(text: Str) -> int {
+    let mut cursor = text.len() - 1
+    while cursor >= 0 {
+        if text.as_bytes()[cursor] == c'/' then return cursor
+        set cursor -= 1
+    }
+    return -1
+}
+
+// Splits path after the last '/': dir_and_file("a/b.txt") is ("a/", "b.txt"), dir_and_file("b.txt") is ("", "b.txt").
+// cost: no allocation, because both halves share path's bytes
+pub fn dir_and_file(path: Str) -> Split {
+    let split = last_slash(path)
+    return Split(dir = path.slice(0, split + 1), file = path.slice(split + 1, path.len()))
+}
+
+// The shortest path that names the same place: no "//", no ".", every ".." resolved, no trailing '/'.
+// A ".." cancels the element before it. At the root it is dropped, and in front of a relative path it is kept.
+// The empty path becomes ".".
+// cost: the result in allocator
+pub fn clean(allocator: *mut mem::Allocator, path: Str) -> Str {
+    let length = path.len()
+    if length == 0 then return "."
+    let rooted = path.as_bytes()[0] == c'/'
+    // the result is never longer than path
+    let mut out        = Array[u8].with_len(mut allocator, length + 1)
+    let mut w          = 0
+    let mut read_index = 0
+    let mut dotdot     = 0   // out[..dotdot] is the root and ".." elements that stay
+    if rooted {
+        set out[0]     = c'/'
+        set w          = 1
+        set read_index = 1
+        set dotdot     = 1
+    }
+    while read_index < length {
+        if path.as_bytes()[read_index] == c'/' {
+            set read_index += 1
+        } else if (path.as_bytes()[read_index] == c'.') and
+            (((read_index + 1) == length) or (path.as_bytes()[read_index + 1] == c'/')) {
+            set read_index += 1   // "."
+        } else if (path.as_bytes()[read_index] == c'.') and
+            (path.as_bytes()[read_index + 1] == c'.') and
+            (((read_index + 2) == length) or (path.as_bytes()[read_index + 2] == c'/')) {
+            set read_index += 2   // ".."
+            if w > dotdot {
+                // drop the last element
+                set w -= 1
+                while (w > dotdot) and (out[w] != c'/') { set w -= 1 }
+            } else if not rooted {
+                if w > 0 {
+                    set out[w] = c'/'
+                    set w += 1
+                }
+                set out[w]     = c'.'
+                set out[w + 1] = c'.'
+                set w += 2
+                set dotdot = w
+            }
+        } else {
+            if (rooted and (w != 1)) or ((not rooted) and (w != 0)) {
+                set out[w] = c'/'
+                set w += 1
+            }
+            while (read_index < length) and (path.as_bytes()[read_index] != c'/') {
+                set out[w] = path.as_bytes()[read_index]
+                set w          += 1
+                set read_index += 1
+            }
+        }
+    }
+    if w == 0 then return "."
+    return Str.from_bytes(out.slice(0, w))
+}
+
+// a and b with a '/' between them, cleaned.
+// An empty a or b is skipped, and the result is "" when both are empty.
+// cost: allocates the result and the joined text used to clean it, both in allocator
+pub fn join(allocator: *mut mem::Allocator, a: Str, b: Str) -> Str {
+    if a.len() == 0 then return if b.len() == 0 then "" else clean(mut allocator, b)
+    if b.len() == 0 then return clean(mut allocator, a)
+    return clean(mut allocator, fmt(mut allocator, a, "/", b))
+}
+
+// All the parts joined the way join does it: join_all(["a", "", "b/", "../c"]) is "a/c".
+// cost: allocates the result and the joined text used to clean it, both in allocator
+pub fn join_all(allocator: *mut mem::Allocator, parts: []Str) -> Str {
+    let mut total = 0
+    for part in parts { set total += part.len() + 1 }
+    let mut buf = String.with_cap(mut allocator, total)
+    for part in parts {
+        if part.len() > 0 {
+            if buf.len() > 0 {
+                mut buf.push(mut allocator, c'/')
+            }
+            mut buf.push_str(mut allocator, part)
+        }
+    }
+    if buf.len() == 0 then return ""
+    return clean(mut allocator, buf.as_str())
+}
+
+// The last element of path: base("a/b.txt") is "b.txt".
+// Trailing '/' are ignored. The empty path gives "." and a path of only slashes gives "/".
+// cost: no allocation, because the result shares path's bytes
+pub fn base(path: Str) -> Str {
+    if path.len() == 0 then return "."
+    let mut end = path.len()
+    while (end > 0) and (path.as_bytes()[end - 1] == c'/') { set end -= 1 }
+    if end == 0 then return "/"
+    let trimmed = path.slice(0, end)
+    return trimmed.slice(last_slash(trimmed) + 1, end)
+}
+
+// Everything but the last element, cleaned: dir("a/b/c") is "a/b", dir("c") is ".", dir("/c") is "/".
+// cost: the result in allocator
+pub fn dir(allocator: *mut mem::Allocator, path: Str) -> Str { return clean(mut allocator, dir_and_file(path).dir) }
+
+// The extension of the last element, including its dot, or "" when it has none.
+// ext("a/b.tar.gz") is ".gz", ext(".bashrc") is ".bashrc", ext("a.b/c") is "".
+// cost: no allocation, because the result shares path's bytes
+pub fn ext(path: Str) -> Str {
+    let mut cursor = path.len() - 1
+    while (cursor >= 0) and (path.as_bytes()[cursor] != c'/') {
+        if path.as_bytes()[cursor] == c'.' then return path.slice(cursor, path.len())
+        set cursor -= 1
+    }
+    return ""
+}
+
+// The last element without its extension: stem("a/b.tar.gz") is "b.tar", stem(".bashrc") is "".
+// cost: no allocation, because the result shares path's bytes
+pub fn stem(path: Str) -> Str {
+    let base_name = base(path)
+    return base_name.slice(0, base_name.len() - ext(base_name).len())
+}
+
+// Whether path starts with '/'.
+pub fn is_abs(path: Str) -> bool { return (path.len() > 0) and (path.as_bytes()[0] == c'/') }

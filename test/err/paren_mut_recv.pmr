@@ -1,0 +1,14 @@
+// one spelling for a written receiver: (&mut x).f() is reported with mut x.f(), and checking goes on
+fn f(p: *mut Array[int]) { (mut p).push(1) }   // (mut p).f() is the mark on p, as mut p.f()
+fn main() {
+    let mut a = [1]
+    (&mut a).push(2)   // error: write mut a.push(...)
+    let n: int = "x"   // error: expected int, found Str
+}
+
+#unsafe let mut log: Array[int] = []
+fn record(x: int) {
+    (#unsafe &mut log).push(x)   // error: write #unsafe mut log.push(...)
+    mut log.push(x)              // error: log is a global: write #unsafe before the mut, #unsafe mut log.f(...)
+    #unsafe mut log.push(x)
+}

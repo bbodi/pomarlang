@@ -1,0 +1,35 @@
+// ok and Result are free names: a function, a local, a block parameter and a struct may take them.
+error Bad     { code: int }
+struct Result { passed: int, failed: int }
+
+fn ok(code: int) -> bool { return code == 0 }
+fn each_code(codes: []int, body: #block(ok: bool, code: int)) {
+    for code in codes { body(ok(code), code) }
+}
+fn check(code: int) -> Nothing | Bad {
+    if not ok(code) then return Bad(code = code)
+}
+
+fn main() {
+    let mut result = Result(passed = 0, failed = 0)
+    let codes = [3]int[0, 7, 0]
+    each_code(codes.slice(0, 3), { ok, code =>
+        if ok {
+            set result.passed += 1
+        } else {
+            set result.failed += 1
+            println("error ", code)
+        }
+    })
+    println(result.passed, " passed, ", result.failed, " failed")
+    let ok = if let _ = check(0) {
+        true
+    } else {
+        false
+    }
+    let failed = check(4)
+    println(ok)
+    failed orelse err {
+        println(err.code)
+    }
+}

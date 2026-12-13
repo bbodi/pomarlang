@@ -1,0 +1,19 @@
+// T | E, Nothing | E, ?E and the grouped ?(T | E), *(T | E): one space around |, none inside the parentheses
+error Bad{code:int}
+error Late
+error Either=Bad|Late
+fn half(value:int)->int|Bad{ return value/2 }
+fn check(value:int)->Nothing|Bad{ }
+fn take(turn:int)->?( int|Either ){ return none }
+fn other_way(turn:int)->?int|Either{ return none }
+fn read(answer:*( int | Bad ),slot:*mut (int|Bad))->int{ return *answer orelse 0 }
+struct Held{answer:?(int|Bad),failure:?Bad,items:Array[?(int|Bad)]}
+fn main(){
+let held:?(int|Bad)=none
+check(1) orelse return
+check(1) orelse err{
+println(err)
+}
+if let _=check(1) { println("fine") } else err { println(err) }
+check(1)  orelse panic("failed")
+}

@@ -1,0 +1,35 @@
+// a mut ?*mut T parameter: mut entry lends the optional pointer, and the callee can set it
+struct Item { count: int }
+
+fn bump(entry: ?*mut Item) {
+    let mut item = entry orelse return
+    set item.count = item.count + 1
+}
+
+fn bump_then_drop(mut entry: ?*mut Item) {
+    if let mut item = entry {
+        set item.count = item.count + 10
+    }
+    forward(mut entry)
+    set entry = none
+    bump(entry)
+}
+
+fn forward(mut entry: ?*mut Item) {
+    let mut item = entry orelse return
+    set item.count = item.count + 100
+}
+
+fn main() {
+    let mut item              = Item(count = 1)
+    let mut entry: ?*mut Item = &mut item
+    bump(entry)
+    bump_then_drop(mut entry)
+    bump_then_drop(&mut item)
+    bump_then_drop(none)
+    let mut ptr: *mut Item = &mut item
+    bump_then_drop(mut ptr)
+    let through: *fn(mut entry: ?*mut Item) = forward
+    through(mut entry)
+    println("${item.count}")
+}

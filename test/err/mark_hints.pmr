@@ -1,0 +1,27 @@
+// A read-only place names the fix: the parameter type to take, or let mut.
+struct Player { hp: int }
+fn heal(p: *mut Player) { set p.hp += 1 }
+fn by_value(pl: Player) { heal(&mut pl) }   // error: cannot take &mut of pl: parameters are read-only; take pl: *mut Player and pass it on
+fn by_ptr(pl: *Player) { heal(&mut pl) }    // error: take pl: *mut Player and pass it on
+fn count(n: int) { set n = 2 }              // error: n is a parameter; parameters are read-only: copy it into a let mut, or take n: *mut int to write the caller's
+fn local() {
+    let x = 1
+    set x = 2
+}   // error: x is not let mut: declare it let mut
+fn addr() {
+    let pl = Player(hp = 1)
+    heal(&mut pl)
+}   // error: cannot take &mut of pl: it is not let mut; declare it let mut
+fn main() {}
+import "std/os"
+struct Inv { items: Array[Str] }
+fn add(inv: *mut Inv, s: Str) { push(&mut inv.items, s) }
+fn dots(p: *mut Inv) {
+    let mut inv = Inv(items = Array[Str].with_cap(4))
+    inv.add("sword")              // error: add takes *mut Inv, write mut inv.add(...)
+    inv.items.push("shield")      // error: push takes *mut Array[Str], write mut inv.items.push(...)
+    p.add("axe")                  // error: add takes *mut Inv, write mut p.add(...)
+    let own f = os::File.create("x") orelse return
+    if let e = f.write("done") {}   // error: write takes *mut File, write mut f.write(...)
+    os::close(own f)
+}

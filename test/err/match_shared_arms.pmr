@@ -1,0 +1,33 @@
+// Mistakes in arms that name several variants.
+enum State { Idle, Queued, Running, Done }
+enum Shape { Empty, Circle { radius: f64 }, Rect { width: f64, height: f64 } }
+own struct Conn { fd: int }
+own enum Link { Open { conn: own Conn }, Pending { conn: own Conn }, Gone }
+
+fn twice(state: State) {
+    if state as State.{   // error: State.Done not handled
+        Idle, Queued    => println("a")
+        Queued, Running => println("b")   // error: Queued handled twice
+    }
+}
+
+fn not_narrowed(shape: Shape) {
+    if shape as Shape.{
+        Circle, Rect => println(shape.radius)   // error: match it with if x as Shape.{ ... } first
+        Empty        => {}
+    }
+}
+
+// the shared arm holds an own Conn on Open and Pending, so the whole Link must be released
+fn dropped(link: own Link) {
+    if own link as Link.{
+        Open, Pending => {}   // error: link not consumed at end of scope
+        Gone          => {}
+    }
+}
+
+fn main() {
+    twice(State.Idle)
+    not_narrowed(Shape.Empty)
+    dropped(own Link.Gone)
+}

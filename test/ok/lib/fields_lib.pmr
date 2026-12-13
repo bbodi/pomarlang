@@ -1,0 +1,29 @@
+// Struct fields are private unless marked pub. Everything here is allowed: this is the declaring module.
+
+pub struct Ship     { pub health: int, name: Str }
+pub struct Pos      { pub x: int, pub y: int }
+pub struct Fleet    { flagship: Ship, pub size: int }
+pub struct Inner    { pub value: int }
+pub struct Outer    { pub mid: Inner, pub tag: int }
+pub struct Crate[T] { pub item: T, label: Str }
+
+pub enum Msg       { Welcome { id: int, nick: Str }, Quit }
+pub error NotFound { path: Str }
+
+pub fn make_ship(name: Str, health: int) -> Ship { return Ship(health = health, name = name) }
+pub fn name_of  (ship: *Ship)            -> Str  { return ship.name }
+pub fn rename(ship: *mut Ship, name: Str) { set ship.name = name }
+pub fn name_len(ship: *Ship) -> int {
+    let name_ptr = &ship.name
+    return len(*name_ptr)
+}
+
+pub fn make_fleet   (name: Str, size: int) -> Fleet { return Fleet(flagship = make_ship(name, 100), size = size) }
+pub fn flagship_name(fleet: *Fleet)        -> Str   { return fleet.flagship.name }
+pub fn flagship_hp  (fleet: *Fleet)        -> int   { return fleet.flagship.health }
+
+pub fn Crate.from[T](item: T, label: Str) -> Crate[T] { return Crate(item = item, label = label) }
+pub fn label_of  [T](crate: *Crate[T])    -> Str      { return crate.label }
+
+pub fn Msg.welcome(id: int, nick: Str) -> Msg                { return Msg.Welcome(id = id, nick = nick) }
+pub fn missing    (path: Str)          -> Nothing | NotFound { return NotFound(path = path) }

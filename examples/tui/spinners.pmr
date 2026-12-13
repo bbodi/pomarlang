@@ -1,0 +1,183 @@
+// Every spinner of std/tui, a gradient progress bar that fills and starts over, and a rainbow title.
+// Animation: frame waits 1/30 s at most, and the time decides what each spinner shows.
+//
+//     build/pomar run examples/tui/spinners.pmr --release
+import "./theme"
+import "std/os"
+import "std/tui"
+import "std/utf8"
+
+use tui
+
+// the card names, in the order of tui::SPINNERS
+let NAMES: Array[Str] = [
+    "Line",
+    "Dot",
+    "MiniDot",
+    "Jump",
+    "Pulse",
+    "Points",
+    "Globe",
+    "Moon",
+    "Monkey",
+    "Meter",
+    "Hamburger",
+    "Ellipsis",
+]
+
+struct App { sel: int, speed: f64, paused: bool, time: f64, last: f64 }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own term = Terminal.open(&mut session_memory) orelse err {
+        eprintln("spinners: ", err.why)
+        return
+    }
+    let mut app = App(sel = 1, speed = 1.0, paused = false, time = 0.0, last = os::now())
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut term, wait = some(1.0 / 30.0))
+        let now = os::now()
+        if not app.paused {
+            set app.time += (now - app.last) * app.speed
+        }
+        set app.last = now
+        let quit     = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own term)
+}
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    let count = len(SPINNERS)
+    if pressed(mut frame, Key.Left) or pressed(mut frame, Key.H) {
+        set app.sel = ((app.sel + count) - 1) % count
+    }
+    if pressed(mut frame, Key.Right) or pressed(mut frame, Key.L) {
+        set app.sel = (app.sel + 1) % count
+    }
+    if pressed(mut frame, Key.Up) or pressed(mut frame, Key.K) {
+        set app.sel = ((app.sel + count) - 4) % count
+    }
+    if pressed(mut frame, Key.Down) or pressed(mut frame, Key.J) {
+        set app.sel = (app.sel + 4) % count
+    }
+    if pressed(mut frame, Key.Plus) or pressed(mut frame, Key.Equals) {
+        set app.speed = min(app.speed * 1.5, 8.0)
+    }
+    if pressed(mut frame, Key.Minus) {
+        set app.speed = max(app.speed / 1.5, 0.125)
+    }
+    if pressed(mut frame, Key.Space) {
+        set app.paused = not app.paused
+    }
+    let area  = inset(frame.area, 1)
+    let parts = rows(mut allocator, area, [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(3), Size.Len(1)])
+    // a title whose rainbow drifts
+    let title = "✨ Spinners"
+    let mut x      = parts[0].x
+    let mut letter = 0
+    for code_point in title.chars() {
+        let color = tui::hsv((app.time * 0.15) + (f64(letter) * 0.03), 0.55, 1.0)
+        set x     = tui::put(
+            mut frame,
+            x,
+            parts[0].y,
+            utf8::to_str(mut allocator, code_point),
+            style = theme::colored(color).bold(),
+        )
+        set letter += 1
+    }
+    tui::put(
+        mut frame,
+        x + 2,
+        parts[0].y,
+        fmt(mut allocator, "speed ×", Fixed.from(app.speed, 2), if app.paused then "  paused" else ""),
+        style = theme::colored(theme::dim()),
+    )
+    // the cards, four a row
+    let grid = rows(mut allocator, parts[2], [Size.Fill(1), Size.Fill(1), Size.Fill(1)])
+    for row in 0..3 {
+        let cells = cols(mut allocator, grid[row], [Size.Fill(1), Size.Fill(1), Size.Fill(1), Size.Fill(1)], gap = 1)
+        for column in 0..4 {
+            let slot = (row * 4) + column
+            if slot >= count then continue
+            if clicked(mut frame, cells[column]) {
+                set app.sel = slot
+            }
+            card(mut frame, cells[column], slot, slot == app.sel, app.time)
+        }
+    }
+    // a bar that fills with an ease and starts again
+    let cycle = 4.0
+    let phase = (app.time / cycle) - floor(app.time / cycle)
+    let eased = if phase < 0.8 then tui::ease(phase / 0.8) else 1.0
+    let bar   = rows(mut allocator, parts[3], [Size.Len(1), Size.Len(1), Size.Len(1)])
+    let spin  = spinner_frame(SPINNERS[app.sel], app.time)
+    let label = if phase < 0.8 {
+        fmt(mut allocator, spin, " Downloading pomarlang.tar.gz", dots(app.time))
+    } else {
+        "✓ Done"
+    }
+    tui::put(
+        mut frame,
+        bar[0].x,
+        bar[0].y,
+        label,
+        style = theme::colored(if phase < 0.8 then theme::pink() else theme::green()),
+    )
+    let pct = fmt(mut allocator, int(round(eased * 100.0)), "%")
+    gauge(
+        mut frame,
+        Rect(x = bar[1].x, y = bar[1].y, w = min(bar[1].w, 60), h = 1),
+        eased,
+        label        = pct,
+        style        = theme::colored(theme::indigo()),
+        gradient_end = theme::pink(),
+    )
+    help(
+        mut frame,
+        parts[4],
+        ["←↑↓→", "pick", "space", "pause", "+/-", "speed", "q", "quit"],
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+    return pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc)
+}
+
+fn card(frame: *mut Frame, area: Rect, index: int, selected: bool, time: f64) {
+    let border = if selected then theme::pink() else theme::faint()
+    let inner  = block(mut frame, area, style = theme::colored(border), border = Border.Rounded)
+    if inner.h <= 0 then return
+    let glyph = spinner_frame(SPINNERS[index], time)
+    let hue   = tui::hsv((time * 0.1) + (f64(index) / 12.0), 0.6, 1.0)
+    let mid   = inner.y + ((inner.h - 1) / 2)
+    text(
+        mut frame,
+        Rect(x = inner.x, y = mid, w = inner.w, h = 1),
+        glyph,
+        style = theme::colored(hue).bold(),
+        align = Align.Center,
+    )
+    let name = Rect(x = inner.x, y = (inner.y + inner.h) - 1, w = inner.w, h = 1)
+    if inner.h >= 3 {
+        let style = if selected then theme::colored(theme::pink()).bold() else theme::colored(theme::dim())
+        text(mut frame, name, NAMES[index], style = style, align = Align.Center)
+    }
+}
+
+fn dots(time: f64) -> Str {
+    let step = int(time * 3.0) % 4
+    return if step == {
+        0    => ""
+        1    => "."
+        2    => ".."
+        else => "..."
+    }
+}

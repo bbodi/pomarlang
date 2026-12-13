@@ -1,0 +1,103 @@
+// std/heap under a seeded random load: blocks of many sizes are made, grown, shrunk and freed in any order, and
+// each one's bytes are checked before it goes. Then everything is freed, and one block of nearly the whole heap
+// must fit: the free blocks have joined.
+import "std/heap"
+import "std/rand"
+
+let HEAP_BYTES = 8 * mem::MB
+let SLOTS      = 512
+let ROUNDS     = 200000
+
+// a live block: its bytes all hold mark
+struct Block { bytes: Array[u8], mark: u8 }
+
+fn paint(block: *mut Block) {
+    for mut byte in &mut block.bytes { set *byte = block.mark }
+}
+
+fn intact(block: *Block) -> bool {
+    return not block.bytes.contains_where({ byte => byte != block.mark })
+}
+
+// sizes from a few bytes to 64 KiB, small ones the most common
+fn size_of(rng: *mut rand::Rng) -> int {
+    let class = mut rng.intn(100)
+    if class < 60 then return mut rng.range(1, 128)
+    if class < 90 then return mut rng.range(128, 4096)
+    return mut rng.range(4096, 65536)
+}
+
+#alloc fn main() {
+    let mut memory      = #alloc heap::Heap.create(HEAP_BYTES, name = "fuzz")
+    let mut allocator   = mut memory.allocator()
+    let mut setup_arena = #alloc mem::Arena.create(1 * mem::MB, name = "slots")
+    let mut setup       = mut setup_arena.allocator()
+    let mut slots       = Array[?Block].with_len(&mut setup, SLOTS)
+    let mut rng         = rand::Rng(20261201)
+    let counts = {
+        let mut made    = 0
+        let mut resized = 0
+        let mut freed   = 0
+        let mut refused = 0
+        for round in 0..ROUNDS {
+            let slot = mut rng.intn(SLOTS)
+            if let mut block = slots[slot] {
+                assert(intact(&block), "round ${round}: a block's bytes changed under it")
+                if mut rng.chance(0.3) {
+                    // grown or shrunk in place or moved: the bytes kept must be the old ones
+                    let before = block.bytes.len()
+                    let target = size_of(&mut rng)
+                    let kept   = min(before, target)
+                    mut block.bytes.resize(&mut allocator, target)
+                    for i in 0..kept {
+                        assert(block.bytes[i] == block.mark, "round ${round}: a resize lost bytes")
+                    }
+                    for i in kept..target { set block.bytes[i] = block.mark }
+                    set slots[slot] = some(block)
+                    set resized += 1
+                } else {
+                    block.bytes.free(&mut allocator)
+                    set slots[slot] = none
+                    set freed += 1
+                }
+                continue
+            }
+            let bytes = Array[u8].try_with_len(&mut allocator, size_of(&mut rng)) orelse {
+                set refused += 1
+                continue
+            }
+            let mut block = Block(bytes = bytes, mark = u8(mut rng.range(1, 256)))
+            paint(&mut block)
+            set slots[slot] = some(block)
+            set made += 1
+        }
+        struct(made = made, resized = resized, freed = freed, refused = refused)
+    }
+    let left = {
+        let mut count = 0
+        for slot in slots {
+            let block = slot orelse continue
+            assert(intact(&block), "a block's bytes changed before the end")
+            block.bytes.free(&mut allocator)
+            set count += 1
+        }
+        count
+    }
+    // Also exercise OOM refusal without tripping the debug soft-cap headroom warning.
+    let refused_huge = Array[u8].try_with_len(&mut allocator, HEAP_BYTES * 8) == none
+    assert(refused_huge, "expected try_with_len to refuse request above heap limit")
+    println(
+        "made ",
+        counts.made,
+        ", resized ",
+        counts.resized,
+        ", freed ",
+        counts.freed + left,
+        ", refused ",
+        counts.refused,
+    )
+    println("in use after the frees: ", memory.usage().used)
+    let whole = mem::try_alloc_bytes(&mut allocator, (HEAP_BYTES / 10) * 9)
+    println("nine tenths of the heap in one block: ", whole != none)
+    mem::free_bytes(&mut allocator, whole)
+}

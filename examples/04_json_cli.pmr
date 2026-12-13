@@ -1,0 +1,38 @@
+// 04_json_cli: typed JSON decode and encode directly into structs.
+//
+// Run: pomar run examples/04_json_cli.pmr
+
+import "std/json"
+
+struct Task {
+    id:    int,
+    title: Str,
+    done:  bool,
+}
+
+struct Board {
+    project: Str,
+    tasks:   Array[Task],
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "json")
+    let mut allocator = mut arena.allocator()
+
+    let input = "{\"project\":\"pomar\",\"tasks\":[{\"id\":1,\"title\":\"write spec\",\"done\":true},{\"id\":2,\"title\":\"ship v0.1\",\"done\":false}]}"
+    let mut board = json::decode[Board](&mut allocator, input) orelse err {
+        println("decode error: ${err}")
+        return
+    }
+
+    println("project: ${board.project}")
+    for mut task in &mut board.tasks {
+        if not task.done {
+            set task.done = true
+        }
+        println("  #${task.id} ${task.title} (done=${task.done})")
+    }
+
+    let encoded = json::encode(&mut allocator, board)
+    println("encoded: ${encoded}")
+}

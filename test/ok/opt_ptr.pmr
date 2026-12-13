@@ -1,0 +1,92 @@
+// ?*T and ?*fn are the pointer itself: none is the null pointer, so they are 8 bytes, zeroed memory is none,
+// and &x passes where a ?*T is taken.
+struct Node  { value: int, next: ?*Node }
+struct Table { first: ?*mut Node, on_done: ?*fn(int) -> int, label: ?Str }
+
+fn double(number: int) -> int { return number * 2 }
+fn find(head: ?*Node, wanted: int) -> ?*Node {
+    let mut cursor = head
+    loop {
+        let node = cursor orelse return
+        if node.value == wanted then return node
+        set cursor = node.next
+    }
+}
+fn total(head: ?*Node) -> int {
+    let node = head orelse return 0
+    return node.value + total(node.next)
+}
+
+fn last_of[T](items: *Array[T]) -> ?T { return if items.len() > 0 then items[items.len() - 1] else none }
+
+fn show_links(allocator: *mut mem::Allocator, second: *Node) {
+    let mut links = Array[?*Node].with_len(mut allocator, 3)
+    set links[1] = second
+    for link in links { print(if let node = link then node.value else -1, " ") }
+    println()
+}
+
+// a generic's ?T, with T a pointer, and pop's
+fn show_stack(allocator: *mut mem::Allocator, first: *Node, second: *Node, third: *Node) {
+    let mut stack = Array[*Node].with_cap(mut allocator, 4)
+    mut stack.push(mut allocator, first)
+    mut stack.push(mut allocator, second)
+    println((last_of(&stack) orelse third).value, " ", (mut stack.pop() orelse third).value, " ", stack.len())
+    mut stack.clear()
+    println(last_of(&stack) == none, " ", (mut stack.pop()) == none)
+}
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(64 * mem::KB, name = "test")
+    let mut memory = mut arena.allocator()
+    println(
+        #sizeof(?*Node),
+        " ",
+        #sizeof(?*mut int),
+        " ",
+        #sizeof(?*fn(int) -> int),
+        " ",
+        #sizeof(Node),
+        " ",
+        #sizeof(??*Node),
+        " ",
+        #sizeof(?int),
+    )
+    let third  = Node(value = 3, next = none)
+    let second = Node(value = 2, next = &third)
+    let first  = Node(value = 1, next = &second)
+    println(total(&first), " ", total(none), " ", find(&first, 3) == none, " ", find(&first, 9) == none)
+    if let node = find(&first, 2) {
+        println("found ", node.value)
+    } else {
+        println("missing")
+    }
+    println((find(&first, 7) orelse &first).value)
+
+    let mut table = Table(first = none, on_done = none, label = none)
+    println(table.first == none, " ", table.on_done == none)
+    let mut slot = Node(value = 10, next = none)
+    set table.first   = &mut slot
+    set table.on_done = double
+    if let mut node = table.first {
+        set node.value += 5
+    }
+    if let call = table.on_done {
+        println(call(slot.value))
+    }
+    set table.first = none
+    println(table.first == none)
+
+    // zeroed memory is none
+    show_links(&mut memory, &second)
+    let mut lookup = Map[Str, Node].with_cap(&mut memory, 4)
+    mut lookup.put(&mut memory, "a", Node(value = 7, next = none))
+    if let node = mut lookup.get_ptr("a") {
+        println(node.value)
+    }
+    println((mut lookup.get_ptr("b")) == none)
+    let nested: ??*Node = some(none)
+    println(nested == none)
+
+    show_stack(&mut memory, &first, &second, &third)
+}

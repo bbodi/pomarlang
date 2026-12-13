@@ -1,0 +1,129 @@
+test/lint/api_sample: what pomar api prints, e.g. for a module.
+
+pub struct Point { x: int, y: int }
+    A point in the plane.
+pub struct Handle { id: int, name: Str, .. }
+    Has hidden parts.
+pub struct Bare { .. }
+    (no doc)
+pub enum Event { Key { code: u32, mods: int }, Resize { w: int, h: int }, Quit }
+    What came in.
+pub error NotFound { path: Str }
+    The file is not there.
+pub error SampleError = NotFound | os::NotFound
+    Any error here.
+pub let MAX_A = 10
+    The limits, in bytes.
+pub let MAX_B: int = 20
+    The limits, in bytes.
+pub let ALONE = 3
+    (no doc)
+pub fn sin2(x: f64) -> f64
+    Sine and cosine.
+pub fn cos2(x: f64) -> f64
+    Sine and cosine.
+pub fn first(a: []int) -> int
+    The first element... of the Array.   panics: a is empty
+#link("abs") pub extern fn c_abs(x: i32) -> i32
+    (C: abs)
+pub fn op_show(x: int)
+    Overloaded for ints.
+pub fn op_show(x: Str)
+    Overloaded for Str.
+pub fn op_same(x: int | Str | f64, w: int)
+    Overloaded alike: one line, the types joined.
+pub struct Box[T] { v: T }
+    A box of one value.
+Box[T].make(x: T) -> Box[T]
+    A Box holding x; written as the constructor form.
+pub fn risky(x: int) -> int
+    Calls panic but does not say so: pomar api adds panics: undocumented.   panics: undocumented
+pub fn stop() -> Never
+    Ends the program: a Never function may panic without a line.
+pub fn Point.at(x: int, y: int) -> Point
+    A point at x, y.
+pub fn shift(point: *mut Point, dx: int)
+    Moves point right by dx.
+pub #impl(op::eq) fn same(a: Point, b: Point) -> bool
+    Points compare by x, then y.
+pub fn place(h: *Handle, at: Point) -> int
+    The x of at, whatever h holds.
+pub fn origin() -> Point
+    The origin.
+pub fn first(a: []int) -> int
+    The first element... of the Array. More prose here.
+    panics: a is empty
+    cost: O(1)
+pomar: hidden is private to test/lint/api_sample (--all shows it)
+pub struct Point { x: int, y: int }
+    A point in the plane.
+
+constructors:
+    pub fn Point.at(x: int, y: int) -> Point
+        A point at x, y.
+
+functions (first parameter):
+    pub fn shift(point: *mut Point, dx: int)
+        Moves point right by dx.
+
+hooks:
+    pub #impl(op::eq) fn same(a: Point, b: Point) -> bool
+        Points compare by x, then y.
+
+also takes Point:
+    pub fn place(h: *Handle, at: Point) -> int
+        The x of at, whatever h holds.
+
+returns Point:
+    pub fn origin() -> Point
+        The origin.
+pub fn Point.at(x: int, y: int) -> Point
+    A point at x, y.
+functions (first parameter):
+    pub fn place(h: *Handle, at: Point) -> int
+        The x of at, whatever h holds.
+test/lint/api_dir/shape:
+pub struct Shape { side: int }
+    A square of a side.
+
+constructors:
+    pub fn Shape.square(side: int) -> Shape
+        A square of side.
+
+functions (first parameter):
+    pub fn area(shape: Shape) -> int
+        The area of shape.
+
+hooks:
+    pub #impl(core::fmt) fn format(shape: Shape, w: *mut Writer)
+        Prints shape as its side: a hook whose target is Shape.
+
+in test/lint/api_dir/canvas:
+also takes Shape:
+    pub fn paint(canvas: *mut Canvas, shape: shape::Shape, times_to_repeat_the_painting: int, offset_from_the_left_edge: int)
+        Draws shape on canvas: a header too long for one line, which pomar api still prints on one.
+    pub #impl(op::add) fn add(canvas: Canvas, shape: shape::Shape) -> Canvas
+        Adds shape to canvas: a hook on Canvas, which only also takes a Shape.
+    pub fn Frame.around(shape: shape::Shape) -> Frame
+        The frame around shape: declared on Frame, so not called on a Shape.
+
+returns Shape:
+    pub fn biggest(canvas: *Canvas) -> shape::Shape
+        The biggest shape that fits.
+test/lint/api_dir/canvas:
+also takes Shape:
+    pub fn paint(canvas: *mut Canvas, shape: shape::Shape, times_to_repeat_the_painting: int, offset_from_the_left_edge: int)
+        Draws shape on canvas: a header too long for one line, which pomar api still prints on one.
+    pub #impl(op::add) fn add(canvas: Canvas, shape: shape::Shape) -> Canvas
+        Adds shape to canvas: a hook on Canvas, which only also takes a Shape.
+    pub fn Frame.around(shape: shape::Shape) -> Frame
+        The frame around shape: declared on Frame, so not called on a Shape.
+
+test/lint/api_dir/shape:
+functions (first parameter):
+    pub fn area(shape: Shape) -> int
+        The area of shape.
+
+hooks:
+    pub #impl(core::fmt) fn format(shape: Shape, w: *mut Writer)
+        Prints shape as its side: a hook whose target is Shape.

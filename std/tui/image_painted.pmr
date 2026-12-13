@@ -1,0 +1,432 @@
+import "std/gzip"
+
+// ---- images painted over the cells: iTerm2 and Sixel ----
+
+// An image draw_image put in a protocol that paints over the cells rather than in them. Its visible cells are blank
+// in the grid, and show paints the picture over them after the cells go out.
+struct PaintedImage {
+    key:   PaintKey,
+    image: Image,
+    // the layer it was drawn in: a painted image a popup covers goes to half blocks
+    layer: int,
+    // room to build one piece of it while it goes out: a sixel band (6 rows) or a PNG row, of the visible width
+    scratch: Array[u8],
+    // show paints it this frame
+    paint: bool,
+}
+
+// A painted image as the screen shows it. One the same as last frame's, with no cell under it written, is left as
+// it is.
+struct PaintKey { image: u32, box: Rect, clip: Rect, protocol: ImageProtocol }
+
+#impl(op::eq) fn equals(a: PaintKey, b: PaintKey) -> bool {
+    return (a.image == b.image) and same_box(a.box, b.box) and same_box(a.clip, b.clip) and (a.protocol == b.protocol)
+}
+
+fn same_box(a: Rect, b: Rect) -> bool { return (a.x == b.x) and (a.y == b.y) and (a.w == b.w) and (a.h == b.h) }
+
+// the painted images a frame holds; draw_image puts any more in half blocks
+let PAINTED_MAX = 16
+
+// where a sixel pixel is left as the screen shows it
+let CLEAR: u8 = 255
+
+// image's cells in shown blanked, their background kept, for show to paint it scaled to box over them; in half
+// blocks when the frame holds PAINTED_MAX painted images already
+fn reserve_painted(
+    frame:     *mut Frame,
+    allocator: *mut mem::Allocator,
+    box:       Rect,
+    shown:     Rect,
+    image:     *Image,
+    protocol:  ImageProtocol,
+) {
+    let clip = intersect(frame.clip, shown)
+    if (clip.w <= 0) or (clip.h <= 0) then return
+    if frame.painted.len() == PAINTED_MAX {
+        half_blocks(mut frame, box, shown, image)
+        return
+    }
+    let wide    = pixel_grid(frame.terminal, box, image, protocol).w
+    let across  = ((((clip.x + clip.w) - box.x) * wide) / box.w) - (((clip.x - box.x) * wide) / box.w)
+    let piece   = if protocol == ImageProtocol.Sixel then across * 6 else 1 + (across * 4)
+    let scratch = Array[u8].with_len(mut allocator, piece)
+    let painted = PaintedImage(
+        key     = PaintKey(image = image.id, box = box, clip = clip, protocol = protocol),
+        image   = *image,
+        layer   = frame.layer,
+        scratch = scratch,
+        paint   = false,
+    )
+    mut frame.painted.push(mut allocator, painted)
+    for y in clip.y..(clip.y + clip.h) {
+        for x in clip.x..(clip.x + clip.w) { set_cell_in(mut frame, x, y, c' ', Style(), clip) }
+    }
+}
+
+// The pixels the whole of box is painted with. Sixel paints the screen's own pixels, a cell's size each cell.
+// iTerm2 scales what it gets to the cells, so it gets no more than the image has nor the screen shows, and at
+// least a pixel a cell. Until the terminal gives its cell size, it is taken as 10 by 20 pixels, so a small box
+// does not get the whole image.
+fn pixel_grid(terminal: *Terminal, box: Rect, image: *Image, protocol: ImageProtocol) -> Size2 {
+    let cell = terminal.cell_size orelse CellSize(w = 10, h = 20)
+    if protocol == ImageProtocol.Sixel then return Size2(w = box.w * cell.w, h = box.h * cell.h)
+    return Size2(w = max(min(box.w * cell.w, image.w), box.w), h = max(min(box.h * cell.h, image.h), box.h))
+}
+
+// Before the cells go out. A painted image under a popup goes to half blocks, as a picture over the cells would
+// hide the popup. The cells of one the screen shows and this frame does not are written again, which erases it.
+// One paints when it is new or moved, when a cell under it is written, or over another that paints.
+fn settle_painted(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    let mut at       = frame.painted.len()
+    while at > 0 {
+        set at -= 1
+        let painted = frame.painted[at]
+        if not under_popup(frame, painted) then continue
+        mut frame.painted.remove_at(at)
+        in_half_blocks(mut frame, &painted)
+    }
+    for key in terminal.painted_shown {
+        if not frame.painted.contains_where({ painted => painted.key == key }) {
+            rewrite(mut terminal, key.clip)
+        }
+    }
+    for i in 0..frame.painted.len() {
+        let key   = frame.painted[i].key
+        let paint = terminal.redraw or
+            (not terminal.painted_shown.contains(key)) or
+            written_in(terminal, key.clip) or
+            frame.painted.slice(0, i).contains_where({ below => below.paint and overlap(below.key.clip, key.clip) })
+        set frame.painted[i].paint = paint
+    }
+}
+
+// whether a popup above the layer painted was drawn in covers part of it
+fn under_popup(frame: *Frame, painted: PaintedImage) -> bool {
+    return frame.covers.contains_where({ cover =>
+        (cover.layer > painted.layer) and overlap(cover.box, painted.key.clip)
+    })
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    let both = intersect(a, b)
+    return (both.w > 0) and (both.h > 0)
+}
+
+// painted drawn in half blocks in the clip and the layer it was drawn in
+fn in_half_blocks(frame: *mut Frame, painted: *PaintedImage) {
+    let clip_was    = frame.clip
+    let layer_was   = frame.layer
+    set frame.clip  = painted.key.clip
+    set frame.layer = painted.layer
+    half_blocks(mut frame, painted.key.box, painted.key.clip, &painted.image)
+    set frame.clip  = clip_was
+    set frame.layer = layer_was
+}
+
+// The cells of r, and the one left of each row (where a wide character may reach in), made to differ from the screen,
+// so show writes them all.
+fn rewrite(terminal: *mut Terminal, r: Rect) {
+    for y in max(r.y, 0)..min(r.y + r.h, terminal.h) {
+        for x in max(r.x - 1, 0)..min(r.x + r.w, terminal.w) {
+            // the right half of a wide character is no cell a frame can hold
+            set terminal.front[(y * terminal.w) + x].code_point = WIDE_REST
+        }
+    }
+}
+
+// whether show writes a cell of r this frame
+fn written_in(terminal: *Terminal, r: Rect) -> bool {
+    for y in r.y..(r.y + r.h) {
+        for x in r.x..(r.x + r.w) {
+            let index = (y * terminal.w) + x
+            // the right half of a wide character goes out with its left half, which may be left of r
+            let at = if terminal.back[index].code_point == WIDE_REST then index - 1 else index
+            if not same(terminal, terminal.back[at], terminal.front[at]) then return true
+        }
+    }
+    return false
+}
+
+// After the cells went out: the painted images that paint, each from the top left of its visible cells with the
+// cursor put back after it, and what the screen now shows noted.
+fn paint_images(frame: *mut Frame) {
+    let mut terminal = frame.terminal
+    for mut painted in &mut frame.painted {
+        if not painted.paint then continue
+        // an inline UI's moves count from the row its cursor is on, which the restore puts back
+        let row_was = if let view = terminal.inline then view.row else 0
+        emit(mut terminal, "\x1b7")
+        move_to(mut terminal, painted.key.clip.x, painted.key.clip.y)
+        if painted.key.protocol == ImageProtocol.Sixel {
+            paint_sixel(mut terminal, mut painted)
+        } else {
+            paint_iterm2(mut terminal, mut painted)
+        }
+        emit(mut terminal, "\x1b8")
+        if let mut view = &mut terminal.inline {
+            set view.row = row_was
+        }
+    }
+    mut terminal.painted_shown.clear()
+    for painted in frame.painted { mut terminal.painted_shown.try_push(painted.key) }
+}
+
+// The pixels of the visible part of a painted image: x0..x1 and y0..y1 of its image scaled to grid.
+struct Crop { grid: Size2, x0: int, x1: int, y0: int, y1: int }
+
+fn Crop.of(terminal: *Terminal, painted: *PaintedImage) -> Crop {
+    let key  = painted.key
+    let grid = pixel_grid(terminal, key.box, &painted.image, key.protocol)
+    return Crop(
+        grid = grid,
+        x0   = ((key.clip.x - key.box.x) * grid.w) / key.box.w,
+        x1   = (((key.clip.x + key.clip.w) - key.box.x) * grid.w) / key.box.w,
+        y0   = ((key.clip.y - key.box.y) * grid.h) / key.box.h,
+        y1   = (((key.clip.y + key.clip.h) - key.box.y) * grid.h) / key.box.h,
+    )
+}
+
+// ---- iTerm2 ----
+
+// The painted image as an iTerm2 inline image: an uncompressed PNG of its visible part, stretched over its visible
+// cells.
+fn paint_iterm2(terminal: *mut Terminal, painted: *mut PaintedImage) {
+    let crop = Crop.of(terminal, painted)
+    emit(mut terminal, "\x1b]1337;File=inline=1;width=")
+    emit_int(mut terminal, painted.key.clip.w)
+    emit(mut terminal, ";height=")
+    emit_int(mut terminal, painted.key.clip.h)
+    emit(mut terminal, ";preserveAspectRatio=0:")
+    let mut png = Png(crc = 0, adler = 1, carry = 0, carried = 0, block_left = 0, raw_left = 0)
+    write_png(mut terminal, &mut png, mut painted, crop)
+    base64_end(mut terminal, &mut png)
+    emit_byte(mut terminal, 0x07)
+}
+
+// A PNG on its way out as Base64: the checksums so far, the bytes waiting for a whole Base64 group, and what is left
+// of the stored DEFLATE block and of the whole image's bytes.
+struct Png { crc: u32, adler: u32, carry: u32, carried: int, block_left: int, raw_left: int }
+
+// a stored DEFLATE block holds at most this many bytes
+let STORED_MAX = 65535
+
+let BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// crop's pixels as an RGBA PNG whose one IDAT is a zlib stream of stored blocks: no compression, no allocation
+fn write_png(terminal: *mut Terminal, png: *mut Png, painted: *mut PaintedImage, crop: Crop) {
+    let w        = crop.x1 - crop.x0
+    let h        = crop.y1 - crop.y0
+    let row_size = 1 + (w * 4)
+    let raw      = h * row_size
+    let blocks   = (raw + STORED_MAX - 1) / STORED_MAX
+    base64_out(mut terminal, mut png, [0x89, c'P', c'N', c'G', c'\r', c'\n', 0x1A, c'\n'])
+    // IHDR: the size, 8 bits a channel, RGBA, no interlace
+    chunk_start(mut terminal, mut png, 13, "IHDR")
+    chunk_u32(mut terminal, mut png, u32(w))
+    chunk_u32(mut terminal, mut png, u32(h))
+    chunk_bytes(mut terminal, mut png, [8, 6, 0, 0, 0])
+    chunk_end(mut terminal, mut png)
+    // IDAT: the zlib header (no dictionary, fastest), stored blocks of the filtered rows, the Adler32
+    chunk_start(mut terminal, mut png, 2 + (blocks * 5) + raw + 4, "IDAT")
+    chunk_bytes(mut terminal, mut png, [0x78, 0x01])
+    set png.raw_left = raw
+    for y in crop.y0..crop.y1 {
+        set painted.scratch[0] = 0   // filter: none
+        for x in crop.x0..crop.x1 {
+            let pixel                   = sample(&painted.image, x, y, crop.grid.w, crop.grid.h)
+            let at                      = 1 + ((x - crop.x0) * 4)
+            set painted.scratch[at]     = u8(pixel.red)
+            set painted.scratch[at + 1] = u8(pixel.green)
+            set painted.scratch[at + 2] = u8(pixel.blue)
+            set painted.scratch[at + 3] = u8(pixel.alpha)
+        }
+        stored(mut terminal, mut png, painted.scratch.slice(0, row_size))
+    }
+    chunk_u32(mut terminal, mut png, png.adler)
+    chunk_end(mut terminal, mut png)
+    chunk_start(mut terminal, mut png, 0, "IEND")
+    chunk_end(mut terminal, mut png)
+}
+
+fn chunk_start(terminal: *mut Terminal, png: *mut Png, size: int, kind: Str) {
+    base64_out(mut terminal, mut png, be32(u32(size)))
+    set png.crc = 0
+    chunk_bytes(mut terminal, mut png, kind.as_bytes())
+}
+
+fn chunk_end(terminal: *mut Terminal, png: *mut Png) { base64_out(mut terminal, mut png, be32(png.crc)) }
+
+fn chunk_u32(terminal: *mut Terminal, png: *mut Png, value: u32) { chunk_bytes(mut terminal, mut png, be32(value)) }
+
+fn be32(value: u32) -> [4]u8 {
+    return [u8(value >> 24), u8((value >> 16) & 255), u8((value >> 8) & 255), u8(value & 255)]
+}
+
+fn chunk_bytes(terminal: *mut Terminal, png: *mut Png, bytes: []u8) {
+    set png.crc = gzip::crc32_update(png.crc, bytes)
+    base64_out(mut terminal, mut png, bytes)
+}
+
+// image bytes into the IDAT, a stored block's header first wherever one starts
+fn stored(terminal: *mut Terminal, png: *mut Png, bytes: []u8) {
+    let mut from = 0
+    while from < bytes.len() {
+        if png.block_left == 0 {
+            let size = min(png.raw_left, STORED_MAX)
+            let last = if size == png.raw_left then 1 else 0
+            // the block's size, then its ones' complement, both little-endian
+            let inverse = 0xFFFF - size
+            let header  = [u8(last), u8(size & 255), u8(size >> 8), u8(inverse & 255), u8(inverse >> 8)]
+            chunk_bytes(mut terminal, mut png, header)
+            set png.block_left = size
+        }
+        let until = min(from + png.block_left, bytes.len())
+        let part  = bytes.slice(from, until)
+        chunk_bytes(mut terminal, mut png, part)
+        set png.adler = gzip::adler32_update(png.adler, part)
+        set png.block_left -= part.len()
+        set png.raw_left   -= part.len()
+        set from = until
+    }
+}
+
+// bytes out as Base64, three bytes at a time; base64_end writes the last one or two
+fn base64_out(terminal: *mut Terminal, png: *mut Png, bytes: []u8) {
+    for byte in bytes {
+        set png.carry = (png.carry << 8) | u32(byte)
+        set png.carried += 1
+        if png.carried == 3 {
+            for shift in [18, 12, 6, 0] {
+                emit_byte(mut terminal, BASE64_DIGITS.as_bytes()[int((png.carry >> u32(shift)) & 63)])
+            }
+            set png.carry   = 0
+            set png.carried = 0
+        }
+    }
+}
+
+fn base64_end(terminal: *mut Terminal, png: *mut Png) {
+    if png.carried == 0 then return
+    let bits = png.carry << u32(8 * (3 - png.carried))
+    for i, shift in [18, 12, 6, 0] {
+        emit_byte(mut terminal, if i <= png.carried {
+            BASE64_DIGITS.as_bytes()[int((bits >> u32(shift)) & 63)]
+        } else {
+            c'='
+        })
+    }
+    set png.carry   = 0
+    set png.carried = 0
+}
+
+// ---- Sixel ----
+
+// The painted image in DEC sixel graphics: its visible part at the screen's pixels, each blended over its cell's
+// background, in the colors of a 6 by 6 by 6 cube. A pixel that leaves the cell as it is (see over) is not set.
+fn paint_sixel(terminal: *mut Terminal, painted: *mut PaintedImage) {
+    let crop = Crop.of(terminal, painted)
+    let w    = crop.x1 - crop.x0
+    let h    = crop.y1 - crop.y0
+    let cell = terminal.cell_size orelse CellSize(w = 1, h = 2)
+    // 0;1: pixels not set stay as they are; "1;1: square pixels, w by h of them
+    emit(mut terminal, "\x1bP0;1;0q\"1;1;")
+    emit_int(mut terminal, w)
+    emit_byte(mut terminal, c';')
+    emit_int(mut terminal, h)
+    let mut defined = [216]bool(fill = false)
+    let mut top     = 0
+    while top < h {
+        let mut present = [216]bool(fill = false)
+        for row in 0..6 {
+            for x in 0..w {
+                let y     = top + row
+                let color = if y >= h {
+                    CLEAR
+                } else {
+                    let pixel  = sample(&painted.image, crop.x0 + x, crop.y0 + y, crop.grid.w, crop.grid.h)
+                    let cell_x = painted.key.clip.x + (x / cell.w)
+                    let cell_y = painted.key.clip.y + (y / cell.h)
+                    let under  = terminal.back[(cell_y * terminal.w) + cell_x].bg
+                    if let shown = over(pixel, under) then cube(shown) else CLEAR
+                }
+                set painted.scratch[(row * w) + x] = color
+                if color != CLEAR {
+                    set present[int(color)] = true
+                }
+            }
+        }
+        let mut first = true
+        for color in 0..216 {
+            if not present[color] then continue
+            // $ goes back to the band's start for the next color
+            if not first {
+                emit_byte(mut terminal, c'$')
+            }
+            set first = false
+            emit_byte(mut terminal, c'#')
+            emit_int(mut terminal, color)
+            if not defined[color] {
+                // the color in percent: each level of the cube is 20
+                emit(mut terminal, ";2;")
+                emit_int(mut terminal, (color / 36) * 20)
+                emit_byte(mut terminal, c';')
+                emit_int(mut terminal, ((color / 6) % 6) * 20)
+                emit_byte(mut terminal, c';')
+                emit_int(mut terminal, (color % 6) * 20)
+                set defined[color] = true
+            }
+            sixel_row(mut terminal, painted.scratch.slice(0, w * 6), w, u8(color))
+        }
+        set top += 6
+        // - goes down to the next band; none after the last, which could scroll the screen
+        if top < h {
+            emit_byte(mut terminal, c'-')
+        }
+    }
+    emit(mut terminal, "\x1b\\")
+}
+
+// a band's sixels of one color, runs of four or more as !count, the empty ones at the end left out
+fn sixel_row(terminal: *mut Terminal, band: []u8, w: int, color: u8) {
+    let mut run_char: u8 = 0
+    let mut run          = 0
+    for x in 0..w {
+        let mut bits = 0
+        for row in 0..6 {
+            if band[(row * w) + x] == color {
+                set bits = bits | (1 << row)
+            }
+        }
+        let char = u8(63 + bits)
+        if char == run_char {
+            set run += 1
+            continue
+        }
+        sixel_run(mut terminal, run_char, run)
+        set run_char = char
+        set run      = 1
+    }
+    if run_char != c'?' {
+        sixel_run(mut terminal, run_char, run)
+    }
+}
+
+fn sixel_run(terminal: *mut Terminal, char: u8, count: int) {
+    if count >= 4 {
+        emit_byte(mut terminal, c'!')
+        emit_int(mut terminal, count)
+        emit_byte(mut terminal, char)
+        return
+    }
+    for _ in 0..count { emit_byte(mut terminal, char) }
+}
+
+// a color's nearest in the 6 by 6 by 6 cube, as its palette number 0 to 215
+fn cube(color: u32) -> u8 {
+    let red   = ((int((color >> 16) & 255) * 5) + 127) / 255
+    let green = ((int((color >> 8) & 255) * 5) + 127) / 255
+    let blue  = ((int(color & 255) * 5) + 127) / 255
+    return u8((red * 36) + (green * 6) + blue)
+}

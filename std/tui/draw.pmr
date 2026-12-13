@@ -1,0 +1,414 @@
+import "std/unicode"
+import "std/utf8"
+
+// ---- cells ----
+
+// How many cells a code point takes: 0 for controls and combining marks, 2 for wide ones (East Asian wide
+// characters, emoji), and 1 for everything else.
+pub fn width(codepoint: u32) -> int {
+    if codepoint < 0x7F then return if codepoint < c' ' then 0 else 1
+    if codepoint == WIDE_REST then return 0
+    if codepoint < 0xA0 then return 0
+    if codepoint < 0x300 then return 1
+    if (codepoint == 0x200D) or
+        ((codepoint >= 0xFE00) and (codepoint <= 0xFE0F)) or
+        ((codepoint >= 0x200B) and (codepoint <= 0x200F)) {
+        return 0
+    }
+    if unicode::is_mark(codepoint) then return 0
+    if codepoint < 0x1100 then return 1
+    let mut index = 0
+    while index < len(WIDE) {
+        if codepoint < WIDE[index] then return 1
+        if codepoint <= WIDE[index + 1] then return 2
+        set index += 2
+    }
+    return 1
+}
+
+// How many cells text takes on one line. A tab counts as 4. A character of several code points (an emoji
+// sequence, a letter and its combining marks) counts once.
+pub fn str_width(text: Str) -> int {
+    let mut total = 0
+    if is_ascii(text) {
+        for byte in text.as_bytes() { set total += if byte == c'\t' then 4 else width(u32(byte)) }
+        return total
+    }
+    let mut offset = 0
+    while offset < text.len() {
+        let stop = char_end(text, offset)
+        set total += char_width(text.slice(offset, stop))
+        set offset = stop
+    }
+    return total
+}
+
+// every byte of text is ASCII, so every byte is a character of its own: most text needs no segmenting
+fn is_ascii(text: Str) -> bool {
+    for byte in text.as_bytes() { if byte >= 0x80 then return false }
+    return true
+}
+
+// where the character that starts at offset ends: after its code point, or after the cluster of code points that
+// shows as one character
+fn char_end(text: Str, offset: int) -> int {
+    let next = offset + max(utf8::decode(text, offset).size, 1)
+    // a code point before plain ASCII, or at the end, is a character of its own: most text needs no segmenting
+    if (next >= text.len()) or (text.as_bytes()[next] < 0x80) then return next
+    return max(unicode::next_grapheme(text, offset), next)
+}
+
+// the cells one character takes, as char_end cuts them: its first code point's, except that an emoji asked for
+// with VS16 and a flag (two regional indicators) take two
+fn char_width(character: Str) -> int {
+    let first = utf8::decode(character, 0)
+    if first.code_point == c'\t' then return 4
+    let w = width(first.code_point)
+    if (w != 1) or (first.size >= character.len()) then return w
+    if (first.code_point >= 0x1F1E6) and (first.code_point <= 0x1F1FF) then return 2
+    return if character.contains("\uFE0F") then 2 else 1
+}
+
+// first and last of each wide range, sorted
+let WIDE: Array[u32] = [
+     0x1100,  0x115F,  0x231A,  0x231B,  0x2329,  0x232A,  0x23E9,  0x23EC,  0x23F0,  0x23F0,  0x23F3,  0x23F3,
+     0x25FD,  0x25FE,  0x2614,  0x2615,  0x2630,  0x2637,  0x2648,  0x2653,  0x267F,  0x267F,  0x268A,  0x268F,
+     0x2693,  0x2693,  0x26A1,  0x26A1,  0x26AA,  0x26AB,  0x26BD,  0x26BE,  0x26C4,  0x26C5,  0x26CE,  0x26CE,
+     0x26D4,  0x26D4,  0x26EA,  0x26EA,  0x26F2,  0x26F3,  0x26F5,  0x26F5,  0x26FA,  0x26FA,  0x26FD,  0x26FD,
+     0x2705,  0x2705,  0x270A,  0x270B,  0x2728,  0x2728,  0x274C,  0x274C,  0x274E,  0x274E,  0x2753,  0x2755,
+     0x2757,  0x2757,  0x2795,  0x2797,  0x27B0,  0x27B0,  0x27BF,  0x27BF,  0x2B1B,  0x2B1C,  0x2B50,  0x2B50,
+     0x2B55,  0x2B55,  0x2E80,  0x303E,  0x3041,  0xA4CF,  0xA960,  0xA97F,  0xAC00,  0xD7A3,  0xF900,  0xFAFF,
+     0xFE10,  0xFE19,  0xFE30,  0xFE6F,  0xFF00,  0xFF60,  0xFFE0,  0xFFE6, 0x16FE0, 0x18CD5, 0x18CFF, 0x18D08,
+    0x1AFF0, 0x1AFF3, 0x1AFF5, 0x1AFFB, 0x1AFFD, 0x1AFFE, 0x1B000, 0x1B2FF, 0x1D300, 0x1D356, 0x1D360, 0x1D376,
+    0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF, 0x1F18E, 0x1F18E, 0x1F191, 0x1F19A, 0x1F200, 0x1F251, 0x1F260, 0x1F265,
+    0x1F300, 0x1F64F, 0x1F680, 0x1F6FF, 0x1F7E0, 0x1F7EB, 0x1F7F0, 0x1F7F0, 0x1F90C, 0x1F9FF, 0x1FA70, 0x1FAFF,
+    0x20000, 0x2FFFD, 0x30000, 0x3FFFD,
+]
+
+// one cell, cut to clip and to the frame's clip; a wide one that does not fit is a space. code_point may name a
+// character in the back grid's pool (Cell)
+fn set_cell_in(frame: *mut Frame, x: int, y: int, code_point: u32, style: Style, clip: Rect) {
+    if (not contains(clip, x, y)) or (not contains(frame.clip, x, y)) then return
+    if covered(frame, x, y) then return
+    let mut terminal = frame.terminal
+    let index = (y * terminal.w) + x
+    let old   = terminal.back[index]
+    // below CLUSTER a plain code point: the common case, without the call
+    let wide  = (if code_point < CLUSTER then width(code_point) else cell_width(&terminal.back_text, code_point)) == 2
+    let shown = if wide and ((not contains(clip, x + 1, y)) or (not contains(frame.clip, x + 1, y))) {
+        c' '
+    } else {
+        code_point
+    }
+    // the halves of a wide character this overwrites become spaces
+    if (old.code_point == WIDE_REST) and (x > 0) {
+        set terminal.back[index - 1].code_point = c' '
+    }
+    let old_wide = if old.code_point < CLUSTER {
+        width(old.code_point) == 2
+    } else {
+        cell_width(&terminal.back_text, old.code_point) == 2
+    }
+    if old_wide and (not (wide and (shown != c' '))) and ((x + 1) < terminal.w) {
+        set terminal.back[index + 1].code_point = c' '
+    }
+    let cell = Cell(
+        code_point      = shown,
+        fg              = paint(style.fg, old.fg),
+        bg              = paint(style.bg, old.bg),
+        underline_color = paint(style.underline_color, 0),
+        attrs           = style.attrs,
+        underline       = style.underline_style,
+        link            = style.link,
+        trail_stamp     = 0,
+    )
+    set terminal.back[index] = cell
+    if is_cluster(shown) {
+        set terminal.back_clusters[y] = true
+    }
+    if wide and (shown != c' ') {
+        if (cell_width(&terminal.back_text, terminal.back[index + 1].code_point) == 2) and ((x + 2) < terminal.w) {
+            set terminal.back[index + 2].code_point = c' '
+        }
+        let mut rest = cell
+        set rest.code_point          = WIDE_REST
+        set terminal.back[index + 1] = rest
+    }
+}
+
+// whether an overlay above the layer drawing now covers x, y
+fn covered(frame: *Frame, x: int, y: int) -> bool {
+    for cover in frame.covers {
+        if (cover.layer > frame.layer) and contains(cover.box, x, y) then return true
+    }
+    return false
+}
+
+fn paint(want: u32, have: u32) -> u32 {
+    if want == DEFAULT then return have
+    if want == RESET then return 0
+    return want
+}
+
+// s on one line from x, cut at clip's right edge: where the next cell would go
+fn put_in(frame: *mut Frame, x: int, y: int, text: Str, style: Style, clip: Rect) -> int {
+    let mut cursor = x
+    let end = clip.x + clip.w
+    if is_ascii(text) {
+        for byte in text.as_bytes() {
+            if cursor >= end then break
+            if (byte >= c' ') and (byte < 0x7F) {
+                set_cell_in(mut frame, cursor, y, u32(byte), style, clip)
+                set cursor += 1
+            } else {
+                set cursor = put_char_in(mut frame, cursor, y, u32(byte), style, clip)
+            }
+        }
+        return cursor
+    }
+    let mut offset = 0
+    while (offset < text.len()) and (cursor < end) {
+        let stop   = char_end(text, offset)
+        set cursor = put_text_char_in(mut frame, cursor, y, text.slice(offset, stop), style, clip)
+        set offset = stop
+    }
+    return cursor
+}
+
+// one character as char_end cuts it, drawn as put_in draws it: where the next cell would go
+fn put_text_char_in(frame: *mut Frame, x: int, y: int, character: Str, style: Style, clip: Rect) -> int {
+    let first = utf8::decode(character, 0)
+    if first.size >= character.len() then return put_char_in(mut frame, x, y, first.code_point, style, clip)
+    let w = char_width(character)
+    if w == 0 then return x
+    // only a character that lands is kept in the pool; a full pool shows the first code point alone
+    if contains(clip, x, y) and contains(frame.clip, x, y) and (not covered(frame, x, y)) {
+        let mut terminal = frame.terminal
+        let code_point = store_cluster(mut terminal, character, w) orelse first.code_point
+        set_cell_in(mut frame, x, y, code_point, style, clip)
+    }
+    return x + w
+}
+
+// one character as put_in draws it: a tab is 4 spaces, a zero-width one is skipped. Where the next cell would go
+fn put_char_in(frame: *mut Frame, x: int, y: int, code_point: u32, style: Style, clip: Rect) -> int {
+    if code_point == c'\t' {
+        for k in 0..4 { set_cell_in(mut frame, x + k, y, c' ', style, clip) }
+        return x + 4
+    }
+    let w = width(code_point)
+    if w == 0 then return x
+    set_cell_in(mut frame, x, y, code_point, style, clip)
+    return x + w
+}
+
+// ---- cells ----
+
+// Draws what body draws cut to r: no cell lands outside it. Inside another clipped, the cut is to both rects.
+// A popup drawn in body is not cut, since it belongs above the rest of the screen.
+//
+//     let inner = tui::viewport(&mut f, r, total, &mut scroll)
+//     tui::clipped(&mut f, inner, { for i in 0..total { tui::put(&mut f, inner.x - left, inner.y + i - scroll.top, rows[i]) } })
+pub fn clipped(frame: *mut Frame, r: Rect, body: #block()) {
+    let was        = frame.clip
+    set frame.clip = intersect(was, r)
+    body()
+    set frame.clip = was
+}
+
+// The part of a and b that both cover, empty when they do not meet.
+pub fn intersect(a: Rect, b: Rect) -> Rect {
+    let left   = max(a.x, b.x)
+    let top    = max(a.y, b.y)
+    let right  = min(a.x + a.w, b.x + b.w)
+    let bottom = min(a.y + a.h, b.y + b.h)
+    return Rect(x = left, y = top, w = max(right - left, 0), h = max(bottom - top, 0))
+}
+
+// One cell as the frame holds it so far: its code point and its look. The right half of a wide character has
+// code point 0, and a character of several code points gives its first. A fg or bg of RESET is the terminal's own color.
+pub struct CellView { pub code_point: u32, pub style: Style }
+
+// The cell at x, y as drawn so far this frame, or none off the screen. Use it to draw over what is there, as
+// tint and dim_rect do.
+pub fn cell(frame: *Frame, x: int, y: int) -> ?CellView {
+    if not contains(frame.area, x, y) then return none
+    let held       = frame.terminal.back[(y * frame.terminal.w) + x]
+    let code_point = if held.code_point == WIDE_REST {
+        0
+    } else if is_cluster(held.code_point) {
+        utf8::decode(cluster_text(&frame.terminal.back_text, held.code_point), 0).code_point
+    } else {
+        held.code_point
+    }
+    return some(CellView(code_point = code_point, style = Style.with_fields(
+        fg              = if held.fg == 0 then RESET else held.fg,
+        bg              = if held.bg == 0 then RESET else held.bg,
+        attrs           = held.attrs,
+        underline_style = held.underline,
+        underline_color = if held.underline_color == 0 then DEFAULT else held.underline_color,
+        link            = held.link,
+    )))
+}
+
+// Draws one code point at x, y, cut to the frame's clip. A wide one takes the next cell too.
+pub fn set_cell(frame: *mut Frame, x: int, y: int, code_point: u32, style: Style = Style()) {
+    // past the last code point are the cell's own marks
+    if code_point > 0x10FFFF then return
+    set_cell_in(mut frame, x, y, code_point, style, frame.clip)
+}
+
+// Dims every cell already drawn in r, keeping its text and colors: the screen behind a dialog, or a panel
+// that is not in use.
+pub fn dim_rect(frame: *mut Frame, r: Rect) {
+    restyle(mut frame, r, { held => Style.of_cell(held.fg, held.bg, held.attrs.with(Attr.Dim)) })
+}
+
+// Moves the colors of every cell already drawn in r a fraction amount (0 to 1) of the way to color, as blend
+// does: a shadow under a card, a glow, a fade in or out. A cell in the terminal's own color has no color to mix,
+// so it takes color from half way on.
+pub fn tint(frame: *mut Frame, r: Rect, color: u32, amount: f64) {
+    restyle(mut frame, r, { held =>
+        Style.of_cell(blend(held.fg, color, amount), blend(held.bg, color, amount), held.attrs)
+    })
+}
+
+// colors as a cell holds them (0 its terminal's own), for restyle
+fn Style.of_cell(fg: u32, bg: u32, attrs: collections::BitSet[Attr]) -> Style {
+    let mut look = Style()
+    set look.fg    = fg
+    set look.bg    = bg
+    set look.attrs = attrs
+    return look
+}
+
+// each visible cell of r, its colors and attributes changed by change; the text, underline and link stay
+fn restyle(frame: *mut Frame, r: Rect, change: #block(held: Cell) -> Style) {
+    let area = intersect(r, frame.clip)
+    let mut terminal = frame.terminal
+    for y in area.y..(area.y + area.h) {
+        for x in area.x..(area.x + area.w) {
+            if covered(frame, x, y) then continue
+            let index = (y * terminal.w) + x
+            let held  = terminal.back[index]
+            let look  = change(held)
+            let mut changed = held
+            set changed.fg           = look.fg
+            set changed.bg           = look.bg
+            set changed.attrs        = look.attrs
+            set terminal.back[index] = changed
+        }
+    }
+}
+
+// ---- drawing ----
+
+// Draws text on one line starting at x, y, cut at the screen's edge. Returns the x just after the last cell drawn.
+pub fn put(frame: *mut Frame, x: int, y: int, text: Str, style: Style = Style()) -> int {
+    return put_in(mut frame, x, y, text, style, frame.area)
+}
+
+// Draws text as put does, its letters shading from from_color to to_color, in style's background and attributes.
+// Returns the x just after the last cell drawn. The shading needs 24-bit colors, as blend does.
+pub fn gradient_text(
+    frame:      *mut Frame,
+    x:          int,
+    y:          int,
+    text:       Str,
+    from_color: u32,
+    to_color:   u32,
+    style: Style = Style(),
+) -> int {
+    let steps = max(str_width(text) - 1, 1)
+    let mut cursor = x
+    let mut offset = 0
+    while offset < text.len() {
+        let stop   = char_end(text, offset)
+        let shade  = style.fg(blend(from_color, to_color, f64(cursor - x) / f64(steps)))
+        set cursor = put_text_char_in(mut frame, cursor, y, text.slice(offset, stop), shade, frame.area)
+        set offset = stop
+    }
+    return cursor
+}
+
+// Fills r with spaces in style, to paint a background.
+pub fn fill(frame: *mut Frame, r: Rect, style: Style) {
+    for y in r.y..(r.y + r.h) {
+        for x in r.x..(r.x + r.w) { set_cell_in(mut frame, x, y, c' ', style, r) }
+    }
+}
+
+// Draws text in r, one line per \n, cut to r. Returns how many lines the text takes, counting the lines cut off,
+// so the result can be used as a height for rows.
+// With wrap, a long line breaks between words, or inside a word that is longer than r is wide.
+// cost: no allocation
+pub fn text(
+    frame: *mut Frame,
+    r:     Rect,
+    text:  Str,
+    style: Style = Style(),
+    wrap:  bool  = false,
+    align: Align = Align.Left,
+) -> int {
+    let mut y = r.y
+    for line in lines_of(text, if wrap then r.w else -1) {
+        if y < (r.y + r.h) {
+            let w = str_width(line)
+            let x = if align as Align.{
+                Left   => r.x
+                Center => r.x + max((r.w - w) / 2, 0)
+                Right  => r.x + max(r.w - w, 0)
+            }
+            put_in(mut frame, x, y, line, style, r)
+        }
+        set y += 1
+    }
+    return y - r.y
+}
+
+// The lines of s at width w (-1: no wrapping), as text draws them.
+fn lines_of(text: Str, w: int, body: #block(line: Str)) {
+    // nothing fits in no width
+    if w == 0 then return
+    for para in split_byte(text, c'\n') {
+        if (w < 0) or (str_width(para) <= w) {
+            body(para)
+            continue
+        }
+        // greedy: as many words as fit, a word wider than w cut where it must be
+        let mut start      = 0
+        let mut cells      = 0
+        let mut last_space = -1
+        let mut cursor     = 0
+        while cursor < para.len() {
+            let stop       = char_end(para, cursor)
+            let cell_count = char_width(para.slice(cursor, stop))
+            if (cells + cell_count) > w {
+                if last_space > start {
+                    body(para.slice(start, last_space))
+                    set cursor = last_space + 1
+                } else if cursor > start {
+                    body(para.slice(start, cursor))
+                } else {
+                    // a character wider than the line: alone on it, cut at the edge, or the loop would not move
+                    body(para.slice(cursor, stop))
+                    set cursor = stop
+                }
+                // spaces at the break go
+                while (cursor < para.len()) and (para.as_bytes()[cursor] == c' ') { set cursor += 1 }
+                set start      = cursor
+                set cells      = 0
+                set last_space = -1
+                continue
+            }
+            if para.as_bytes()[cursor] == c' ' {
+                set last_space = cursor
+            }
+            set cells += cell_count
+            set cursor = stop
+        }
+        if start < para.len() {
+            body(para.slice(start, para.len()))
+        }
+    }
+}

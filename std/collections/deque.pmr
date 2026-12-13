@@ -1,0 +1,62 @@
+// A double-ended queue stored in a circular buffer. Pushing and popping at either end takes amortized O(1) time.
+pub struct Deque[plain T] { slots: Array[T], first: int, count: int }
+
+// An empty deque with room for capacity elements, allocated from allocator.
+// panics: capacity is negative
+pub fn Deque.with_cap[T](allocator: *mut mem::Allocator, capacity: int) -> Deque[T] {
+    return Deque(slots = Array[T].with_len(mut allocator, capacity), first = 0, count = 0)
+}
+
+// The number of queued elements.
+pub fn len[T](queue: *Deque[T]) -> int { return queue.count }
+
+// Whether the queue has no elements.
+pub fn is_empty[T](queue: *Deque[T]) -> bool { return queue.count == 0 }
+
+// Adds value after the last element, growing through allocator when full.
+pub fn push_back[T](queue: *mut Deque[T], allocator: *mut mem::Allocator, value: T) {
+    reserve_one(mut queue, mut allocator)
+    set queue.slots[(queue.first + queue.count) % queue.slots.len()] = value
+    set queue.count += 1
+}
+
+// Adds value before the first element, growing through allocator when full.
+pub fn push_front[T](queue: *mut Deque[T], allocator: *mut mem::Allocator, value: T) {
+    reserve_one(mut queue, mut allocator)
+    set queue.first              = if queue.first == 0 then queue.slots.len() - 1 else queue.first - 1
+    set queue.slots[queue.first] = value
+    set queue.count += 1
+}
+
+fn reserve_one[T](queue: *mut Deque[T], allocator: *mut mem::Allocator) {
+    if queue.count < queue.slots.len() then return
+    let mut slots = Array[T].with_len(mut allocator, max(8, queue.count * 2))
+    for i in 0..queue.count { set slots[i] = queue.slots[(queue.first + i) % queue.count] }
+    queue.slots.free(mut allocator)
+    set queue.slots = slots
+    set queue.first = 0
+}
+
+// Removes and returns the first element, or none if the queue is empty.
+pub fn pop_front[T](queue: *mut Deque[T]) -> ?T {
+    if queue.count == 0 then return none
+    let value       = queue.slots[queue.first]
+    set queue.first = (queue.first + 1) % queue.slots.len()
+    set queue.count -= 1
+    return some(value)
+}
+
+// Removes and returns the last element, or none if the queue is empty.
+pub fn pop_back[T](queue: *mut Deque[T]) -> ?T {
+    if queue.count == 0 then return none
+    set queue.count -= 1
+    return some(queue.slots[(queue.first + queue.count) % queue.slots.len()])
+}
+
+// Calls body with each element, from front to back.
+pub #impl(op::each) fn visit[T](queue: *Deque[T], body: #block(value: T)) {
+    for i in 0..queue.count { body(queue.slots[(queue.first + i) % queue.slots.len()]) }
+}
+
+// Gives the buffer back to allocator, which must be the one it grew through.
+pub fn free[T](queue: Deque[T], allocator: *mut mem::Allocator) { queue.slots.free(mut allocator) }

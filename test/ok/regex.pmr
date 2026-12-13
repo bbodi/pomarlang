@@ -1,0 +1,140 @@
+// std/regex: the API, the RE2 syntax it shares with Go, and what mujs adds
+import "std/regex"
+
+fn show(allocator: *mut mem::Allocator, pat: Str, subject: Str) {
+    if let compiled = regex::Regex.compile(mut allocator, pat) {
+        let mut out = String.with_cap(mut allocator, 256)
+        for found in regex::matches(&compiled, mut allocator, subject) {
+            push_str(
+                &mut out,
+                mut allocator,
+                fmt(mut allocator, " [", found.start, ",", found.end, ") ", subject.slice(found.start, found.end)),
+            )
+        }
+        println(pat, " on ", subject, ":", out)
+    } else failure {
+        println(pat, ": error at ", failure.at, ": ", failure.why)
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // syntax
+    show(&mut memory, "\\b(if|else)\\b", "if elsewhere else")
+    show(&mut memory, "(a|ab)(c|bcd)",   "abcd")
+    show(&mut memory, "a+?",             "aaa")
+    show(&mut memory, "a{2,3}",          "aaaaaaa")
+    show(&mut memory, "x{,2}",           "x{,2}")
+    show(&mut memory, "[[:alpha:]_]+",   "12ab_c34")
+    show(&mut memory, "[^[:space:]]+",   "a  bc")
+    show(&mut memory, "(?i)hello",       "Say HELLO")
+    show(&mut memory, "a(?i:b)c",        "aBc abc aBC")
+    show(&mut memory, "(?m)^\\w+$",      "ab\ncd")
+    show(&mut memory, "(?s)a.b",         "a\nb")
+    show(&mut memory, "h.llo",           "héllo")
+    show(&mut memory, "(?i)straße",      "STRASSE STRAßE")
+    show(&mut memory, "(?i)k+",          "kKK")
+    show(&mut memory, "(?i)[a-z]+",      "ſS")
+    show(&mut memory, "(?i)σ+",          "Σσς")
+    show(&mut memory, "(?i)i",           "İı")
+    show(&mut memory, "(?i)(é)\\1",      "éÉ")
+    show(&mut memory, "[é-ë]+",          "aéêëb")
+    show(&mut memory, "\\x41\\x{1F600}", "A😀")
+    show(&mut memory, "(a|b|)*c",        "abc")
+    show(&mut memory, "(a*)*",           "b")
+    // from mujs
+    show(&mut memory, "\\w+(?=;)",        "ab; cd")
+    show(&mut memory, "\\b(?!if\\b)\\w+", "if then")
+    show(&mut memory, "(\\w)\\1",         "abccd")
+    show(&mut memory, "(?i)(a)\\1",       "aA")
+
+    // errors
+    show(&mut memory, "(a",         "")
+    show(&mut memory, "a)",         "")
+    show(&mut memory, "[a",         "")
+    show(&mut memory, "*a",         "")
+    show(&mut memory, "x{1001}",    "")
+    show(&mut memory, "\\q",        "")
+    show(&mut memory, "(?<=a)b",    "")
+    show(&mut memory, "[[:nope:]]", "")
+    show(&mut memory, "\\p{L}",     "")
+
+    // the API
+    let key_value = regex::Regex.must(&mut memory, "(?P<key>\\w+)=(?P<val>\\d+)")
+    let line      = "a=1 bb=22 c=x"
+    println(
+        "groups ",
+        key_value.groups(),
+        " key ",
+        key_value.group_index("key") orelse -1,
+        " val ",
+        key_value.group_index("val") orelse -1,
+    )
+    println("is_match ", key_value.is_match(&mut memory, line), " ", key_value.is_match(&mut memory, "none"))
+    if let found = key_value.find(&mut memory, line) {
+        println("find ", found.start, " ", found.end)
+    }
+    if let found_at = key_value.find_at(&mut memory, line, 1) {
+        println("find_at ", found_at.start, " ", found_at.end)
+    }
+    let all = key_value.find_all(&mut memory, line)
+    println("find_all ", all.len())
+    if let caps = key_value.captures(&mut memory, line) {
+        println(
+            "captures ",
+            caps.len(),
+            " ",
+            key_value.group(caps, line, 1) orelse "-",
+            " ",
+            key_value.group(caps, line, 2) orelse "-",
+        )
+    }
+    let opt = regex::Regex.must(&mut memory, "(a)|(b)")
+    if let caps = opt.captures(&mut memory, "b") {
+        println("unset group ", opt.group(caps, "b", 1) orelse "none")
+    }
+    println(key_value.replace_all(&mut memory, line, "$val:\${key}"))
+    println(key_value.replace_all(&mut memory, line, "<\${1}x $1x $$ $>"))
+    println(regex::Regex.must(&mut memory, "a*").replace_all(&mut memory, "baaac", "-"))
+    let quoted = regex::quote(&mut memory, "1+1=2? (yes) [a] {b} ^$ \\ |.")
+    println(quoted)
+    println(
+        "quote matches itself ",
+        regex::Regex.must(&mut memory, quoted).is_match(&mut memory, "1+1=2? (yes) [a] {b} ^$ \\ |."),
+    )
+    let prefix_optional = regex::Regex.must(&mut memory, "foo(bar)?").literal_prefix()
+    let prefix_plain    = regex::Regex.must(&mut memory, "foobar").literal_prefix()
+    let prefix_folded   = regex::Regex.must(&mut memory, "(?i)foo").literal_prefix()
+    println(
+        "prefix '",
+        prefix_optional.lit,
+        "' ",
+        prefix_optional.complete,
+        " '",
+        prefix_plain.lit,
+        "' ",
+        prefix_plain.complete,
+        " '",
+        prefix_folded.lit,
+        "' ",
+        prefix_folded.complete,
+    )
+    let anchored = regex::Regex.must(&mut memory, "^ab")
+    println("anchored ", anchored.is_match(&mut memory, "abab"), " ", anchored.is_match(&mut memory, "xab"))
+
+    // a long line costs no native stack, and a pattern that would take forever gives up
+    let mut long = String.with_cap(&mut memory, 200000)
+    for i in 0..200000 { push(&mut long, &mut memory, c'a') }
+    if let found_word = regex::Regex.must(&mut memory, "\\w+").find(&mut memory, long.as_str()) {
+        println("long ", found_word.end)
+    }
+    if let found_lazy = regex::Regex.must(&mut memory, "a*?$").find(&mut memory, long.as_str()) {
+        println("lazy to end ", found_lazy.end)
+    }
+    let mut builder = String.with_cap(&mut memory, 64)
+    for i in 0..40 { push(&mut builder, &mut memory, c'x') }
+    let bomb = regex::Regex.must(&mut memory, "(x+x+)+y")
+    println("runaway gives up ", bomb.is_match(&mut memory, builder.as_str()))
+}

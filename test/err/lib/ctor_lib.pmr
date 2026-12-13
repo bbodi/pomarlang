@@ -1,0 +1,30 @@
+pub error BadInput { code: int }
+
+pub struct Counter { pub n: int }
+
+pub fn Counter.start(n: int) -> Counter { return Counter(n = n) }
+pub fn Counter.parse(n: int) -> Counter | BadInput {
+    if n < 0 { return BadInput(code = n) }
+    return Counter(n = n)
+}
+pub fn Counter.maybe(n: int) -> ?Counter {
+    if n < 0 { return none }
+    return some(Counter(n = n))
+}
+pub fn value(c: Counter) -> int { return c.n }
+fn Counter.secret() -> Counter { return Counter(n = 99) }
+
+pub struct Stack[T] { pub items: Array[T] }
+
+pub fn Stack.make[T](allocator: *mut mem::Allocator) -> Stack[T] {
+    return Stack(items = Array[T].with_cap(mut allocator, 4))
+}
+pub fn Stack.from[T](allocator: *mut mem::Allocator, x: T) -> Stack[T] {
+    let mut s = Stack(items = Array[T].with_cap(mut allocator, 4))
+    push(&mut s.items, x)
+    return s
+}
+pub fn size        [T](s: *Stack[T]) -> int { return len(&s.items) }
+pub fn Stack.try_of[T](allocator: *mut mem::Allocator, x: T) -> ?Stack[T] { return some(Stack.from(mut allocator, x)) }
+
+pub #unsafe fn Stack.raw[T](allocator: *mut mem::Allocator) -> Stack[T] { return Stack.make(mut allocator) }

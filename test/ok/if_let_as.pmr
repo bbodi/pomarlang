@@ -1,0 +1,90 @@
+// if let k = x as V and if let k = x as E.{ ... }: x is read once into k, a local of the if, and k narrows. So a
+// field, an element or a call's result is matched with no let line before the if.
+enum Kind     { Empty, Mesh: int, Light { power: f64, range: f64 } }
+struct Object { kind: Kind, name: Str }
+own enum Job { Idle, Run { id: int } }
+fn Job.next(id: int) -> own Job { return if id > 0 then Job.Run(id = id) else Job.Idle }
+fn finish(job: own Job) { #unsafe forget(own job) }
+fn Kind.poll(turn: int) -> Kind {
+    return if turn == { 0 => Kind.Empty, 1 => Kind.Mesh(7), else => Kind.Light(power = 2.5, range = 9.0) }
+}
+// a field
+fn mesh_size(object: Object) -> int {
+    if let mesh = object.kind as Kind.Mesh {
+        return mesh.value
+    }
+    return -1
+}
+// an element, every variant, in a loop that also needs the index
+fn total(objects: []Object) -> f64 {
+    let mut sum = 0.0
+    for i in 0..objects.len() {
+        if let kind = objects[i].kind as Kind.{
+            Empty => {}
+            Mesh  => set sum += f64(kind.value + i)
+            Light => set sum += kind.power * kind.range
+        }
+    }
+    return sum
+}
+// the value is read once: the call runs one time per if
+fn Kind.counted(calls: *mut int, turn: int) -> Kind {
+    set *calls += 1
+    return Kind.poll(turn)
+}
+fn main() {
+    let objects = [
+        Object(kind = Kind.Mesh(3), name = "a"),
+        Object(kind = Kind.Light(power = 2.0, range = 4.0), name = "b"),
+        Object(kind = Kind.Empty, name = "c"),
+    ]
+    println(mesh_size(objects[0]), " ", mesh_size(objects[1]), " ", total(objects))
+    let mut calls = 0
+    for turn in 0..3 {
+        // a call's result, as a statement
+        if let kind = Kind.counted(&mut calls, turn) as Kind.{
+            Empty => println("empty")
+            Mesh  => println("mesh ", kind.value)
+            Light => println("light ", kind.power)
+        }
+        // as a value, with then and else
+        let word = if let light = Kind.counted(&mut calls, turn) as Kind.Light then "lit" else "dark"
+        println(word)
+        // with a guard, which sees the narrowed binding; the else has the whole value
+        if let mesh = (Kind.counted(&mut calls, turn) as Kind.Mesh) and mesh.value > 5 {
+            println("big mesh ", mesh.value)
+        } else {
+            println("no big mesh: ", mesh as Kind.Mesh)
+        }
+        // every variant, as a value
+        let size = if let kind = Kind.counted(&mut calls, turn) as Kind.{ Empty => 0, Mesh => kind.value, Light => 1 }
+        println(size)
+        // several variants in one arm, and an else arm
+        if let kind = Kind.counted(&mut calls, turn) as Kind.{
+            Empty, Mesh => println("no light")
+            else        => println("something else")
+        }
+    }
+    println("calls ", calls)
+    // an own value: the binding is own, and every arm consumes it
+    if let own job = Job.next(4) as Job.Run {
+        println("run ", job.id)
+        finish(own job)
+    } else {
+        finish(own job)
+    }
+    if let own job = Job.next(0) as Job.{
+        Idle => {
+            println("idle")
+            finish(own job)
+        }
+        Run => finish(own job)
+    }
+    // the name is the if's own: free again after it, and a nested one shadows nothing outside
+    let kind = 5
+    if let inner = Kind.poll(1) as Kind.Mesh {
+        if let deeper = Kind.poll(2) as Kind.Light {
+            println(inner.value + kind, " ", deeper.range)
+        }
+    }
+}

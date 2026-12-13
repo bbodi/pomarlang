@@ -1,0 +1,521 @@
+// The widgets of std/tui for status, charts, trees, files, calendars and big text, one tab each, on the shared palette.
+// 1 to 6 or the tabs pick a page, tab moves into it. q, esc and ctrl+c quit.
+//
+//     build/pomar run examples/tui/gallery.pmr --release
+import "./theme"
+import "std/os"
+import "std/time"
+import "std/tui"
+import "std/tui/extras"
+
+use tui
+
+struct App {
+    tab: int,
+    // status
+    page:       int,
+    toast_text: String,
+    toast_at:   f64,
+    toast_life: f64,
+    // tree and files
+    nodes:   Array[Node],
+    tree_st: TreeState,
+    files:   FileState,
+    picked:  String,
+    // calendar
+    cal: extras::CalendarState,
+    // bigtext
+    wide: bool,
+}
+
+fn project() -> Array[Node] {
+    return [
+        Node(label = "pomarlang",    depth = 0, open = true),
+        Node(label = "std",          depth = 1, open = true),
+        Node(label = "tui.pmr",      depth = 2, open = false),
+        Node(label = "tui",          depth = 2, open = true),
+        Node(label = "spinners.pmr", depth = 3, open = false),
+        Node(label = "charts.pmr",   depth = 3, open = false),
+        Node(label = "tree.pmr",     depth = 3, open = false),
+        Node(label = "calendar.pmr", depth = 3, open = false),
+        Node(label = "bigtext.pmr",  depth = 3, open = false),
+        Node(label = "os.pmr",       depth = 2, open = false),
+        Node(label = "examples",     depth = 1, open = false),
+        Node(label = "tui",          depth = 2, open = false),
+        Node(label = "gallery.pmr",  depth = 3, open = false),
+        Node(label = "markdown.pmr", depth = 3, open = false),
+        Node(label = "test",         depth = 1, open = false),
+        Node(label = "ok",           depth = 2, open = false),
+        Node(label = "tui_tree.pmr", depth = 3, open = false),
+        Node(label = "doc",          depth = 1, open = false),
+        Node(label = "guide.md",     depth = 2, open = false),
+        Node(label = "Makefile",     depth = 1, open = false),
+        Node(label = "README.md",    depth = 1, open = false),
+    ]
+}
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own term = Terminal.open(&mut session_memory) orelse err {
+        eprintln("gallery: ", err.why)
+        return
+    }
+    let dir = os::cwd(&mut session_memory) orelse "."
+    let mut app = App(
+        tab        = 0,
+        page       = 0,
+        toast_text = String.with_cap(&mut session_memory, 120),
+        toast_at   = -100.0,
+        toast_life = 2.0,
+        nodes      = clone(&mut session_memory, project()),   // the tree writes open into it
+        tree_st    = TreeState(),
+        files      = FileState(&mut session_memory, dir, ext = ".pmr"),
+        picked     = String.with_cap(&mut session_memory, 512),
+        cal        = extras::CalendarState(time::Date.today()),
+        wide       = false,
+    )
+    let start = os::now()
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut term, wait = some(1.0 / 20.0))
+        let now  = os::now()
+        let quit = draw(&mut frame_memory, &mut frame, &mut app, now, now - start)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own term)
+}
+
+let TABS: Array[Str] = ["1 Status", "2 Charts", "3 Tree", "4 Files", "5 Calendar", "6 Big text"]
+
+// true to quit
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App, now: f64, elapsed: f64) -> bool {
+    let rows = rows(mut allocator, inset(frame.area, 1), [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(1)])
+    tabs(mut frame, rows[0], TABS, &mut app.tab)
+    let title = "✨ std/tui"
+    tui::gradient_text(
+        mut frame,
+        (rows[0].x + rows[0].w) - str_width(title),
+        rows[0].y,
+        title,
+        theme::pink(),
+        theme::purple(),
+        style = Style().bold(),
+    )
+    let page = rows[2]
+    let keys = help_for(app.tab)
+    help(mut frame, rows[3], keys, style = theme::hint(), key = theme::hint_key())
+    // the page, then the program's own keys: widgets that took a key have marked it
+    if app.tab == {
+        0 => {
+            status_page(mut allocator, mut frame, page, mut app, now, elapsed)
+        }
+        1 => {
+            charts_page(mut allocator, mut frame, page, elapsed)
+        }
+        2 => {
+            tree_page(mut allocator, mut frame, page, mut app)
+        }
+        3 => {
+            files_page(mut allocator, mut frame, page, mut app)
+        }
+        4 => {
+            calendar_page(mut allocator, mut frame, page, mut app, now)
+        }
+        else => {
+            big_page(mut allocator, mut frame, page, mut app, elapsed)
+        }
+    }
+    toast(
+        mut frame,
+        page,
+        app.toast_text.as_str(),
+        now - app.toast_at,
+        life  = app.toast_life,
+        style = Style().fg(theme::cream()).bg(theme::purple()).bold(),
+    )
+    let digits = [Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4, Key.Digit5, Key.Digit6]
+    for i, k in digits {
+        if pressed(mut frame, k) {
+            set app.tab = i
+        }
+    }
+    return pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true)
+}
+
+fn help_for(tab: int) -> Array[Str] {
+    if tab == {
+        0    => return ["n/p", "page", "t", "toast", "q", "quit"]
+        1    => return ["tab", "focus", "q", "quit"]
+        2    => return ["↑/k ↓/j", "move", "→/l", "open", "←/h", "close", "enter", "toggle", "q", "quit"]
+        3    => return ["↑/↓", "move", "→/l/enter", "open", "←/h", "up", "q", "quit"]
+        4    => return ["←↑↓→", "day", "pgup/pgdn", "month", "t", "today", "q", "quit"]
+        else => return ["w", "wide", "q", "quit"]
+    }
+}
+
+fn label(frame: *mut Frame, x: int, y: int, text: Str) -> int {
+    return tui::put(mut frame, x, y, text, style = theme::colored(theme::pink()).bold())
+}
+
+// shows text for life seconds from now
+fn notify(app: *mut App, text: Str, now: f64, life: f64) {
+    mut app.toast_text.clear()
+    if not mut app.toast_text.try_push_str(text.slice(0, min(text.len(), 100))) then panic("toast_text full")
+    set app.toast_at   = now
+    set app.toast_life = life
+}
+
+fn status_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App, now: f64, elapsed: f64) {
+    // keys of this page
+    if pressed(mut frame, Key.N) {
+        set app.page = (app.page + 1) % 5
+        notify(mut app, fmt(mut allocator, "Page ", app.page + 1), now, 2.0)
+    }
+    if pressed(mut frame, Key.P) {
+        set app.page = ((app.page + 5) - 1) % 5
+        notify(mut app, fmt(mut allocator, "Page ", app.page + 1), now, 2.0)
+    }
+    if pressed(mut frame, Key.T) {
+        notify(mut app, "Saved 3 files", now, 3.0)
+    }
+    let mut y = area.y
+    label(mut frame, area.x, y, "Spinners")
+    set y += 1
+    let cell = max(area.w / 4, 16)
+    for i, kind in SPINNERS {
+        let x = area.x + ((i % 4) * cell)
+        spinner(
+            mut frame,
+            x,
+            y + (i / 4),
+            kind,
+            elapsed,
+            style = theme::colored(tui::hsv((elapsed * 0.1) + (f64(i) / 12.0), 0.6, 1.0)).bold(),
+        )
+    }
+    set y += 4
+    label(mut frame, area.x, y, "Progress")
+    set y += 1
+    let phase = (elapsed / 5.0) - floor(elapsed / 5.0)
+    let ratio = if phase < 0.8 then tui::ease(phase / 0.8) else 1.0
+    gauge(
+        mut frame,
+        Rect(x = area.x, y = y, w = min(area.w, 60), h = 1),
+        ratio,
+        style        = theme::colored(theme::indigo()),
+        gradient_end = theme::pink(),
+    )
+    set y += 2
+    label(mut frame, area.x, y, "Paginator")
+    set y += 1
+    paginator(
+        mut frame,
+        mut allocator,
+        Rect(x = area.x, y = y, w = area.w, h = 1),
+        app.page,
+        5,
+        style  = theme::colored(theme::faint()),
+        active = theme::colored(theme::pink()).bold(),
+    )
+}
+
+fn charts_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, elapsed: f64) {
+    let rows = rows(mut allocator, area, [Size.Fill(1), Size.Fill(1), Size.Len(2)])
+    let top  = cols(mut allocator, rows[0], [Size.Fill(1), Size.Fill(1)], gap = 1)
+    let edge = theme::colored(theme::faint())
+    // bars
+    let inner  = block(mut frame, top[0], title = " Bar chart ", style = edge, border = Border.Rounded)
+    let colors = [theme::pink(), theme::purple(), theme::indigo(), theme::mint(), theme::yellow(), theme::hot_pink()]
+    let days   = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let mut bars = Array[Bar].with_cap(mut allocator, 6)
+    for i in 0..6 {
+        let value = 5.0 + (4.0 * sin((elapsed * 0.8) + f64(i)))
+        mut bars.push(mut allocator, Bar(label = days[i], value = value, style = theme::colored(colors[i])))
+    }
+    bar_chart(mut frame, mut allocator, inner, bars, bar_w = max((inner.w - 6) / 6, 3), max_value = 10.0)
+    // the braille canvas
+    let box = block(mut frame, top[1], title = " Canvas ", style = edge, border = Border.Rounded)
+    if (box.w > 0) and (box.h > 0) {
+        let mut canvas = Canvas(mut allocator, box.w, box.h)
+        let center_x = canvas.dots_w / 2
+        let center_y = canvas.dots_h / 2
+        let rad      = (min(center_x, center_y) * 9) / 10
+        mut canvas.circle(center_x, center_y, rad, style = theme::colored(theme::purple()))
+        mut canvas.circle(center_x, center_y, rad / 2, style = theme::colored(theme::indigo()))
+        mut canvas.rect(center_x - rad, center_y - rad, rad * 2, rad * 2, style = theme::colored(theme::faint()))
+        let angle = elapsed * 1.5
+        mut canvas.line(
+            center_x,
+            center_y,
+            center_x + int(f64(rad) * cos(angle)),
+            center_y + int(f64(rad) * sin(angle)),
+            style = theme::colored(theme::pink()),
+        )
+        mut canvas.line(
+            center_x,
+            center_y,
+            center_x + int(f64(rad) * cos(angle + 2.1)),
+            center_y + int(f64(rad) * sin(angle + 2.1)),
+            style = theme::colored(theme::mint()),
+        )
+        draw_canvas(mut frame, box, &canvas)
+    }
+    // line and scatter
+    let plot = block(mut frame, rows[1], title = " Line chart ", style = edge, border = Border.Rounded)
+    let mut sin_points = Array[Point].with_cap(mut allocator, 80)
+    let mut cos_points = Array[Point].with_cap(mut allocator, 80)
+    let sample_points = {
+        let mut samples = Array[Point].with_cap(mut allocator, 16)
+        for i in 0..16 {
+            mut samples.push(mut allocator, Point(x = f64(i) * 0.4, y = sin((f64(i) * 0.4) + elapsed) + 0.2))
+        }
+        samples
+    }
+    for i in 0..80 {
+        let x = f64(i) * 0.08
+        mut sin_points.push(mut allocator, Point(x = x, y = sin(x + elapsed)))
+        mut cos_points.push(mut allocator, Point(x = x, y = 0.6 * cos((x * 1.5) - elapsed)))
+    }
+    let data = [
+        Dataset(name = "sin", points = sin_points, style = theme::colored(theme::pink()), kind = ChartKind.Line),
+        Dataset(name = "cos", points = cos_points, style = theme::colored(theme::mint()), kind = ChartKind.Line),
+        Dataset(
+            name   = "samples",
+            points = sample_points,
+            style  = theme::colored(theme::yellow()),
+            kind   = ChartKind.Scatter,
+        ),
+    ]
+    let mut x_axis = Axis(mut allocator, 0.0, 6.4)
+    set x_axis.title  = "x"
+    set x_axis.labels = ["0", "1.6", "3.2", "4.8", "6.4"]
+    let mut y_axis = Axis(mut allocator, -1.0, 1.0)
+    set y_axis.title  = "amplitude"
+    set y_axis.labels = ["-1", "0", "1"]
+    line_chart(mut frame, mut allocator, plot, data, &x_axis, &y_axis, style = theme::colored(theme::text()))
+    // gauges
+    let cpu = 0.5 + (0.4 * sin(elapsed * 0.7))
+    let mem = 0.3 + (0.25 * sin((elapsed * 0.3) + 1.0))
+    line_gauge(
+        mut frame,
+        Rect(x = rows[2].x, y = rows[2].y, w = rows[2].w, h = 1),
+        cpu,
+        label    = fmt(mut allocator, "cpu ", int(cpu * 100.0), "%  "),
+        style    = theme::colored(theme::pink()),
+        unfilled = theme::colored(theme::faint()),
+    )
+    line_gauge(
+        mut frame,
+        Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1),
+        mem,
+        label    = fmt(mut allocator, "mem ", int(mem * 100.0), "%  "),
+        style    = theme::colored(theme::mint()),
+        unfilled = theme::colored(theme::faint()),
+    )
+}
+
+fn tree_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let cols  = cols(mut allocator, area, [Size.Fill(1), Size.Fill(1)], gap = 1)
+    let focus = next_focused(frame, cols[0])
+    let inner = block(
+        mut frame,
+        cols[0],
+        title  = " Project ",
+        style  = theme::colored(if focus then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    tree(mut frame, mut allocator, inner, &mut app.nodes, &mut app.tree_st)
+    let box = block(
+        mut frame,
+        cols[1],
+        title  = " Selected ",
+        style  = theme::colored(theme::faint()),
+        border = Border.Rounded,
+    )
+    let selected = app.tree_st.sel
+    let node     = app.nodes[selected]
+    // the path: this node's name after those of its parents
+    let path = {
+        let mut path     = node.label
+        let mut depth    = node.depth
+        let mut ancestor = selected - 1
+        while (ancestor >= 0) and (depth > 0) {
+            if app.nodes[ancestor].depth < depth {
+                set path  = fmt(mut allocator, app.nodes[ancestor].label, "/", path)
+                set depth = app.nodes[ancestor].depth
+            }
+            set ancestor -= 1
+        }
+        path
+    }
+    text(
+        mut frame,
+        box,
+        fmt(
+            mut allocator,
+            path,
+            "\n\n",
+            if ((selected + 1) < len(app.nodes)) and (app.nodes[selected + 1].depth > node.depth) {
+                (if node.open then "an open folder" else "a closed folder")
+            } else {
+                "a file"
+            },
+            "\ndepth ",
+            node.depth,
+        ),
+        style = theme::colored(theme::text()),
+        wrap  = true,
+    )
+}
+
+fn files_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
+    let cols  = cols(mut allocator, area, [Size.Fill(1), Size.Fill(1)], gap = 1)
+    let focus = next_focused(frame, cols[0])
+    let inner = block(
+        mut frame,
+        cols[0],
+        title  = " .pmr files ",
+        style  = theme::colored(if focus then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    if let picked_path = file_picker(mut frame, mut allocator, inner, &mut app.files) {
+        mut app.picked.clear()
+        if not mut app.picked.try_push_str(utf8_cut(picked_path)) then panic("picked full")
+    }
+    let box = block(
+        mut frame,
+        cols[1],
+        title  = " Picked ",
+        style  = theme::colored(theme::faint()),
+        border = Border.Rounded,
+    )
+    if app.picked.len() == 0 {
+        text(mut frame, box, "Pick a file with enter.", style = theme::colored(theme::dim()))
+    } else {
+        text(mut frame, box, app.picked.as_str(), style = theme::colored(theme::mint()), wrap = true)
+    }
+}
+
+// what fits in the picked path's buffer
+fn utf8_cut(text: Str) -> Str { return if len(text) > 500 then text.slice(0, 500) else text }
+
+fn calendar_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App, now: f64) {
+    let cols  = cols(mut allocator, area, [Size.Len(30), Size.Fill(1)], gap = 1)
+    let focus = next_focused(frame, cols[0])
+    let inner = block(
+        mut frame,
+        cols[0],
+        title  = " Calendar ",
+        style  = theme::colored(if focus then theme::pink() else theme::faint()),
+        border = Border.Rounded,
+    )
+    let today = time::Date.today()
+    if extras::calendar(mut frame, mut allocator, inner, &mut app.cal, today, style = theme::colored(theme::pink())) {
+        notify(mut app, fmt(mut allocator, "Picked ", app.cal.sel.day, " ", month_name(app.cal.sel.month)), now, 2.0)
+    }
+    let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    let sel   = app.cal.sel
+    let box   = block(
+        mut frame,
+        cols[1],
+        title  = " Selected ",
+        style  = theme::colored(theme::faint()),
+        border = Border.Rounded,
+    )
+    let gap = time::days_between(today, sel)
+    let rel = if gap == 0 {
+        "today"
+    } else if gap > 0 {
+        fmt(mut allocator, "in ", gap, " days")
+    } else {
+        fmt(mut allocator, 0 - gap, " days ago")
+    }
+    text(
+        mut frame,
+        box,
+        fmt(
+            mut allocator,
+            names[time::weekday(sel)],
+            "\n",
+            month_name(sel.month),
+            " ",
+            sel.day,
+            ", ",
+            sel.year,
+            "\n\n",
+            rel,
+        ),
+        style = theme::colored(theme::text()),
+    )
+}
+
+fn big_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App, elapsed: f64) {
+    if pressed(mut frame, Key.W) {
+        set app.wide = not app.wide
+    }
+    let scale = if app.wide then 2 else 1
+    extras::big_text(
+        mut frame,
+        Rect(x = area.x, y = area.y + 1, w = area.w, h = 4),
+        "pomar",
+        style        = theme::colored(theme::pink()),
+        gradient_end = theme::indigo(),
+        scale        = scale,
+        align        = Align.Center,
+    )
+    // the local time of day
+    let secs  = ((time::unix_nanos() / 1000000000) + time::utc_offset()) % 86400
+    let clock = fmt(
+        mut allocator,
+        two(mut allocator, secs / 3600),
+        ":",
+        two(mut allocator, (secs % 3600) / 60),
+        ":",
+        two(mut allocator, secs % 60),
+    )
+    extras::big_text(
+        mut frame,
+        Rect(x = area.x, y = area.y + 7, w = area.w, h = 4),
+        clock,
+        style        = theme::colored(theme::mint()),
+        gradient_end = theme::yellow(),
+        scale        = scale,
+        align        = Align.Center,
+    )
+    extras::big_text(
+        mut frame,
+        Rect(x = area.x, y = area.y + 13, w = area.w, h = 4),
+        "A-Z 0-9 !?",
+        style = theme::colored(tui::hsv(elapsed * 0.1, 0.55, 1.0)),
+        scale = scale,
+        align = Align.Center,
+    )
+}
+
+// the name of month 1 to 12
+fn month_name(month: int) -> Str {
+    let names = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ]
+    return names[clamp(month, 1, 12) - 1]
+}
+
+fn two(allocator: *mut mem::Allocator, number: int) -> Str {
+    return if number < 10 then fmt(mut allocator, "0", number) else fmt(mut allocator, number)
+}

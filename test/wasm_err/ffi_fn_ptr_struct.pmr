@@ -1,0 +1,12 @@
+// A function pointer's signature follows C's wasm32 ABI too: a struct holding a pointer is 4 bytes
+// smaller there, even for C of this module's own #c_source.
+#c_source("../ok/c/fn_ptr.c")
+
+struct HasPtr { p: *u8 }
+
+extern fn call_it(cb: *#unsafe fn(HasPtr))               // error: *#unsafe fn(HasPtr) takes or gives HasPtr by value
+extern fn call_back(cb: *#unsafe fn() -> HasPtr)         // error: *#unsafe fn() -> HasPtr takes or gives HasPtr by value
+extern fn nested(cb: *#unsafe fn(*#unsafe fn(HasPtr)))   // error: *#unsafe fn(*#unsafe fn(HasPtr)) takes or gives HasPtr
+extern fn slot(out: *mut ?*#unsafe fn(HasPtr))           // error: *mut ?*#unsafe fn(HasPtr) takes or gives HasPtr
+
+fn main() {}

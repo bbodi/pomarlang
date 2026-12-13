@@ -1,0 +1,35 @@
+// Reused memory must read as zero after both temp_end and free_all.
+struct Cell { a: int, b: Str }
+
+fn dirty(allocator: *mut mem::Allocator, size: int) {
+    let mut a = Array[int].with_len(mut allocator, size)
+    for i in 0..size { set a[i] = 0x7777 }
+    let mut text = String.with_cap(mut allocator, 64)
+    push_str(&mut text, mut allocator, "poison poison poison")
+}
+
+#alloc fn main() {
+    let mut frame_memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "frame_memory")
+    let mut frame_memory       = mut frame_memory_arena.allocator()
+    for round in 0..3 {
+        let own before = mut frame_memory_arena.temp_begin()
+        dirty(&mut frame_memory, 1000)
+        mem::temp_end(own before)
+        let z     = Array[int].with_len(&mut frame_memory, 1000)
+        let cells = Array[Cell].with_len(&mut frame_memory, 10)
+        let table = Map[int, int].with_cap(&mut frame_memory, 50)
+        let sum   = {
+            let mut total = 0
+            for x in z { set total += x }
+            total
+        }
+        let mut ok = true
+        for x in cells {
+            if (x.a != 0) or (x.b.len() != 0) {
+                set ok = false
+            }
+        }
+        println("round ", round, " sum ", sum, " cells ", ok, " map ", len(table), " ", has(table, 3))
+        mut frame_memory_arena.free_all()
+    }
+}

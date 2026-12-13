@@ -1,0 +1,18 @@
+error Small { size: int }
+
+fn describe[T, E](result: T | E) -> Str {
+    if let _ = result {
+        return "fine"
+    } else {
+        return "failed"
+    }
+}
+
+fn ok_as[E](value: int) -> int | E { return value }
+
+fn main() {
+    let _ = ok_as(1)                    // error: cannot infer E for ok_as
+    let _ = ok_as[int](1)               // error: int is not an error; use an enum for general unions
+    let _ = describe(42)                // error: cannot infer E for describe
+    let _ = describe(Small(size = 1))   // error: cannot infer T for describe
+}

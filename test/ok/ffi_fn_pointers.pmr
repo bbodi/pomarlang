@@ -1,0 +1,67 @@
+// *#unsafe fn(...) is a function pointer the checker does not vouch for: C's, from a lookup or a
+// vtable, or a pomarlang one handed to C. A call through it carries #unsafe.
+#c_source("c/fn_ptr.c")
+
+struct Ops { abs: ?*#unsafe fn(i32) -> i32 }
+
+#link("c_lookup")   extern fn lookup  (name: *u8) -> ?*u8
+#link("c_abs_fn")   extern fn abs_fn  ()          -> *#unsafe fn(i32) -> i32
+#link("c_sum_with") extern fn sum_with(xs: *i32, n: i64, f: ?*#unsafe fn(i32) -> i32) -> i64
+#link("c_each")     extern fn each(n: i64, f: *#unsafe fn(*u8, i64), context: *u8)
+#link("c_store")    extern fn store(out: *mut ?*#unsafe fn(i32) -> i32)
+
+fn triple(x: i32) -> i32 { return x * 3 }
+fn add_to(context: *u8, i: i64) {
+    let mut total = #cast(*mut i64, context)
+    set *total += i
+}
+#unsafe fn first_byte(p: *u8) -> int { return int(*p) }
+fn twice(x: int) -> int { return x * 2 }
+
+#alloc fn main() {
+    // a C function pointer found at runtime, cast and called
+    let name: [4]u8 = [c'a', c'b', c's', 0]
+    let raw         = #unsafe lookup(&name[0]) orelse panic("no abs")
+    let abs         = #cast(*#unsafe fn(i32) -> i32, raw)
+    println(#unsafe abs(-42))
+    let ops = Ops(abs = #unsafe abs_fn())
+    if let found = ops.abs {
+        println(#unsafe found(-7))
+    }
+    let direct = Ops(abs = abs)
+    println(#unsafe (direct.abs orelse panic("none"))(-5))
+    let fields = Fields(abs = abs)
+    println(#unsafe fields.abs(-9))
+
+    // pomarlang callbacks handed to C: a safe *fn widens, none is NULL
+    let numbers: [3]i32 = [1, -2, 3]
+    println(#unsafe sum_with(&numbers[0], 3, triple), " ", #unsafe sum_with(&numbers[0], 3, none), " ", #unsafe sum_with(&numbers[0], 3, abs))
+    let mut total: i64 = 0
+    #unsafe each(5, add_to, #cast(*u8, &mut total))
+    println(total)
+    let mut slot: ?*#unsafe fn(i32) -> i32 = none
+    #unsafe store(&mut slot)
+    if let stored = slot {
+        println(#unsafe stored(-11))
+    }
+    println(#cast(i64, triple) != 0)
+
+    // an #unsafe fn has an address too
+    let reader: *#unsafe fn(*u8) -> int = first_byte
+    println(#unsafe reader(&name[1]))
+
+    // widening: *fn to *#unsafe fn to *#alloc #unsafe fn, and ?*fn to ?*#unsafe fn
+    let plain: *fn(int) -> int                 = twice
+    let marked: *#unsafe fn(int) -> int        = plain
+    let both: *#alloc #unsafe fn(int) -> int   = marked
+    let maybe: ?*fn(int) -> int                = plain
+    let maybe_marked: ?*#unsafe fn(int) -> int = maybe
+    println(#unsafe marked(4), " ", #alloc #unsafe both(5), " ", maybe_marked != none)
+
+    // a cast to the type it already has
+    let same      = #cast(*fn(int) -> int, plain)
+    let same_mark = #cast(*#unsafe fn(int) -> int, marked)
+    println(same(6), " ", #unsafe same_mark(7))
+}
+
+struct Fields { abs: *#unsafe fn(i32) -> i32 }

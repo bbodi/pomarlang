@@ -1,0 +1,22 @@
+// fn Type.name: functions declared on this module's types, for test/ok/type_fn.pmr; test/err/lib has a copy.
+pub struct Spot    { pub x: int, pub y: int }
+pub struct Box[T]  { pub value: T }
+pub error Negative { amount: int }
+
+pub fn Spot.origin()               -> Spot { return Spot(x = 0, y = 0) }
+pub fn Spot.at    (x: int, y: int) -> Spot { return Spot(x = x, y = y) }
+pub fn Spot.parse(amount: int) -> Spot | Negative {
+    if amount < 0 then return Negative(amount = amount)
+    return Spot(x = amount, y = amount)
+}
+pub fn Spot.maybe(amount: int) -> ?Spot {
+    if amount < 0 then return none
+    return some(Spot(x = amount, y = amount))
+}
+fn Spot.hidden() -> Spot { return Spot(x = 9, y = 9) }
+pub fn Box.from[T](value: T) -> Box[T] { return Box(value = value) }
+// a plain function with the name of a type function: they do not clash
+pub fn at (amount: int) -> int { return amount * 2 }
+pub fn sum(spot: Spot)  -> int { return spot.x + spot.y }
+// a type function calls another without the module
+pub fn Spot.diagonal(amount: int) -> Spot { return Spot.at(amount, amount) }

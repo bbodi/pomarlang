@@ -1,0 +1,25 @@
+// rand::os_bytes fills past the 256-byte chunk, and two draws differ.
+import "std/rand"
+fn main() {
+    let a = {
+        let mut a = [600]u8(fill = 0)
+        rand::os_bytes(&mut a)
+        a
+    }
+    let mut b = [600]u8(fill = 0)
+    rand::os_bytes(&mut b)
+    let mut same      = 0
+    let mut zero_tail = true
+    for i in 0..600 {
+        if a[i] == b[i] {
+            set same += 1
+        }
+        if i >= 512 and a[i] != 0 {
+            set zero_tail = false
+        }
+    }
+    println(same < 30, " ", not zero_tail)
+    let mut r = rand::Rng.from_os()
+    let roll = mut r.intn(10)
+    println(roll >= 0 and roll < 10)
+}

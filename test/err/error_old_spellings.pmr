@@ -1,0 +1,20 @@
+// The spellings that went away: Result[T, E], ?E for a function that only fails, ok(...) and error(...). Each names
+// what is written now.
+error Bad { code: int }
+
+fn with_result (value: int) -> Result[int, Bad] { return value }   // error: a value or an error is written T | E
+fn with_nothing(value: int) -> Nothing | Bad    { return none }    // error: none is for ?T; to succeed in Nothing | Bad, write a bare return or reach the end
+
+fn half(value: int) -> int | Bad {
+    if value % 2 != 0 then return error(Bad(code = value))   // error: there is no error(...): an error converts by itself, write Bad(code = value)
+    return ok(value / 2)                                     // error: there is no ok(...): a value converts by itself, write value / 2
+}
+fn even(value: int) -> Nothing | Bad {
+    if value % 2 != 0 then return Bad(code = value)
+    return ok()   // error: there is no ok(): a function that only fails returns Nothing | E; write a bare return or reach the end
+}
+fn main() {
+    println(with_result(1) orelse 0, half(2) orelse 0)
+    with_nothing(1) orelse return
+    even(2)         orelse return
+}

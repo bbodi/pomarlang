@@ -1,0 +1,14 @@
+// A compiled regex gives its buffers back with free: a heap holds nothing of it afterwards.
+import "std/heap"
+import "std/regex"
+
+#alloc fn main() {
+    let mut h = #alloc heap::Heap.create(1 * mem::MB, name = "re")
+    let mut a = mut h.allocator()
+    let before   = h.usage().used
+    let compiled = regex::Regex.must(&mut a, "(?i)ab+(c|d)[x-z]*\\d")
+    println("matches: ", compiled.is_match(&mut a, "ABBcx9"))
+    println("held bytes while compiled: ", h.usage().used > before)
+    regex::free(compiled, &mut a)
+    println("bytes back after free: ", h.usage().used == before, " ", h.usage().used - before)
+}

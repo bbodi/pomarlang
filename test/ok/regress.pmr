@@ -1,0 +1,50 @@
+// Regressions from the example ports.
+struct City { name: Str, pop: int }
+
+fn classify(value: int) -> int {
+    let mut r = 0
+    if value < 0 {
+        set r = -1
+    } else if value > 0 {
+        set r = 1
+    }
+    return r
+}
+
+fn first_or_exit(numbers: *Array[int]) -> int {
+    let last = numbers.last() orelse {
+        panic("empty")
+    }
+    return last
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let sorted = {
+        let mut numbers = clone(&mut memory, [5, 3, 9, 1, 7, 2, 8])
+        sort(&mut numbers)
+        for x in numbers { print(x, " ") }
+        println("")
+        sort_by(&mut numbers, { left, right => left > right })
+        numbers
+    }
+    for x in sorted { print(x, " ") }
+    println("")
+    let mut cities = clone(&mut memory, [
+        City(name = "Oslo", pop = 700),
+        City(name = "Rome", pop = 2800),
+        City(name = "Bern", pop = 140),
+    ])
+    sort_by(&mut cities, { left, right => left.pop < right.pop })
+    for city in cities { print(city.name, " ") }
+    println("")
+    let mut names = clone(&mut memory, ["pear", "apple", "fig"])
+    sort(&mut names)
+    println(names[0], " ", names[1], " ", names[2])
+    println(classify(-5), " ", classify(0), " ", classify(3))
+    let digit: u8 = 9
+    println(#cast(u16, 1 << digit))
+    println(first_or_exit(&sorted))
+}

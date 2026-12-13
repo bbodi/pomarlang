@@ -1,0 +1,73 @@
+// The program test/memtrace/check.pmr reads the --memtrace log of: an arena with frames and temp scopes,
+// a heap with frees and resizes, a free into an arena (a no-op), a failed allocation, a deep helper
+// so the call chains differ, and a heap block main still holds when the exit scan runs.
+import "std/heap"
+
+fn leaf(a: *mut mem::Allocator, size: int) -> *mut u8 { return mem::alloc_bytes(mut a, size) }
+
+fn middle(a: *mut mem::Allocator, depth: int, size: int) -> *mut u8 {
+    if depth == 0 then return leaf(mut a, size)
+    return middle(mut a, depth - 1, size)
+}
+
+fn arena_cycles(frame: *mut mem::Arena) {
+    let mut a = mut frame.allocator()
+    for cycle in 0..3 {
+        for i in 0..4 { middle(&mut a, 3, 100 + i) }
+        let own scope = mut frame.temp_begin()
+        middle(&mut a, 2, 256)
+        if cycle == 1 {
+            mem::temp_keep(own scope)
+        } else {
+            mem::temp_end(own scope)
+        }
+        mut frame.free_all()
+    }
+    // growing the last block in place, then a block that has to move
+    let mut first_block = mem::alloc_bytes(&mut a, 64)
+    set first_block = mem::resize_bytes(&mut a, mut first_block, 64, 128)
+    let mut second_block = mem::alloc_bytes(&mut a, 32)
+    set first_block = mem::resize_bytes(&mut a, mut first_block, 128, 512)
+    // a free into an arena is a no-op
+    mem::free_bytes(&mut a, mut second_block)
+    mem::free_bytes(&mut a, mut first_block)
+}
+
+fn heap_items(items: *mut heap::Heap) {
+    let mut h      = mut items.allocator()
+    let mut first  = middle(&mut h, 2, 200)
+    let mut second = middle(&mut h, 1, 300)
+    let mut third  = middle(&mut h, 1, 400)
+    mem::free_bytes(&mut h, mut second)
+    // grows in place into the free space? no: second sits after it, so this one moves
+    set first = mem::resize_bytes(&mut h, mut first, 200, 900)
+    mem::free_bytes(&mut h, mut first)
+    mem::free_bytes(&mut h, mut third)
+    // the last block grows into the unused end
+    let mut last = middle(&mut h, 0, 64)
+    set last = mem::resize_bytes(&mut h, mut last, 64, 256)
+    mem::free_bytes(&mut h, mut last)
+    middle(&mut h, 0, 128)
+    mut items.free_all()
+}
+
+#alloc fn main() {
+    let mut frame          = #alloc mem::Arena.create(64 * mem::KB, name = "frame")
+    let mut items          = #alloc heap::Heap.create(64 * mem::KB, name = "items")
+    let mut tiny           = #alloc mem::Arena.create(256, name = "tiny")
+    let mut kept           = #alloc heap::Heap.create(64 * mem::KB, name = "kept")
+    let mut kept_allocator = mut kept.allocator()
+    let held = mem::alloc_bytes(&mut kept_allocator, 48)
+    arena_cycles(&mut frame)
+    heap_items(&mut items)
+    // an allocation that does not fit: try_alloc_bytes gives none and the log still has it
+    let mut tiny_allocator = mut tiny.allocator()
+    if let block = mem::try_alloc_bytes(&mut tiny_allocator, 4096) {
+        println("tiny had room")
+    } else {
+        println("tiny full")
+    }
+    if #cast(int, held) == 0 {
+        println("no block")
+    }
+}

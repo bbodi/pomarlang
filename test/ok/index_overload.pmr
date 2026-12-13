@@ -1,0 +1,96 @@
+// x[i] on a user type calls op::index (read) or op::index_mut (written); for over one calls op::each or op::each_mut.
+// The functions are found as a dot-call finds them: this module first, then the type's own module.
+
+struct Cell { value: int, tag: Str }
+struct Row  { cells: Array[Cell] }
+struct Grid { rows: Array[Row] }
+
+fn Grid(allocator: *mut mem::Allocator, w: int, h: int) -> Grid {
+    let mut rows = Array[Row].with_cap(mut allocator, h)
+    for y in 0..h {
+        let mut cells = Array[Cell].with_cap(mut allocator, w)
+        for x in 0..w { push(&mut cells, mut allocator, Cell(value = (y * 10) + x, tag = "c")) }
+        push(&mut rows, mut allocator, Row(cells = cells))
+    }
+    return Grid.with_fields(rows = rows)
+}
+
+#impl(op::index) fn at(g: *Grid, y: int) -> *Row { return &g.rows[y] }
+#impl(op::index_mut) fn at_mut(g: *mut Grid, y: int) -> *mut Row { return &mut g.rows[y] }
+
+#impl(op::each) fn visit(g: *Grid, body: #block(y: int, r: *Row)) {
+    for y, row in &g.rows { body(y, row) }
+}
+#impl(op::each_mut) fn visit_mut(g: *mut Grid, body: #block(y: int, r: *mut Row)) {
+    for y, mut row in &mut g.rows { body(y, mut row) }
+}
+
+fn bump(cell: *mut Cell) { set cell.value += 100 }
+fn show(cell: *Cell) -> int { return cell.value }
+fn double(cell: *mut Cell) { set cell.value *= 2 }
+fn bump_any[T](x: *mut T) {}   // generic: its argument is typed once to infer T, and must still be a write
+fn zero(r: *mut Row) { for mut cell in &mut r.cells { set cell.value = 0 } }
+
+fn through_ptr(g: *mut Grid) {
+    set g[1].cells[0].value = 7   // a write through *mut
+    bump(&mut g[1].cells[1])      // &mut
+}
+
+fn read_only(g: *Grid) -> int { return g[1].cells[0].value + g[1].cells[1].value }
+
+struct Fleet { name: Str, grid: Grid }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut g = Grid(&mut memory, 3, 2)
+    println(g[0].cells[0].value, " ", g[0].cells[2].value, " ", g[1].cells[1].value)
+    set g[0].cells[1].value = 42
+    set g[1].cells[2].value += 5
+    set g[1].cells[2].tag = "five"
+    println(g[0].cells[1].value, " ", g[1].cells[2].value, " ", g[1].cells[2].tag)
+    through_ptr(&mut g)
+    println(read_only(&g), " ", show(g[1].cells[1]))
+    let cell_copy           = g[0].cells[1]   // a copy of the cell
+    set g[0].cells[1].value = 0
+    println("copy ", cell_copy.value, " now ", g[0].cells[1].value)
+    let cell_ptr = &g[0].cells[1]
+    println("p ", cell_ptr.value)
+    let mut total = 0
+    for y, row in g { for cell in &row.cells { set total += cell.value } }
+    println("total ", total)
+    for y, mut row in &mut g { for mut cell in &mut row.cells { set cell.value += 1 } }
+    println("after op::each_mut ", g[0].cells[0].value, " ", g[1].cells[2].value)
+    for y, row in g {
+        if y == 0 then continue
+        println("row ", y, " has ", row.cells.len())
+        break
+    }
+
+    // the write is recognised wherever the place is looked at first
+    mut g[0].cells[2].double()
+    bump_any(&mut g[0].cells[2])
+    double(&mut g[0].cells[2])
+    println("doubled twice ", g[0].cells[2].value)
+    for mut cell in &mut g[1].cells { set cell.value = 1 }
+    println("for mut ", g[1].cells[0].value, " ", g[1].cells[1].value, " ", g[1].cells[2].value)
+    zero(&mut g[0])
+    println("zeroed ", g[0].cells[1].value, " ", g[0].cells[2].value)
+
+    // a user index inside a user index: Array's index, then Grid's
+    let mut grids = Array[Grid].with_cap(&mut memory, 2)
+    push(&mut grids, &mut memory, Grid(&mut memory, 2, 2))
+    set grids[0][1].cells[1].value = 99
+    bump(&mut grids[0][0].cells[0])
+    println("nested ", grids[0][1].cells[1].value, " ", grids[0][0].cells[0].value)
+    for k, mut each_grid in &mut grids { set each_grid[0].cells[1].value = 5 }
+    for k, each_grid in &grids { println("each over array of grids ", each_grid[0].cells[1].value) }
+
+    // a user index with a pointer base, and a place reached through a field
+    let mut fleet = Fleet(name = "f", grid = Grid(&mut memory, 1, 1))
+    set fleet.grid[0].cells[0].value = 3
+    let mut fleet_ref = &mut fleet
+    set fleet_ref.grid[0].cells[0].value += 4
+    println(fleet.name, " ", fleet.grid[0].cells[0].value)
+}

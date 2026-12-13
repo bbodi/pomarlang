@@ -1,0 +1,147 @@
+import "std/iterator"
+// std/iterator: Array, Map and a cursor of one's own, as for-loop sources and through the adapters and terminals.
+
+struct Grid { w: int, h: int }
+struct Cell { x: int, y: int }
+// a cursor: a view and a pub op::each (std/iterator calls it from its module); cells wraps it
+struct Cells { g: *Grid }
+pub #impl(op::each) fn visit(cursor: *Cells, body: #block(cell: Cell)) {
+    for y in 0..cursor.g.h { for x in 0..cursor.g.w { body(Cell(x = x, y = y)) } }
+}
+fn cells(g: *Grid) -> iterator::Iter[Cells, Cell] { return iterator::Iter.from(Cells(g = g)) }
+// a Grid is iterable: functions that take anything with an iterator::iter, as extend, take it as it is
+pub #impl(iterator::iter) fn as_iter(g: *Grid) -> iterator::Iter[Cells, Cell] { return g.cells() }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let counts = {
+        let mut counts = Map[Str, int].with_cap(&mut memory, 8)
+        set counts["a"] = 1
+        set counts["b"] = 2
+        set counts["c"] = 3
+        counts
+    }
+    let array = {
+        let mut array = Array[int].with_cap(&mut memory, 16)
+        push(&mut array, &mut memory, 10)
+
+        // an Array takes an iterator; a Map's values and keys are iterators; a call is a for-loop source
+        mut array.extend(&mut memory, counts.values())
+        sort(&mut array)
+        array
+    }
+    println(array)
+    for elem in array.iter() { print(elem, " ") }
+    println()
+    for elem in array { print(elem, " ") }
+    println()
+    for elem in &array { print(*elem, " ") }
+    println()
+    let mut vsum = 0
+    for val in counts.values() { set vsum += val }
+    println("values sum ", vsum)
+    let mut klen = 0
+    for key in counts.keys() { set klen += key.len() }
+    println("keys len ", klen)
+    let mut both = 0
+    for key, val in &counts { set both += key.len() + *val }
+    println("both ", both)
+    for k in keys(&counts) {
+        if k == "b" {
+            println("bare keys")
+        }
+    }
+    let mut key_list = counts.keys().into_array(&mut memory)
+    sort(&mut key_list)
+    println(key_list)
+
+    // adapters are lazy views, terminals run now
+    println(array.iter().skip(1).take(2).into_array(&mut memory))
+    println(array.iter().find({ x => x > 2 }), " ", array.iter().find({ x => x > 20 }))
+    println(array.iter().position({ x => x == 3 }), " ", array.iter().position({ x => x == 4 }))
+    println(array.iter().nth(3), " ", array.iter().nth(9))
+    println(array.iter().count(), " ", array.iter().skip(10).count(), " ", array.iter().take(0).count())
+    println(array.iter().any({ x => x == 10 }), " ", array.iter().all({ x => x > 1 }), " ", array.iter().contains(2))
+    println(array.iter().skip(1).take(10).skip(1).into_array(&mut memory))
+    let skipped = array.iter().skip(3)
+    for x in skipped { println("bound ", x) }
+
+    // each_indexed counts what the chain yields, from 0; continue and break as in any for
+    for index, x in array.iter().skip(1).each_indexed() {
+        if index == 0 then continue
+        if x == 10 then break
+        println("place ", index, " ", x)
+    }
+    for row, x in array.iter().take(2).each_indexed() {
+        for column, y in array.iter().skip(2).each_indexed() { print(row, column, ":", x * y, " ") }
+    }
+    println()
+    for index, val in counts.values().take(1).each_indexed() { println("first value ", index, " ", val > 0) }
+    array.iter().take(2).each_indexed({ index, x => print(index, "=", x, " ") })
+    println()
+
+    // a map is the last step: any iterator into an Array through a block, or into a Map by a key
+    let doubled: Array[int] = array.iter().skip(1).map_into_array(&mut memory, { x => x * 2 })
+    println(doubled)
+    let key_sizes: Array[int] = counts.keys().map_into_array(&mut memory, { key => key.len() })
+    println(key_sizes, " ", key_sizes.len())
+    let nothing: Array[Str] = array.iter().take(0).map_into_array(&mut memory, { x => "x" })
+    println(nothing.len())
+    let placed: Array[int] = array.iter().skip(1).map_indexed_into_array(&mut memory, { index, x => x * 10 + index })
+    println(placed)
+    let by_parity: Map[int, int] = array.iter().into_map_by(&mut memory, { x => x % 2 })
+    println(by_parity.len(), " ", by_parity[0], " ", by_parity[1])
+    let none_kept: Map[int, int] = array.iter().take(0).into_map_by(&mut memory, { x => x })
+    println(none_kept.len())
+
+    // a [N]T, a Slice and bytes
+    let fixed = [4]int[7, 8, 9, 10]
+    println(iter(fixed).skip(2).into_array(&mut memory), " ", fixed.iter().nth(0))
+    let mut bytes = Array[u8].with_cap(&mut memory, 8)
+    mut bytes.extend(&mut memory, "hey".as_bytes())
+    println(bytes.len(), " ", array.slice(1, 3).iter().count())
+
+    // extend takes anything with an iterator::iter: an Array, a [N]T, a slice, an iterator or a Grid, as it is
+    let mut all = Array[int].with_cap(&mut memory, 32)
+    mut all.extend(&mut memory, array)
+    mut all.extend(&mut memory, fixed)
+    mut all.extend(&mut memory, array.slice(0, 1))
+    mut all.extend(&mut memory, counts.values().take(1))
+    println(all.len(), " ", all.iter().skip(4).take(4).into_array(&mut memory))
+
+    // a cursor of one's own
+    let g = Grid(w = 3, h = 2)
+    println(g.cells().count(), " ", g.cells().skip(4).into_array(&mut memory))
+    for cell in g.cells().take(1) { println(cell) }
+    for cell in g.cells() {
+        if cell.x == 2 then break
+        print(cell.x)
+    }
+    println()
+    println(g.cells().position({ cell => cell.y == 1 }), " ", g.cells().all({ cell => cell.x < 3 }))
+    let mut grid_cells = Array[Cell].with_cap(&mut memory, 8)
+    mut grid_cells.extend(&mut memory, g)
+    println(grid_cells.len(), " ", grid_cells[5])
+    let by_column: Map[int, Cell] = g.cells().into_map_by(&mut memory, { cell => cell.x })
+    let rows: Array[int]          = g.cells().map_into_array(&mut memory, { cell => cell.y })
+    println(by_column.len(), " ", by_column[2], " ", rows)
+
+    // extend_as appends what the block makes of each element
+    let mut labels = Array[Str].with_cap(&mut memory, 8)
+    mut labels.extend_as(&mut memory, fixed, { number => if number > 8 then "big" else "small" })
+    mut labels.extend_as(&mut memory, array.slice(0, 1), { number => "slice" })
+    mut labels.extend_as(&mut memory, counts.values().take(1), { count => "value" })
+    mut labels.extend_as(&mut memory, g, { cell => if cell.y == 0 then "top" else "bottom" })
+    println(labels)
+
+    // an Iter parameter takes anything with an iterator::iter, the compiler calls it: in one's own function too
+    println(total(fixed), " ", total(fixed), " ", total(array), " ", total(array.iter().take(1)))
+    println(total(src = fixed))
+}
+
+fn total[S](src: iterator::Iter[S, int]) -> int {
+    let mut sum = 0
+    for number in src { set sum += number }
+    return sum
+}

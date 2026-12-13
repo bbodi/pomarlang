@@ -1,0 +1,55 @@
+// use: the pub names of an imported module, bare, for the module or for the rest of a block.
+import "std/math"
+import "lib/use_lib"
+
+use math
+
+fn rotate_x(x: f64, y: f64, a: f64) -> f64 {
+    return (x * cos(a)) - (y * sin(a))
+}
+
+// a name the uses don't have still means this module's own
+fn half   (x: f64) -> f64 { return x / 2.0 }
+fn quarter(x: f64) -> f64 { return half(half(x)) }
+
+fn block_scoped() -> int {
+    use use_lib
+    let cell  = Cell(value = double(SIZE))
+    let b     = Box(item = cell.value)
+    let shape = Shape.Square(first(b))
+    let mut sum = 0
+    for i in each_up(SIZE) { set sum += i }
+    #unsafe set hits += 1
+    let arr = [SIZE]int(fill = 1)
+    return area(shape) + sum + arr.len()
+}
+
+fn inner_block(allocator: *mut mem::Allocator) -> int {
+    let mut r = 0
+    if true {
+        use use_lib
+        let mut numbers = Array[int].with_cap(mut allocator, 4)
+        push(&mut numbers, mut allocator, 5)
+        set r = double(numbers[0])
+        for x in &numbers { set r += *x }
+        for even in evens(mut allocator, 3) { set r += even }
+    }
+    // use_lib's names are gone again here
+    return use_lib::double(r)
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "startup_memory")
+    let mut allocator = mut arena.allocator()
+    println(rotate_x(1.0, 0.0, 0.0))
+    println(is_pow2(64))
+    println(trunc(2.7))
+    println(ipow(2, 10))
+    println(quarter(2.5))
+    println(PI > 3.0)
+    println(block_scoped())
+    println(inner_block(&mut allocator))
+    println(use_lib::hits)
+    use use_lib
+    println(abs(-3), " ", use_lib::abs(-3))
+}

@@ -1,0 +1,46 @@
+// Hash sets, double-ended queues and binary max-heaps of plain values, and bit sets of enum flags.
+//
+// Each collection grows through the allocator you pass when you add to it. Call free with that same allocator
+// when you are done with the collection. A set's elements follow Map's key rules, and a binary heap orders its
+// elements by <. A bit set is one u64 and needs no allocator.
+
+import "std/iterator"
+
+// A hash set. Its elements are compared and iterated the way Map keys are.
+pub struct Set[plain T] { entries: Map[T, bool] }
+
+// An empty set with room for capacity distinct values.
+// panics: capacity is negative
+pub fn Set.with_cap[T](allocator: *mut mem::Allocator, capacity: int) -> Set[T] {
+    return Set(entries = Map[T, bool].with_cap(mut allocator, capacity))
+}
+
+// Whether the set contains value.
+pub fn contains[T](values: *Set[T], value: T) -> bool { return values.entries.has(value) }
+
+// Inserts value and returns true if it was not in the set yet.
+pub fn insert[T](values: *mut Set[T], allocator: *mut mem::Allocator, value: T) -> bool {
+    return mut values.entries.put(mut allocator, value, true) == none
+}
+
+// Removes value and returns true if it was in the set.
+pub fn remove[T](values: *mut Set[T], value: T) -> bool { return mut values.entries.remove(value) != none }
+
+// The number of distinct elements.
+pub fn len[T](values: *Set[T]) -> int { return values.entries.len() }
+
+// Whether the set has no elements.
+pub fn is_empty[T](values: *Set[T]) -> bool { return values.len() == 0 }
+
+// The elements as an iterator, in hash-table order (not sorted).
+pub #impl(iterator::iter) fn as_iter[T](values: *Set[T]) -> iterator::Iter[map::Keys[T, bool], T] {
+    return values.entries.keys()
+}
+
+// Calls body once with each element, in hash-table order (not sorted).
+pub #impl(op::each) fn visit[T](values: *Set[T], body: #block(value: T)) {
+    for value in values.entries.keys() { body(value) }
+}
+
+// Gives the set's table back to allocator, which must be the one that grew it.
+pub fn free[T](values: Set[T], allocator: *mut mem::Allocator) { values.entries.free(mut allocator) }

@@ -1,0 +1,39 @@
+// Indexing and looping over a user type: the functions it needs, and writing without op::index_mut.
+struct Table { vals: Array[int] }
+struct Opaque { x: int }
+
+#impl(op::index) fn at(t: *Table, i: int) -> *int { return &t.vals[i] }
+
+#impl(op::each) fn visit(t: *Table, body: #block(x: int)) {
+    for v in t.vals { body(v) }
+}
+
+fn no_index(o: Opaque) -> int {
+    return o[0]   // error: Opaque cannot be indexed: add #impl(op::index)
+}
+
+fn no_index_mut(t: *mut Table) {
+    set t[0] = 1           // error: Table has op::index but no op::index_mut, so it cannot be written through [ ]
+    let p    = &mut t[1]   // error: Table has op::index but no op::index_mut
+}
+
+fn read_ok(t: *Table) -> int { return t[0] }
+
+fn no_each(o: Opaque) {
+    for x in o {}   // error: cannot iterate over Opaque: add #impl(op::each)
+}
+
+fn no_each_mut(t: *mut Table) {
+    for mut x in mut t {}   // error: cannot iterate over Table: add #impl(op::each_mut)
+}
+
+fn wrong_index(t: *Table) -> int {
+    return t["a"]   // error: expected int, found Str
+}
+
+fn not_a_container() -> int {
+    let x = 5
+    return x[0]   // error: int cannot be indexed
+}
+
+fn main() {}

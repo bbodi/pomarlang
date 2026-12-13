@@ -1,0 +1,22 @@
+fn even  (value: int) -> bool { return value % 2 == 0 }
+fn triple(value: int) -> int  { return 3 * value }
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB)
+    let mut memory = mut arena.allocator()
+    let numbers = [1, 2, 3, 4, 5, 6]
+    let chain   = numbers.iter().filter_fn(even).map_fn(triple).skip(1)
+    println(chain.take(1).fold(1, { total, value => total + value }))
+    let cutoff             = 3
+    let selected           = numbers.iter().filter_into_array(&mut memory, { value => value > cutoff })
+    let halves: Array[int] = selected.iter().filter_map_into_array(&mut memory, { value =>
+        if even(value) then some(value / 2) else none
+    })
+    halves.iter().for_each({ value => println(value) })
+    println(
+        "a\r\n\nb\n".lines_iter().skip(1).count(),
+        " ",
+        "a,,".split_iter(",").count(),
+        " ",
+        "".split_iter(",").count(),
+    )
+}

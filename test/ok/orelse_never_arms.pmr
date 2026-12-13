@@ -1,0 +1,92 @@
+// An orelse block, or a value, that ends in a branch whose every arm leaves the function:
+// the code after it is dead, so no value is read from the join. Each form once.
+error Exists
+error Other
+error MkError = Exists | Other
+
+fn make(x: int) -> int | MkError {
+    if x == 0 then return Exists
+    if x == 1 then return Other
+    return x
+}
+
+fn by_ifas(x: int) {
+    let value = make(x) orelse err {
+        if err as MkError.{
+            Exists => {
+                println("ifas exists")
+                return
+            }
+            Other => {
+                println("ifas other")
+                return
+            }
+        }
+    }
+    println("ifas v ", value)
+}
+
+fn by_if(x: int) {
+    let value = make(x) orelse err {
+        if x == 0 {
+            println("if zero")
+            return
+        } else {
+            println("if one")
+            return
+        }
+    }
+    println("if v ", value)
+}
+
+fn by_match(x: int) {
+    let value = make(x) orelse {
+        if x == { 0 => {
+            println("match zero")
+            return
+        } else => {
+            println("match other")
+            return
+        } }
+    }
+    println("match v ", value)
+}
+
+fn by_iflet(x: int) {
+    let maybe: ?int = if x == 0 then some(0) else none
+    let value       = make(x) orelse {
+        if let z = maybe {
+            println("iflet some ", z)
+            return
+        } else {
+            println("iflet none")
+            return
+        }
+    }
+    println("iflet v ", value)
+}
+
+fn in_let(x: int) -> int {
+    let value = if x == 0 {
+        return 10
+    } else {
+        return 20
+    }
+    return value
+}
+
+fn main() {
+    by_ifas(0)
+    by_ifas(1)
+    by_ifas(2)
+    by_if(0)
+    by_if(1)
+    by_if(2)
+    by_match(0)
+    by_match(1)
+    by_match(2)
+    by_iflet(0)
+    by_iflet(1)
+    by_iflet(2)
+    println(in_let(0), " ", in_let(1))
+}

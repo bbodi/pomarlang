@@ -1,0 +1,61 @@
+// 12: diagnostics, formatting, JSON and C FFI
+//
+// pomar run tour/12_diagnostics_and_ffi.pmr
+//
+// `assert` prints its sub-expressions on failure, `#dump e` prints `e` to
+// stderr and evaluates to `e`, `core::fmt` and `json::to_json` hook custom types
+// into formatting and JSON, and `#unsafe` marks calls to C externs.
+
+import "std/json"
+
+#link("abs") extern fn c_abs(value: i32) -> i32
+
+enum Status {
+    Pending,
+    Active,
+    Done,
+}
+
+fn word(status: Status) -> Str {
+    return if status as Status.{
+        Pending => "pending"
+        Active  => "active"
+        Done    => "done"
+    }
+}
+
+#impl(core::fmt) fn format(status: Status, writer: *mut string::Writer) {
+    mut writer.put_str(status.word())
+}
+
+#impl(json::to_json) fn write_json(status: Status, writer: *mut json::Writer) {
+    mut writer.write(status.word())
+}
+
+struct JobRecord {
+    name:     Str,
+    status:   Status,
+    attempts: int,
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB, name = "diag")
+    let mut allocator = mut arena.allocator()
+
+    let width  = 96
+    let margin = 24
+
+    // `#dump` prints the expression and its sub-expressions to stderr, then
+    // evaluates to the same value so it can be dropped into any line.
+    let total = #dump width + margin
+    assert(total == 120)
+
+    let record = JobRecord(name = "build", status = Status.Active, attempts = 2)
+    println("status = ", record.status)
+
+    let encoded = json::encode(&mut allocator, record)
+    println("json = ", encoded)
+
+    let magnitude = #unsafe c_abs(-42)
+    println("c_abs(-42) = ", magnitude)
+}

@@ -1,0 +1,12 @@
+struct View[ T,m ] { p: *m  T }
+fn at[T,m](xs: *m   Array[T], i: int) -> *m T { return &m   xs[i] }
+fn pass[T, m](xs: *m Array[T]) -> *m T { return at(m   xs, 0) }
+fn both[T, m, n](xs: *m Array[T], ys: *n Array[T], body: #block(a: *m T, b: *n T)) { body(&m xs[0],&n ys[0]) }
+#alloc fn main() {
+    let mut arena = #alloc mem::Arena.create(mem::MB)
+    let mut al = mut arena.allocator()
+    let mut xs = Array[int].with_len(&mut al, 1)
+    let v: View[int,ro] = View(p = at[int,  ro](xs, 0))
+    let w: View[int, mut] = View(p = at[int, mut](&mut xs, 0))
+    for a, mut b in both(&xs,&mut xs) { set *b = *a }
+}

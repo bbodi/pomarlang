@@ -1,0 +1,287 @@
+// std/vecmath: vectors, Mat4 and Quat.
+import "std/vecmath"
+
+let EPS: f32 = 0.00001
+
+fn near (a: f32, b: f32) -> bool { return abs(a - b) <= EPS }
+fn near3(a: vecmath::Vec3, b: vecmath::Vec3) -> bool { return near(a.x, b.x) and near(a.y, b.y) and near(a.z, b.z) }
+fn near_mat(a: vecmath::Mat4, b: vecmath::Mat4) -> bool {
+    for i in 0..16 {
+        if not near(a.elements[i], b.elements[i]) then return false
+    }
+    return true
+}
+fn near_quat(a: vecmath::Quat, b: vecmath::Quat) -> bool {
+    return near(a.x, b.x) and near(a.y, b.y) and near(a.z, b.z) and near(a.w, b.w)
+}
+
+fn main() {
+    let quarter: f32 = 1.5707963267948966
+
+    // Vec2
+    let first2  = vecmath::Vec2(3.0, 4.0)
+    let second2 = vecmath::Vec2(1.0, 2.0)
+    let sum2    = first2 + second2
+    let diff2   = first2 - second2
+    println(
+        "vec2 ",
+        sum2.x,
+        " ",
+        sum2.y,
+        " ",
+        diff2.x,
+        " ",
+        diff2.y,
+        " ",
+        (-first2).x,
+        " ",
+        (first2 * 2.0).y,
+        " ",
+        (first2 / 2.0).x,
+    )
+    println(
+        first2.dot(second2),
+        " ",
+        first2.length(),
+        " ",
+        first2.length_sq(),
+        " ",
+        near(first2.distance(second2), sqrt(8.0)),
+        " ",
+        first2.cross(second2),
+    )
+    println(
+        first2.mul(second2).y,
+        " ",
+        first2.perp().x,
+        " ",
+        first2.perp().y,
+        " ",
+        first2 == first2,
+        " ",
+        first2 == second2,
+        " ",
+        first2 != second2,
+    )
+    println(
+        first2.normalize().x,
+        " ",
+        first2.normalize().y,
+        " ",
+        first2.lerp(second2, 0.5).x,
+        " ",
+        vecmath::ZERO2.x,
+        " ",
+        vecmath::ONE2.y,
+    )
+    let turned = vecmath::Vec2(1.0, 0.0).rotate(quarter)
+    println(near(turned.x, 0.0), " ", near(turned.y, 1.0), " ", near(turned.angle(), quarter))
+    println(near(vecmath::Vec2.from_angle(quarter).y, 1.0), " ", vecmath::Vec2.splat(7.0).y)
+
+    // Vec3
+    let first3  = vecmath::Vec3(1.0, 2.0, 3.0)
+    let second3 = vecmath::Vec3(4.0, 5.0, 6.0)
+    let crossed = first3.cross(second3)
+    println(
+        "vec3 ",
+        (first3 + second3).z,
+        " ",
+        (second3 - first3).x,
+        " ",
+        (-first3).y,
+        " ",
+        (first3 * 3.0).z,
+        " ",
+        (second3 / 2.0).x,
+        " ",
+        first3.dot(second3),
+    )
+    println(crossed.x, " ", crossed.y, " ", crossed.z, " ", crossed.dot(first3), " ", crossed.dot(second3))
+    println(
+        vecmath::AXIS_X.cross(vecmath::AXIS_Y) == vecmath::AXIS_Z,
+        " ",
+        first3 == second3,
+        " ",
+        first3.mul(second3).z,
+    )
+    println(
+        first3.length_sq(),
+        " ",
+        near(first3.normalize().length(), 1.0),
+        " ",
+        first3.lerp(second3, 0.5).y,
+        " ",
+        near(first3.distance(second3), sqrt(27.0)),
+    )
+    let bounced = vecmath::Vec3(1.0, -1.0, 0.0).reflect(vecmath::AXIS_Y)
+    println(bounced.x, " ", bounced.y, " ", bounced.z, " ", vecmath::Vec3.splat(2.0) == (vecmath::ONE3 * 2.0))
+    let zero = vecmath::ZERO3.normalize()
+    println("zero normalizes to nan ", zero.x != zero.x)
+
+    // Vec4
+    let first4 = vecmath::Vec4.from_xyz(first3, 1.0)
+    let ones4  = vecmath::Vec4(1.0, 1.0, 1.0, 1.0)
+    println(
+        "vec4 ",
+        (first4 + ones4).w,
+        " ",
+        (first4 - ones4).x,
+        " ",
+        (-first4).w,
+        " ",
+        (first4 * 2.0).z,
+        " ",
+        (first4 / 2.0).y,
+        " ",
+        first4.dot(ones4),
+    )
+    println(
+        first4.xyz() == first3,
+        " ",
+        ones4 == vecmath::ONE4,
+        " ",
+        ones4.length(),
+        " ",
+        ones4.length_sq(),
+        " ",
+        ones4.normalize().x,
+    )
+    println(
+        first4.mul(first4).z,
+        " ",
+        first4.lerp(ones4, 1.0) == ones4,
+        " ",
+        vecmath::Vec4.splat(0.0) == vecmath::ZERO4,
+    )
+
+    // Mat4
+    let identity = vecmath::Mat4.identity()
+    let moved    = vecmath::Mat4.translation(vecmath::Vec3(10.0, 20.0, 30.0))
+    let grown    = vecmath::Mat4.scaling(vecmath::Vec3(2.0, 3.0, 4.0))
+    println(
+        "mat4 ",
+        (identity * moved) == moved,
+        " ",
+        (moved * identity) == moved,
+        " ",
+        moved.elements[12],
+        " ",
+        moved.column(3).y,
+    )
+    println(moved.row(2).w, " ", moved.transpose().elements[11], " ", moved.transpose().transpose() == moved)
+    // scale first, then move
+    let placed = (moved * grown).transform_point(first3)
+    println(placed.x, " ", placed.y, " ", placed.z)
+    let pushed = (moved * grown).transform_direction(first3)
+    println(pushed.x, " ", pushed.y, " ", pushed.z, " ", (moved * grown).transform(first4).w)
+    println(near3(vecmath::Mat4.rotation_x(quarter).transform_point(vecmath::AXIS_Y), vecmath::AXIS_Z))
+    println(near3(vecmath::Mat4.rotation_y(quarter).transform_point(vecmath::AXIS_Z), vecmath::AXIS_X))
+    println(near3(vecmath::Mat4.rotation_z(quarter).transform_point(vecmath::AXIS_X), vecmath::AXIS_Y))
+    println(near_mat(vecmath::Mat4.rotation(vecmath::AXIS_X, 0.7), vecmath::Mat4.rotation_x(0.7)))
+    println(near_mat(vecmath::Mat4.rotation(vecmath::AXIS_Y, 0.7), vecmath::Mat4.rotation_y(0.7)))
+    println(near_mat(vecmath::Mat4.rotation(vecmath::AXIS_Z, 0.7), vecmath::Mat4.rotation_z(0.7)))
+    println(
+        "det ",
+        identity.determinant(),
+        " ",
+        grown.determinant(),
+        " ",
+        vecmath::Mat4.rotation_y(0.3).determinant() > 0.9999,
+    )
+
+    // inverse
+    let mixed = (moved * vecmath::Mat4.rotation(vecmath::Vec3(1.0, 2.0, 2.0) / 3.0, 0.9)) * grown
+    if let undo = mixed.inverse() {
+        println("inverse ", near_mat(mixed * undo, identity), " ", near_mat(undo * mixed, identity))
+    }
+    let flat = vecmath::Mat4.scaling(vecmath::Vec3(1.0, 0.0, 1.0))
+    println("flat has none ", flat.inverse() == none)
+
+    // projections: a camera at z = 5 looks at the origin
+    let view = vecmath::Mat4.look_at(vecmath::Vec3(0.0, 0.0, 5.0), vecmath::ZERO3, vecmath::AXIS_Y)
+    println("view ", near3(view.transform_point(vecmath::ZERO3), vecmath::Vec3(0.0, 0.0, -5.0)))
+    let lens    = vecmath::Mat4.perspective(quarter, 2.0, 1.0, 9.0)
+    let at_near = (lens * view).project(vecmath::Vec3(0.0, 0.0, 4.0))
+    let at_far  = (lens * view).project(vecmath::Vec3(0.0, 0.0, -4.0))
+    let corner  = (lens * view).project(vecmath::Vec3(2.0, 1.0, 4.0))
+    println(near(at_near.z, -1.0), " ", near(at_far.z, 1.0), " ", near(corner.x, 1.0), " ", near(corner.y, 1.0))
+    let lens_zero_one = vecmath::Mat4.perspective_zero_one(quarter, 2.0, 1.0, 9.0)
+    println(
+        near((lens_zero_one * view).project(vecmath::Vec3(0.0, 0.0, 4.0)).z, 0.0),
+        " ",
+        near((lens_zero_one * view).project(vecmath::Vec3(0.0, 0.0, -4.0)).z, 1.0),
+    )
+    let flat_lens = vecmath::Mat4.ortho(-2.0, 6.0, -1.0, 3.0, 1.0, 11.0)
+    println(
+        near3(flat_lens.project(vecmath::Vec3(-2.0, -1.0, -1.0)), vecmath::Vec3(-1.0, -1.0, -1.0)),
+        " ",
+        near3(flat_lens.project(vecmath::Vec3(6.0, 3.0, -11.0)), vecmath::ONE3),
+    )
+    let columns = vecmath::Mat4.from_columns(ones4, ones4 * 2.0, ones4 * 3.0, ones4 * 4.0)
+    println(columns.elements[0], " ", columns.elements[7], " ", columns.row(1).z, " ", columns.column(3).x)
+
+    // Quat
+    let axis   = vecmath::Vec3(1.0, 2.0, 2.0) / 3.0
+    let spin   = vecmath::Quat.from_axis_angle(axis, 0.9)
+    let turn_z = vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, quarter)
+    let turn_x = vecmath::Quat.from_axis_angle(vecmath::AXIS_X, quarter)
+    println(
+        "quat ",
+        vecmath::Quat.identity().rotate(first3) == first3,
+        " ",
+        near3(turn_z.rotate(vecmath::AXIS_X), vecmath::AXIS_Y),
+    )
+    println(near(spin.length(), 1.0), " ", near_quat(spin * spin.conjugate(), vecmath::Quat.identity()))
+    println(near3(spin.rotate(first3), vecmath::Mat4.rotation(axis, 0.9).transform_point(first3)))
+    println(near_mat(vecmath::Mat4.from_quat(spin), vecmath::Mat4.rotation(axis, 0.9)))
+    // a * b turns by b first: x to y by turn_z, then y to z by turn_x
+    println(near3((turn_x * turn_z).rotate(vecmath::AXIS_X), vecmath::AXIS_Z))
+    println(
+        near_mat(
+            vecmath::Mat4.from_quat(turn_x * turn_z),
+            vecmath::Mat4.from_quat(turn_x) * vecmath::Mat4.from_quat(turn_z),
+        ),
+    )
+    println(near_quat(vecmath::Quat.from_mat4(vecmath::Mat4.from_quat(spin)), spin))
+    // from_mat4's three other branches: half turns around x, y and z have a trace of -1
+    let half: f32 = 3.0
+    println(
+        near_quat(
+            vecmath::Quat.from_mat4(vecmath::Mat4.rotation_x(half)),
+            vecmath::Quat.from_axis_angle(vecmath::AXIS_X, half),
+        ),
+        " ",
+        near_quat(
+            vecmath::Quat.from_mat4(vecmath::Mat4.rotation_y(half)),
+            vecmath::Quat.from_axis_angle(vecmath::AXIS_Y, half),
+        ),
+        " ",
+        near_quat(
+            vecmath::Quat.from_mat4(vecmath::Mat4.rotation_z(half)),
+            vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, half),
+        ),
+    )
+    let start = vecmath::Quat.identity()
+    println(near_quat(start.slerp(turn_z, 0.0), start), " ", near_quat(start.slerp(turn_z, 1.0), turn_z))
+    println(near_quat(start.slerp(turn_z, 0.5), vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, quarter * 0.5)))
+    // the negated end is the same rotation: slerp takes the short way
+    let negated = vecmath::Quat(-turn_z.x, -turn_z.y, -turn_z.z, -turn_z.w)
+    println(near_quat(start.slerp(negated, 0.5), vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, quarter * 0.5)))
+    println(
+        near_quat(
+            start.slerp(vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, 0.001), 0.5),
+            vecmath::Quat.from_axis_angle(vecmath::AXIS_Z, 0.0005),
+        ),
+    )
+    println(
+        spin == spin,
+        " ",
+        spin == turn_z,
+        " ",
+        near(vecmath::Quat(0.0, 3.0, 0.0, 4.0).normalize().w, 0.8),
+        " ",
+        spin.dot(spin) > 0.9999,
+    )
+    let composed = vecmath::Mat4.compose(vecmath::Vec3(10.0, 20.0, 30.0), spin, vecmath::Vec3(2.0, 3.0, 4.0))
+    println("compose ", near_mat(composed, (moved * vecmath::Mat4.from_quat(spin)) * grown))
+}

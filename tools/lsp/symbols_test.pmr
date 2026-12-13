@@ -1,0 +1,30 @@
+import "std/os"
+import "std/heap"
+import "../pomarc/pomarc"
+
+#alloc fn test_workspace_symbol_edits_and_removal() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "symbol request")
+    let mut memory = mut arena.allocator()
+    let mut pages  = #alloc heap::Heap.create(4 * mem::MB, name = "workspace files")
+    let mut kept   = mut pages.allocator()
+    let mut server = Server(&mut kept, "std")
+    let directory = fmt(&mut memory, "${os::temp_dir(&mut memory)}/workspace-symbols-${os::pid()}")
+    os::make_dir(directory) orelse panic("cannot create workspace")
+    let file = fmt(&mut memory, "${directory}/one.pmr")
+    mut server.folders.push(&mut kept, directory.as_str())
+    let request = """{"jsonrpc":"2.0","id":1,"method":"workspace/symbol","params":{"query":""}}"""
+    os::write_file(file, "fn first() {}") orelse panic("cannot write source")
+    assert(handle(&mut memory, &mut kept, &mut server, request)[0].contains("first"))
+    let before = (server.outlines orelse panic("no index"))[file].text.ptr()
+    assert(handle(&mut memory, &mut kept, &mut server, request)[0].contains("first"))
+    assert((server.outlines orelse panic("no index"))[file].text.ptr() == before)
+    os::write_file(file, "fn other() {}") orelse panic("cannot edit source")
+    assert(handle(&mut memory, &mut kept, &mut server, request)[0].contains("other"))
+    pomarc::overlay(file, "fn draft() {}")
+    assert(handle(&mut memory, &mut kept, &mut server, request)[0].contains("draft"))
+    pomarc::overlay_drop(file)
+    os::remove_file(file) orelse panic("cannot remove source")
+    assert(handle(&mut memory, &mut kept, &mut server, request)[0].contains("\"result\":[]"))
+    assert((server.outlines orelse panic("no index")).is_empty())
+    os::remove_dir(directory) orelse panic("cannot remove workspace")
+}

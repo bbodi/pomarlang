@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# the tinygen commit every job builds with: bump it when pomarlang needs a newer tinygen
+env:
+  TINYGEN_REF: 972b36f2162b109fe63c242136fda850055a9eec
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout pomarlang
+        uses: actions/checkout@v4
+        with:
+          path: pomarlang
+
+      - name: Checkout tinygen
+        uses: actions/checkout@v4
+        with:
+          repository: bbodi/tinygen
+          ref: ${{ env.TINYGEN_REF }}
+          path: tinygen
+
+      - name: Build compiler, runtime, and LSP
+        working-directory: pomarlang
+        run: make -j all
+
+      - name: Quick test suite
+        working-directory: pomarlang
+        run: make quick
+
+      - name: Standard library, vendor & LSP tests
+        working-directory: pomarlang
+        run: |
+          ./build/pomar test std
+          ./build/pomar test vendor
+          ./build/pomar test tools/lsp
+
+      - name: Format check
+        working-directory: pomarlang
+        run: ./build/pomar fmt --check std tools/lsp examples tour
+
+      - name: Language tour & examples
+        working-directory: pomarlang
+        run: |
+          sh tour/check.sh
+          sh examples/check.sh
+
+      # node and clang come with the Linux runner; wasm-ld is in lld
+      - name: WebAssembly examples and --target web
+        if: runner.os == 'Linux'
+        working-directory: pomarlang
+        run: |
+          sudo apt-get update && sudo apt-get install -y lld
+          WASM=1 sh examples/check.sh
+          sh test/web.sh
+
+  # Windows has no sh for the suites: the MSVC build, the tests pomar runs by itself, and one program
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout pomarlang
+        uses: actions/checkout@v4
+        with:
+          path: pomarlang
+
+      - name: Checkout tinygen
+        uses: actions/checkout@v4
+        with:
+          repository: bbodi/tinygen
+          ref: ${{ env.TINYGEN_REF }}
+          path: tinygen
+
+      # the runner has core.autocrlf=true: .gitattributes must check out every file as stored, build.bat with CRLF
+      - name: Line endings as stored
+        shell: bash
+        working-directory: pomarlang
+        run: |
+          bad=$(git ls-files --eol | awk 'substr($1, 3) != substr($2, 3) && $NF != "build.bat"')
+          if [ -n "$bad" ]; then echo "line ends changed in the checkout:"; echo "$bad" | head; exit 1; fi
+
+      - name: Build compiler, runtime, and LSP
+        shell: cmd
+        working-directory: pomarlang
+        run: build.bat ..\tinygen
+
+      - name: Standard library, vendor & LSP tests
+        shell: cmd
+        working-directory: pomarlang
+        run: |
+          call vsenv.bat || exit /b 1
+          build\pomar.exe version || exit /b 1
+          build\pomar.exe test std || exit /b 1
+          build\pomar.exe test vendor || exit /b 1
+          build\pomar.exe test tools/lsp || exit /b 1
+
+      - name: Format check and a hello build
+        shell: cmd
+        working-directory: pomarlang
+        run: |
+          call vsenv.bat || exit /b 1
+          build\pomar.exe fmt --check std tools/lsp examples tour || exit /b 1
+          build\pomar.exe run examples\01_hello.pmr || exit /b 1

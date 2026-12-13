@@ -1,0 +1,60 @@
+// Checked conversions between floats and integers at the edges that fit, and the widening ones that cannot fail.
+fn main() {
+    let i8lo: f64 = -128.0
+    let i8hi: f64 = 127.0
+    println("i8 ", i8(i8lo), " ", i8(i8hi))
+    let i16lo: f64 = -32768.0
+    let i16hi: f64 = 32767.0
+    println("i16 ", i16(i16lo), " ", i16(i16hi))
+    let i32lo: f64 = -2147483648.0
+    let i32hi: f64 = 2147483647.0
+    println("i32 ", i32(i32lo), " ", i32(i32hi))
+    let i64lo: f64 = -9223372036854775808.0
+    let i64hi: f64 = 9223372036854774784.0
+    println("i64 ", i64(i64lo), " ", i64(i64hi))
+    let z: f64         = 0.0
+    let one: f64       = 1.0
+    let minus_one: f64 = -1.0
+    println("small ", i8(z), " ", i32(one), " ", i64(minus_one), " ", u64(one))
+    let u8hi: f64  = 255.0
+    let u16hi: f64 = 65535.0
+    let u32hi: f64 = 4294967295.0
+    let u64hi: f64 = 18446744073709549568.0
+    println("unsigned ", u8(z), " ", u8(u8hi), " ", u16(u16hi), " ", u32(u32hi), " ", u64(u64hi))
+    let p53: f64 = 9007199254740992.0
+    println("2^53 ", i64(p53), " ", i64(-p53))
+
+    // in range but fractional: the checked conversion truncates toward zero
+    let round_up: f64 = 2.9
+    let down: f64     = -2.9
+    let near255: f64  = 254.9
+    println("fraction ", i32(round_up), " ", i32(down), " ", u8(near255))
+
+    // f32 sources
+    let f32hi: f32 = 2147483520.0
+    let f32lo: f32 = -2147483648.0
+    let f16: f32   = 65535.0
+    let f32u: f32  = 4294967040.0
+    println("f32 ", i32(f32hi), " ", i32(f32lo), " ", u16(f16), " ", u32(f32u))
+
+    // integer to float, and f32 to f64: nothing is lost
+    let big: i64   = 9007199254740992
+    let byte: u8   = 255
+    let short: i16 = -32768
+    let h: f32     = 0.5
+    println("to float ", f64(big), " ", f64(byte), " ", f32(short), " ", f64(h))
+    let i32max: i32 = 2147483647
+    println("i32 to f64 ", f64(i32max))
+    // f64 to f32 when the value is exact
+    let exact: f64   = 16777216.0
+    let quarter: f64 = 0.25
+    println("f32 ", f32(exact), " ", f32(quarter))
+
+    // identity conversions and chains
+    let negative: i32 = -5
+    println("identity ", i32(negative), " ", i64(i32(negative)))
+    let value: i64 = 200
+    println("chain ", u8(u16(i32(value))))
+    let w: u8 = 200
+    println("widen ", i16(w), " ", u64(w), " ", i64(w))
+}

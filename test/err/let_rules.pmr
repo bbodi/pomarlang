@@ -1,0 +1,52 @@
+// let is read-only, every write is a set on a let mut, and compound assignment follows the same rules.
+struct Point { x: int, y: int }
+let LIMIT               = 10
+#unsafe let mut counter = 0
+
+fn bump(p: *mut Point) { set p.x += 1 }
+
+fn reassign() {
+    let x = 1
+    set x = 2   // error: x is not let mut
+}
+
+fn compound() {
+    let total = 0
+    set total += 5   // error: total is not let mut
+}
+
+fn field_of_let() {
+    let p   = Point(x = 1, y = 2)
+    set p.y = 3   // error: p is not let mut
+}
+
+fn element_of_let() {
+    let xs    = [1, 2, 3]
+    set xs[0] = 9   // error: xs is not let mut
+}
+
+fn address_of_let() {
+    let p = Point(x = 1, y = 2)
+    bump(&mut p)   // error: cannot take &mut of
+}
+
+fn static_const() {
+    set LIMIT = 11   // error: LIMIT is a global let, it does not change
+}
+
+fn ok_cases() {
+    let mut n = 1
+    set n *= 3
+    set counter += 1
+}
+
+fn not_a_pointer() {
+    let mut p = Point(x = 1, y = 2)
+    bump(mut p)   // error: is not a pointer, write &mut
+}
+
+fn ro_to_mut(p: *Point) {
+    let q: *mut Point = p   // error: *T does not convert to *mut T
+}
+
+fn main() {}

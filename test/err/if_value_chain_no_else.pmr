@@ -1,0 +1,17 @@
+// An if let that ends a value chain needs its else, as an if does: without one an arm gives no value.
+fn pick(first: ?Str, second: ?Str) -> Str {
+    let text: Str = if let found = first {
+        found
+    } else if let other = second {
+        other
+    }   // error: if used as a value needs an else
+    return text
+}
+
+fn fallback(first: ?Str, second: ?Str) -> Str {
+    return first orelse if let other = second then other   // error: if used as a value needs an else
+}
+
+fn main() {
+    println(pick(none, none), fallback(none, none))
+}

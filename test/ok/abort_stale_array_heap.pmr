@@ -1,0 +1,15 @@
+// A pointer to an element kept across a push that moves the buffer traps at its next read.
+import "std/heap"
+#alloc fn main() {
+    let mut store_heap = #alloc heap::Heap.create(64 * mem::KB, name = "store")
+    let mut store      = mut store_heap.allocator()
+    let mut values     = Array[int].with_cap(&mut store, 2)
+    mut values.push(&mut store, 5)
+    mut values.push(&mut store, 6)
+    // the next block keeps the buffer from growing in place
+    let after  = Array[int].with_cap(&mut store, 4)
+    let second = &mut values[1]
+    println(*second, " ", after.len())
+    for i in 0..100 { mut values.push(&mut store, i) }
+    println(*second)
+}

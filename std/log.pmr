@@ -1,0 +1,250 @@
+// Leveled log messages on stderr, in color when stderr is a terminal.
+//
+//     import "std/log"
+//     log::debug("frame ${n} took ${ms}ms")   // debug builds only: --release drops the call and its text
+//     log::info("listening")
+//     log::warn("retry ${i} of ${max}")
+//     log::error("${path} is gone")
+//
+// Each message is printed with the local time, the level, the caller's file and line, and the message:
+//
+//     14:03:07.123 DEBUG main.pmr:12 frame 3 took 4ms
+//     14:03:07.124 INFO  main.pmr:13 listening
+//
+// The level is in color and the rest of the prefix is dim. Color is off when stderr is a file or a pipe,
+// when NO_COLOR is set (no-color.org), and when TERM is dumb. The message is a #text parameter, so debug is
+// inline: in a --release build nothing of it is left, not the message and not the functions only it calls.
+//
+// to_file(path) appends the lines to a file instead of stderr, without color. When several threads log at
+// once, their lines never mix, in the file or on stderr. A line is at most 4KB.
+//
+// The level that is shown is chosen when the program runs, by LOG_LEVEL=debug, info, warn, error or off in
+// the environment, or by set_level, which wins. Messages below that level print nothing. With neither, all
+// levels are shown.
+
+import "std/build"
+import "std/os"
+import "std/thread"
+import "std/time"
+
+// How much to print: a level shows messages of its own severity and of every more severe one.
+// Off shows nothing.
+pub enum Level { Debug, Info, Warn, Error, Off }
+
+// Logs a message at the debug level. Only a debug build prints it.
+// In a --release build the message text is never made, and it is not made either when the current level
+// hides debug messages.
+pub fn debug(msg: #text, loc: SourceCodeLocation = #caller_location) {
+    if build::DEBUG {
+        if shown(0) {
+            put(0, msg, loc)
+        }
+    }
+}
+
+// Logs a message at the info level. Every build prints it, unless the current level hides it.
+pub fn info(msg: #text, loc: SourceCodeLocation = #caller_location) {
+    if shown(1) {
+        put(1, msg, loc)
+    }
+}
+
+// Logs something wrong that the program goes on from, at the warn level.
+pub fn warn(msg: #text, loc: SourceCodeLocation = #caller_location) {
+    if shown(2) {
+        put(2, msg, loc)
+    }
+}
+
+// Logs that something failed, at the error level.
+pub fn error(msg: #text, loc: SourceCodeLocation = #caller_location) {
+    if shown(3) {
+        put(3, msg, loc)
+    }
+}
+
+// Logs a failure at the error level, the same as error does.
+pub fn fail(msg: #text, loc: SourceCodeLocation = #caller_location) { error(msg, loc = loc) }
+
+// Shows messages at `level` and above from now on, whatever LOG_LEVEL says.
+pub fn set_level(level: Level) { MIN_RANK.store(rank(level)) }
+
+// Turns the time at the start of each line on or off. It is on at first.
+// Turn it off for output that must not change between runs.
+pub fn set_time(enabled: bool) { TIME_ON.store(enabled) }
+
+// Appends the lines to the file at path from now on, instead of writing them to stderr.
+// Each line reaches the file whole as soon as it is logged, so a crash loses none. It returns an error if
+// the file cannot be opened now or the path is 4096 bytes or longer. A line that fails to write later goes
+// to stderr.
+// cost: the file is opened for every line
+pub fn to_file(path: Str) -> Nothing | os::FsError {
+    os::append_file(path, "") orelse return
+    if path.len() >= 4096 then return os::OpFailed(op = "log::to_file: path too long", path = path)
+    // under the lock a line is written with: no thread reads the path half copied
+    let own guard = FILE_LOCK.lock()
+    #unsafe mem::copy(#unsafe &mut path_storage[0], path.ptr(), path.len())
+    #unsafe set file_path = some(Str.from_bytes(path_storage.slice(0, path.len())))
+    thread::unlock(own guard)
+}
+
+// Sends the lines back to stderr.
+pub fn to_stderr() {
+    let own guard = FILE_LOCK.lock()
+    #unsafe set file_path = none
+    thread::unlock(own guard)
+}
+
+let NAMES  = ["DEBUG", "INFO ", "WARN ", "ERROR"]
+let LEVELS = ["DEBUG", "INFO", "WARN", "ERROR", "OFF"]   // LOG_LEVEL's words, in any case
+let COLORS = ["36", "32", "33", "1;31"]                  // cyan, green, yellow, bold red
+
+// stderr is a terminal that takes colour, asked on the first line logged: 0 not asked yet, 1 off, 2 on
+let COLOR_STATE = thread::AtomicInt(0)
+
+// What set_level and set_time change, read by every thread that logs.
+// -1 until set_level or the first message, which reads LOG_LEVEL; then a rank, 0 to 4
+let MIN_RANK = thread::AtomicInt(-1)
+let TIME_ON  = thread::AtomicBool(true)
+// All threads share one output destination. Its path and backing bytes are protected by FILE_LOCK.
+#unsafe let mut path_storage    = [4096]u8(fill = 0)
+#unsafe let mut file_path: ?Str = none
+let FILE_LOCK                   = thread::Mutex()
+
+// Room on the stack for the environment values read here: no arena, so the first log line asks the OS for nothing.
+struct StackBuf { bytes: [4096]u8, used: int }
+
+// the bytes start as zero and none is handed out twice, so every allocation is zeroed
+fn stack_buf_alloc(state: *mut u8, request: mem::Request, loc: SourceCodeLocation) -> ?*mut u8 {
+    let mut buf = #cast(*mut StackBuf, state)
+    if request as mem::Request.{
+        Alloc  => return take(mut buf, request.size, request.align)
+        Resize => {
+            let mut fresh = take(mut buf, request.new_size, request.align) orelse return none
+            if let old = request.memory {
+                #unsafe mem::copy(mut fresh, old, min(request.old_size, request.new_size))
+            }
+            return some(fresh)
+        }
+        Free    => return none
+        FreeAll => return none
+        IsOwner => return some(#cast(*mut u8, request.memory))
+    }
+}
+
+fn take(buf: *mut StackBuf, size: int, align: int) -> ?*mut u8 {
+    let step  = max(align, 8)
+    let start = ((buf.used + step - 1) / step) * step
+    // start is 4096 for an empty request on a full buffer: no byte there to point at
+    if (start >= 4096) or (start + size > 4096) then return none
+    set buf.used = start + size
+    return some(&mut buf.bytes[start])
+}
+
+fn rank(level: Level) -> int {
+    if level as Level.{
+        Debug => return 0
+        Info  => return 1
+        Warn  => return 2
+        Error => return 3
+        Off   => return 4
+    }
+}
+
+// LOG_LEVEL's rank, DEBUG when it is not set or not a level
+fn env_rank() -> int {
+    let mut buf   = StackBuf(bytes = [4096]u8(fill = 0), used = 0)
+    let mut setup = mem::Allocator(handler = stack_buf_alloc, state = #cast(*mut u8, &mut buf))
+    if let level = os::getenv(&mut setup, "LOG_LEVEL") {
+        for i in 0..5 {
+            if LEVELS[i].equal_fold_ascii(level) then return i
+        }
+    }
+    return 0
+}
+
+fn shown(rank: int) -> bool { return rank >= min_rank() }
+
+// the level in force: LOG_LEVEL's the first time, unless set_level came first
+fn min_rank() -> int {
+    let current = MIN_RANK.load()
+    if current >= 0 then return current
+    let initial = env_rank()
+    if MIN_RANK.compare_exchange(-1, initial) then return initial
+    return MIN_RANK.load()
+}
+
+fn color_enabled() -> bool {
+    let state = COLOR_STATE.load()
+    if state != 0 then return state == 2
+    let on = use_color()
+    COLOR_STATE.store(if on then 2 else 1)
+    return on
+}
+
+fn use_color() -> bool {
+    let mut buf   = StackBuf(bytes = [4096]u8(fill = 0), used = 0)
+    let mut setup = mem::Allocator(handler = stack_buf_alloc, state = #cast(*mut u8, &mut buf))
+    if not os::is_terminal(2) then return false
+    if let value = os::getenv(&mut setup, "NO_COLOR") {
+        if value.len() > 0 then return false
+    }
+    if let term = os::getenv(&mut setup, "TERM") {
+        if term == "dumb" then return false
+    }
+    return true
+}
+
+// hh:mm:ss.mmm in local time, and a space; nothing with the time off
+fn stamp(w: *mut Writer) {
+    if not TIME_ON.load() then return
+    let milliseconds = (time::unix_nanos() / 1000000) + (time::utc_offset() * 1000)
+    let day          = ((milliseconds % 86400000) + 86400000) % 86400000
+    let h            = day / 3600000
+    let minute       = (day / 60000) % 60
+    let sec          = (day / 1000) % 60
+    write(
+        mut w,
+        "${h / 10}${h % 10}:${minute / 10}${minute % 10}:${sec / 10}${sec % 10}.${(day % 1000) / 100}${(day % 100) / 10}${day % 10} ",
+    )
+}
+
+fn put(rank: int, msg: #text, loc: SourceCodeLocation) {
+    let mut storage = [4096]u8(fill = 0)
+    // the line is built on the stack: the FixedBuffer cuts it at 4095 bytes, the newline is the last
+    let mut w = Writer.FixedBuffer(#unsafe String.from_ptr(storage.ptr(), 4095))
+    // Formatting a user value may itself log. Finish it before taking the destination lock.
+    let mut message_bytes  = [4096]u8(fill = 0)
+    let mut message_writer = Writer.FixedBuffer(#unsafe String.from_ptr(#cast(*u8, &mut message_bytes[0]), 4095))
+    write(&mut message_writer, msg)
+    let message = if message_writer as Writer.FixedBuffer then message_writer.value.as_str() else ""
+    let color   = color_enabled()
+    let own guard = FILE_LOCK.lock()
+    if color and file_path == none {
+        mut w.put_str("\x1b[2m")
+    }
+    stamp(&mut w)
+    if color and file_path == none {
+        write(&mut w, "\x1b[0m\x1b[${COLORS[rank]}m${NAMES[rank]}\x1b[0m \x1b[2m${loc.file}:${loc.line}\x1b[0m ")
+    } else {
+        write(&mut w, "${NAMES[rank]} ${loc.file}:${loc.line} ")
+    }
+    mut w.put_str(message)
+    if w as Writer.FixedBuffer {
+        let line            = w.value
+        let length          = line.len()
+        set storage[length] = c'\n'
+        let text            = Str.from_bytes(storage.slice(0, length + 1))
+        let mut wrote = false
+        if let path = file_path {
+            // a failed write goes to stderr below
+            set wrote = true
+            os::append_file(path, text) orelse { set wrote = false }
+        }
+        if not wrote {
+            let mut stderr = Writer.Stderr
+            mut stderr.put_str(text)
+        }
+    }
+    thread::unlock(own guard)
+}

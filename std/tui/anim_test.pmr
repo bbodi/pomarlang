@@ -1,0 +1,356 @@
+fn test_spring_settles_on_its_target() {
+    let mut spring = Spring(pos = 0.0)
+    let mut steps  = 0
+    while mut spring.step(10.0, 1.0 / 60.0) {
+        set steps += 1
+        assert(steps < 200, "the spring never settled")
+    }
+    assert(spring.pos == 10.0)
+    assert(spring.vel == 0.0)
+    // at rest, a step says so at once
+    assert(not mut spring.step(10.0, 1.0 / 60.0))
+}
+
+fn test_critical_spring_never_overshoots() {
+    let mut spring = Spring()
+    while mut spring.step(5.0, 0.004, freq = 30.0) { assert(spring.pos <= 5.0) }
+}
+
+fn test_spring_is_stable_at_any_dt() {
+    // a numeric step would blow up at these sizes; the exact solution only comes closer
+    for dt in [0.001, 0.016, 0.1, 0.5, 3.0] {
+        for damping in [0.3, 1.0, 2.5] {
+            let mut spring = Spring(pos = -4.0)
+            let mut steps  = 0
+            let mut was    = 4.0
+            while mut spring.step(0.0, dt, freq = 20.0, damping = damping) {
+                set steps += 1
+                assert(steps < 20000, "the spring never settled")
+                if damping >= 1.0 {
+                    assert(abs(spring.pos) <= was)
+                    set was = abs(spring.pos)
+                }
+            }
+            assert(spring.pos == 0.0)
+        }
+    }
+}
+
+fn test_underdamped_spring_overshoots() {
+    let mut spring = Spring()
+    let mut beyond = false
+    while mut spring.step(1.0, 1.0 / 120.0, damping = 0.3) {
+        if spring.pos > 1.05 {
+            set beyond = true
+        }
+    }
+    assert(beyond)
+}
+
+fn test_one_big_step_lands_where_small_steps_do() {
+    let mut whole = Spring()
+    let mut parts = Spring()
+    let _ = mut whole.step(1.0, 0.1)
+    for _ in 0..10 { let _ = mut parts.step(1.0, 0.01) }
+    assert(abs(whole.pos - parts.pos) < 0.000001)
+}
+
+fn test_spring2d_moves_until_both_rest() {
+    let mut point = Spring2D(x = 0.0, y = 0.0)
+    let mut steps = 0
+    while mut point.step(40.0, 3.0, 1.0 / 60.0, freq = 24.0) { set steps += 1 }
+    assert((point.x.pos == 40.0) and (point.y.pos == 3.0))
+    assert((steps > 5) and (steps < 60))
+    mut point.snap(1.0, 2.0)
+    assert((point.x.pos == 1.0) and (point.y.vel == 0.0))
+}
+
+fn test_easing_ends() {
+    for ease_fn in [ease_out_cubic, ease_out_expo, ease] {
+        assert(ease_fn(0.0) == 0.0)
+        assert(ease_fn(1.0) == 1.0)
+        assert(ease_fn(2.0) == 1.0)
+    }
+    assert(ease_out_cubic(0.5) > 0.5)
+    assert(ease_out_expo(0.5) > ease_out_cubic(0.5))
+}
+
+fn test_blend_oklab() {
+    let red  = rgb(255, 0, 0)
+    let blue = rgb(0, 0, 255)
+    assert(blend_oklab(red, blue, 0.0) == red)
+    assert(blend_oklab(red, blue, 1.0) == blue)
+    assert(blend_oklab(rgb(10, 20, 30), rgb(10, 20, 30), 0.5) == rgb(10, 20, 30))
+    // half way stays brighter than the plain mix, which goes dark and gray
+    let oklab = blend_oklab(red, blue, 0.5)
+    let plain = blend(red, blue, 0.5)
+    assert((((oklab >> 16) & 255) + (oklab & 255)) > (((plain >> 16) & 255) + (plain & 255)))
+    // not 24-bit: one or the other, as blend
+    assert(blend_oklab(RED, blue, 0.4) == RED)
+    assert(blend_oklab(RED, blue, 0.6) == blue)
+}
+
+#alloc fn test_animate_paces_frames_and_stops() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "animate")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 10, 2)
+    let mut first    = Frame(&mut memory, &mut terminal)
+    assert((first.time == 0.0) and (first.dt == 0.0))
+    assert(not animating(&first))
+    animate(&mut first, fps = 30)
+    animate(&mut first, fps = 120)
+    animate(&mut first)
+    assert(animating(&first))
+    show(&mut first)
+    advance(&mut terminal, 0.008)
+    let mut second = Frame(&mut memory, &mut terminal)
+    assert((second.time == 0.008) and (second.dt == 0.008))
+    show(&mut second)
+    // the frame after one that did not animate starts its motion from dt 0
+    advance(&mut terminal, 5.0)
+    let mut third = Frame(&mut memory, &mut terminal)
+    assert((third.time == 5.008) and (third.dt == 0.0))
+    animate(&mut third)
+    show(&mut third)
+    // a late frame moves an animation 0.1 s at most
+    advance(&mut terminal, 2.0)
+    let fourth = Frame(&mut memory, &mut terminal)
+    assert(fourth.dt == 0.1)
+    close(own terminal)
+}
+
+#alloc fn test_tint_cell_keeps_the_text() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "tint cell")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 200, 200)).bg(rgb(0, 0, 0)))
+    tint_cell(&mut frame, 0, 0, rgb(255, 255, 255), fg = rgb(0, 0, 0), alpha = 1.0)
+    tint_cell(&mut frame, 1, 0, rgb(100, 100, 100), alpha = 0.5)
+    let first = cell(&frame, 0, 0) orelse panic("no cell")
+    assert(first.code_point == c'a')
+    assert((first.style.bg == rgb(255, 255, 255)) and (first.style.fg == rgb(0, 0, 0)))
+    let second = cell(&frame, 1, 0) orelse panic("no cell")
+    assert(second.code_point == c'b')
+    assert(second.style.fg == rgb(200, 200, 200))
+    let gray = (second.style.bg >> 8) & 255
+    assert((gray > 0) and (gray < 100))
+    // outside the clip nothing changes
+    clipped(&mut frame, Rect(x = 0, y = 0, w = 1, h = 1), { tint_cell(&mut frame, 1, 0, rgb(255, 0, 0)) })
+    assert((cell(&frame, 1, 0) orelse panic("no cell")).style.bg == second.style.bg)
+    close(own terminal)
+}
+
+#alloc fn test_tint_subcell_shares_by_overlap() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "tint subcell")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 0)))
+    put(&mut frame, 0, 0, "xyz")
+    tint_subcell(&mut frame, 0.75, 0.0, rgb(200, 200, 200))
+    let left  = cell(&frame, 0, 0) orelse panic("no cell")
+    let right = cell(&frame, 1, 0) orelse panic("no cell")
+    let far   = cell(&frame, 2, 0) orelse panic("no cell")
+    assert((left.code_point == c'x') and (right.code_point == c'y'))
+    // a quarter on the left, three quarters on the right, none beyond
+    assert((left.style.bg & 255) < (right.style.bg & 255))
+    assert((left.style.bg & 255) > 0)
+    assert(far.style.bg == rgb(0, 0, 0))
+    assert((cell(&frame, 0, 1) orelse panic("no cell")).style.bg == rgb(0, 0, 0))
+    close(own terminal)
+}
+
+#alloc fn test_bars_by_eighths() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "bars")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    hbar(&mut frame, 0, 0.5, 3.25, rgb(255, 0, 0))
+    vbar(&mut frame, 5, 0.0, 2.5, rgb(0, 255, 0))
+    // the row starts half way into its first cell: the left half block reversed, so the right half is lit
+    let start = cell(&frame, 0, 0) orelse panic("no cell")
+    assert((start.code_point == 0x258C) and start.style.attrs.has(Attr.Reverse))
+    assert(not (cell(&frame, 3, 0) orelse panic("no cell")).style.attrs.has(Attr.Reverse))
+    // the column ends half way down its third cell: the lower half block reversed, so the upper half is lit
+    let bottom = cell(&frame, 5, 2) orelse panic("no cell")
+    assert((bottom.code_point == 0x2584) and bottom.style.attrs.has(Attr.Reverse))
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "▌██▎ █\n     █\n     ▄\n")
+    close(own terminal)
+}
+
+#alloc fn test_animated_cursor_glides_and_rests() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "animated cursor")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 40, 3)
+    let mut cursor   = AnimatedCursor()
+    let background = rgb(0, 0, 0)
+    let paper      = Rect(x = 0, y = 0, w = 40, h = 2)
+    // the first draw puts it at its target, at rest
+    let mut first = Frame(&mut memory, &mut terminal)
+    fill(&mut first, paper, Style().bg(background))
+    put(&mut first, 0, 0, "hello world")
+    animated_cursor(&mut first, paper, 0, 0, &mut cursor)
+    assert(not animating(&first))
+    let resting = cell(&first, 0, 0) orelse panic("no cell")
+    assert((resting.code_point == c'h') and (resting.style.bg == CURSOR_COLOR) and (resting.style.fg == CURSOR_TEXT))
+    show(&mut first)
+    // a jump to the end of the line: it moves, a frame at a time, and leaves a trail
+    let mut frames      = 0
+    let mut trail_shown = false
+    loop {
+        let mut frame = Frame(&mut memory, &mut terminal)
+        fill(&mut frame, paper, Style().bg(background))
+        put(&mut frame, 0, 0, "hello world")
+        put(&mut frame, 0, 2, "status")
+        animated_cursor(&mut frame, paper, 30, 0, &mut cursor)
+        // nothing lands outside the rect
+        assert((cell(&frame, 0, 2) orelse panic("no cell")).style.bg == RESET)
+        for x in 12..30 {
+            let blank = cell(&frame, x, 0) orelse panic("no cell")
+            if blank.code_point != c' ' {
+                set trail_shown = true
+            }
+        }
+        let moving = animating(&frame)
+        show(&mut frame)
+        if not moving then break
+        set frames += 1
+        assert(frames < 120, "the cursor never came to rest")
+        advance(&mut terminal, 1.0 / 60.0)
+    }
+    assert(frames > 5)
+    assert(trail_shown)
+    assert(cursor.spring.x.pos == 30.0)
+    // at rest: the block at the target, no trail left
+    let mut last = Frame(&mut memory, &mut terminal)
+    fill(&mut last, paper, Style().bg(background))
+    animated_cursor(&mut last, paper, 30, 0, &mut cursor)
+    assert(not animating(&last))
+    assert((cell(&last, 30, 0) orelse panic("no cell")).style.bg == CURSOR_COLOR)
+    assert((cell(&last, 20, 0) orelse panic("no cell")).style.bg == background)
+    close(own terminal)
+}
+
+#alloc fn test_animated_cursor_in_mono_and_with_the_native_cursor() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "mono cursor")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 2)
+    use_colors(&mut terminal, Colors.Mono)
+    let mut soft  = AnimatedCursor()
+    let mut frame = Frame(&mut memory, &mut terminal)
+    put(&mut frame, 0, 0, "abc")
+    animated_cursor(&mut frame, frame.area, 1, 0, &mut soft)
+    let held = cell(&frame, 1, 0) orelse panic("no cell")
+    assert((held.code_point == c'b') and held.style.attrs.has(Attr.Reverse))
+    // resting with hide_native false: the terminal's cursor, no block
+    let mut native = AnimatedCursor()
+    let mut second = Frame(&mut memory, &mut terminal)
+    put(&mut second, 0, 0, "abc")
+    cursor(&mut second, 2, 0)
+    animated_cursor(&mut second, second.area, 2, 0, &mut native, hide_native = false)
+    assert(caret(&second) != none)
+    assert(not (cell(&second, 2, 0) orelse panic("no cell")).style.attrs.has(Attr.Reverse))
+    // moving, it hides the terminal's cursor
+    advance(&mut terminal, 1.0 / 60.0)
+    let mut third = Frame(&mut memory, &mut terminal)
+    animated_cursor(&mut third, third.area, 15, 0, &mut native, hide_native = false)
+    assert(caret(&third) == none)
+    close(own terminal)
+}
+
+#alloc fn test_textarea_gives_its_caret() {
+    let mut arena    = #alloc mem::Arena.create(16 * 1024 * 1024, name = "caret")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 4)
+    let mut content  = String.with_cap(&mut memory, 64)
+    mut content.push_str(&mut memory, "one\ntwo")
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(caret(&frame) == none)
+    let _ = textarea(&mut frame, &mut memory, Rect(x = 2, y = 1, w = 10, h = 3), &mut content)
+    let spot = caret(&frame) orelse panic("no caret")
+    assert(spot.box.x >= 2)
+    assert((spot.x >= spot.box.x) and (spot.y >= 1))
+    close(own terminal)
+}
+
+#alloc fn test_cursor_tint_preserves_link_and_underline() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "cursor styles")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 3, 1, max_width = 3, max_height = 1)
+    for depth in [Colors.Rgb, Colors.Mono] {
+        use_colors(&mut terminal, depth)
+        let mut frame = Frame(&mut memory, &mut terminal)
+        let decor = Style().linked(&mut frame, "https://example.org").underline(
+            kind = UnderlineStyle.Curly,
+        ).underline_color(RED)
+        put(&mut frame, 0, 0, "x", style = decor)
+        let mut cursor = AnimatedCursor()
+        animated_cursor(&mut frame, frame.area, 0, 0, &mut cursor)
+        let held = cell(&frame, 0, 0) orelse panic("missing cell")
+        assert(held.style.attrs.has(Attr.Underline) and (held.style.underline_style == UnderlineStyle.Curly))
+        assert((held.style.underline_color == RED) and (held.style.link == decor.link))
+        show(&mut frame)
+    }
+    close(own terminal)
+}
+
+#alloc fn test_trail_tints_wide_text_from_its_right_half() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "wide trail")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 5, 3, max_width = 5, max_height = 3)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let paper = rgb(0, 0, 0)
+    let style = Style().bg(paper)
+    put(&mut frame, 1, 0, "界", style = style)
+    put(&mut frame, 1, 1, "👩‍💻", style = style)
+    let mut cursor = AnimatedCursor()
+    mut cursor.remember(2.0, 0.0, 0.0)
+    clipped(&mut frame, Rect(x = 2, y = 0, w = 3, h = 3), {
+        draw_trail(&mut frame, &cursor, 2.0, 2.0, CURSOR_COLOR)
+    })
+    assert((cell(&frame, 1, 0) orelse panic("wide cell")).style.bg == paper)
+    draw_trail(&mut frame, &cursor, 2.0, 2.0, CURSOR_COLOR)
+    assert((cell(&frame, 1, 0) orelse panic("wide cell")).style.bg != paper)
+    assert((cell(&frame, 1, 1) orelse panic("wide cluster")).style.bg != paper)
+    put(&mut frame, 1, 0, "界", style = style)
+    tint_subcell(&mut frame, 1.5, 0.0, CURSOR_COLOR, alpha = 0.4)
+    assert((cell(&frame, 1, 0) orelse panic("wide cell")).style.bg == blend_oklab(paper, CURSOR_COLOR, 0.4))
+    use_colors(&mut terminal, Colors.Mono)
+    let mut head = AnimatedCursor()
+    animated_cursor(&mut frame, frame.area, 2, 1, &mut head)
+    assert((cell(&frame, 1, 1) orelse panic("wide cluster")).style.attrs.has(Attr.Reverse))
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == " 界\n 👩‍💻\n")
+    close(own terminal)
+}
+
+#alloc fn test_a_retraced_trail_paints_each_cell_once() {
+    let mut arena    = #alloc mem::Arena.create(4 * mem::MB, name = "revisited trail")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 7, 2, max_width = 7, max_height = 2)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    set frame.time = 0.04
+    for row in 0..2 {
+        fill(&mut frame, Rect(x = 0, y = row, w = 7, h = 1), Style().bg(rgb(0, 0, 0)))
+        put(&mut frame, 2, row, "X")
+        let mut cursor = AnimatedCursor()
+        if row == 0 {
+            mut cursor.remember(1.0, f64(row), 0.0)
+            mut cursor.remember(4.0, f64(row), 0.01)
+        }
+        mut cursor.remember(1.0, f64(row), 0.02)
+        draw_trail(&mut frame, &cursor, 6.0, f64(row), CURSOR_COLOR)
+    }
+    for x in 1..6 {
+        let repeated = cell(&frame, x, 0) orelse panic("repeated trail")
+        let once     = cell(&frame, x, 1) orelse panic("single trail")
+        assert(
+            (repeated.code_point == once.code_point) and
+                (repeated.style.bg == once.style.bg) and
+                (repeated.style.fg == once.style.fg),
+        )
+    }
+    close(own terminal)
+}

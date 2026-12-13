@@ -1,0 +1,47 @@
+import "std/heap"
+
+#alloc fn test_splice_grows_and_preserves_tail() {
+    let mut edits  = #alloc heap::Heap.create(65536, name = "edits")
+    let mut memory = mut edits.allocator()
+    let mut text   = String.with_cap(&mut memory, 3)
+    mut text.push_str(&mut memory, "abc")
+    assert(not mut text.try_splice(1, 2, "0123456789"))
+    assert(text == "abc")
+    mut text.splice(&mut memory, 1, 2, "0123456789")
+    assert(text == "a0123456789c")
+    mut text.insert_str(&mut memory, 1, "longer than the old capacity")
+    assert(text == "alonger than the old capacity0123456789c")
+    text.free(&mut memory)
+}
+
+#alloc fn test_try_with_cap() {
+    let mut arena  = #alloc mem::Arena.create(4096, name = "try_with_cap")
+    let mut memory = mut arena.allocator()
+    assert(String.try_with_cap(&mut memory, -1) == none)
+    let empty = String.try_with_cap(&mut memory, 0) orelse panic("zero cap failed")
+    assert((empty.len() == 0) and (empty.cap() == 0))
+    let mut text = String.try_with_cap(&mut memory, 16) orelse panic("small cap failed")
+    assert((text.len() == 0) and (text.cap() == 16))
+    mut text.push_str(&mut memory, "hello")
+    assert(text == "hello")
+    assert(String.try_with_cap(&mut memory, 65536) == none)
+}
+
+fn string_via_pointer(text: *String) -> int {
+    let sum = text.len() + text.slice(0, 1).len() + text.trim().len() + text.as_bytes().len()
+    assert(not text.is_empty() and text.ptr() == text.as_bytes().ptr)
+    return sum + (text.parse_int() orelse -1)
+}
+
+fn string_via_mut_pointer(text: *mut String) -> int {
+    assert(text.trim() == "17")
+    return text.len() + (text.parse_int() orelse -1)
+}
+
+#alloc fn test_string_pointer_receivers() {
+    let mut arena     = #alloc mem::Arena.create(4096, name = "string_ptr")
+    let mut allocator = mut arena.allocator()
+    let mut owned     = fmt(&mut allocator, "17")
+    assert(string_via_pointer(&owned) == 2 + 1 + 2 + 2 + 17)
+    assert(mut owned.string_via_mut_pointer() == 2 + 17)
+}

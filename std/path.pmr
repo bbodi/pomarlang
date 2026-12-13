@@ -1,0 +1,289 @@
+// Functions on paths written the way this OS writes them, after Go's path/filepath. No file is touched;
+// os::abs_path is the one that reads the working folder.
+//
+// Use this module for a path handed to or taken from the OS. Use std/slashpath for a path that uses '/' on
+// every OS, such as a URL, a git path or a path inside an archive.
+//
+// Under windows a separator is '\' or '/', results use '\', and a path may start with a volume: a
+// drive such as "C:" or a share such as "\\server\share". On other OSes '/' is the only separator and
+// the module works like std/slashpath. The OS is a build constant, so the windows branches cost nothing there.
+// A result is either allocated in the allocator you pass or is a part of the argument.
+//
+//     path::clean(mut allocator, "C:/a//b/../c")      // C:\a\c under windows, C:/a/c elsewhere
+//     path::join(mut allocator, dir, "out.txt")       // dir\out.txt or dir/out.txt
+//     path::is_abs("C:\\x")                           // true under windows only; "/x" is true elsewhere only
+
+import "std/build"
+
+// The separator this OS writes: "\\" under windows, "/" on every other OS.
+pub let SEPARATOR = if build::WINDOWS then "\\" else "/"
+
+// The two halves of a path: dir ends with the last separator (or is only the volume, or is empty), and file is
+// what follows that separator.
+pub struct Split { pub dir: Str, pub file: Str }
+
+let SEP: u8 = if build::WINDOWS then c'\\' else c'/'
+
+fn is_sep(b: u8) -> bool { return (b == c'/') or (build::WINDOWS and (b == c'\\')) }
+
+// The length of the volume in front of path: 2 for "C:", the whole "\\server\share" for a share, else 0.
+// Always 0 but under windows.
+fn volume_len(path: Str) -> int {
+    if not build::WINDOWS then return 0
+    let length = path.len()
+    if length < 2 then return 0
+    let b = path.as_bytes()
+    if (b[1] == c':') and is_alpha(b[0]) then return 2   // "C:"
+    // "\\server\share": two separators, a name, a separator, a name
+    if (length >= 5) and is_sep(b[0]) and is_sep(b[1]) and (not is_sep(b[2])) and (b[2] != c'.') {
+        let mut cursor = 3
+        while cursor < (length - 1) {
+            if is_sep(b[cursor]) {
+                set cursor += 1
+                if not is_sep(b[cursor]) {
+                    if b[cursor] == c'.' then break
+                    while (cursor < length) and (not is_sep(b[cursor])) { set cursor += 1 }
+                    return cursor
+                }
+                break
+            }
+            set cursor += 1
+        }
+    }
+    return 0
+}
+
+// The volume at the start of path: "C:" or "\\server\share" under windows. It is "" when path has no volume,
+// and always "" on other OSes.
+// cost: no allocation, because the result shares path's bytes
+pub fn volume_name(path: Str) -> Str { return path.slice(0, volume_len(path)) }
+
+// path with every '/' turned into this OS's separator. Only under windows does anything change.
+// cost: under windows allocates the result in allocator; on other OSes returns path itself
+pub fn from_slash(allocator: *mut mem::Allocator, path: Str) -> Str {
+    return if build::WINDOWS then path.replace(mut allocator, "/", "\\") else path
+}
+
+// path with every separator of this OS turned into '/'. Only under windows does anything change.
+// cost: under windows allocates the result in allocator; on other OSes returns path itself
+pub fn to_slash(allocator: *mut mem::Allocator, path: Str) -> Str {
+    return if build::WINDOWS then path.replace(mut allocator, "\\", "/") else path
+}
+
+// The shortest path that names the same place: one separator between elements, no ".", every ".." resolved,
+// no trailing separator.
+// A ".." cancels the element before it. At the root it is dropped, and in front of a relative path it is kept.
+// The empty path becomes ".".
+// Under windows the separators come out as '\' and the volume stays in front:
+// clean("C:/a/./b/") is "C:\a\b", clean("//server/share/x/..") is "\\server\share\", clean("C:") is "C:.".
+// cost: allocates the result in allocator
+pub fn clean(allocator: *mut mem::Allocator, path: Str) -> Str {
+    let length = path.len()
+    if length == 0 then return "."
+    let b   = path.as_bytes()
+    let vol = volume_len(path)
+    if vol == length {
+        // only a volume: a share stays, a drive gets the "." that is its current folder
+        if (vol > 1) and is_sep(b[0]) and is_sep(b[1]) then return from_slash(mut allocator, path)
+        return fmt(mut allocator, path, ".")
+    }
+    let rooted = is_sep(b[vol])
+    let built  = {
+        // the result is never longer than path
+        let mut out = Array[u8].with_len(mut allocator, length + 1)
+        let mut w   = 0
+        while w < vol {
+            set out[w] = if is_sep(b[w]) then SEP else b[w]
+            set w += 1
+        }
+        let mut r      = vol
+        let mut dotdot = vol   // out[..dotdot] is the volume, the root and the ".." elements that stay
+        if rooted {
+            set out[w] = SEP
+            set w      += 1
+            set r      += 1
+            set dotdot += 1
+        }
+        while r < length {
+            if is_sep(b[r]) {
+                set r += 1
+            } else if (b[r] == c'.') and (((r + 1) == length) or is_sep(b[r + 1])) {
+                set r += 1   // "."
+            } else if (b[r] == c'.') and (b[r + 1] == c'.') and (((r + 2) == length) or is_sep(b[r + 2])) {
+                set r += 2   // ".."
+                if w > dotdot {
+                    // drop the last element
+                    set w -= 1
+                    while (w > dotdot) and (out[w] != SEP) { set w -= 1 }
+                } else if not rooted {
+                    if w > vol {
+                        set out[w] = SEP
+                        set w += 1
+                    }
+                    set out[w]     = c'.'
+                    set out[w + 1] = c'.'
+                    set w += 2
+                    set dotdot = w
+                }
+            } else {
+                if (rooted and (w != (vol + 1))) or ((not rooted) and (w != vol)) {
+                    set out[w] = SEP
+                    set w += 1
+                }
+                while (r < length) and (not is_sep(b[r])) {
+                    set out[w] = b[r]
+                    set w += 1
+                    set r += 1
+                }
+            }
+        }
+        if w == vol {
+            set out[w] = c'.'
+            set w += 1
+        }
+        struct(out = out, w = w)
+    }
+    let cleaned = Str.from_bytes(built.out.slice(0, built.w))
+    if build::WINDOWS and (vol == 0) {
+        // "a\..\c:" must not come out as the drive-relative "c:": it gets a ".\" in front
+        let mut cursor = 0
+        while (cursor < built.w) and (built.out[cursor] != SEP) {
+            if built.out[cursor] == c':' then return fmt(mut allocator, ".\\", cleaned)
+            set cursor += 1
+        }
+    }
+    return cleaned
+}
+
+// a and b with a separator between them, cleaned.
+// An empty a or b is skipped, and the result is "" when both are empty.
+// Under windows a bare drive gets no separator after it, so join("C:", "x") is "C:x", a path relative to that
+// drive's current folder.
+// cost: allocates the result and the intermediate joined and cleaned paths, all in allocator
+pub fn join(allocator: *mut mem::Allocator, a: Str, b: Str) -> Str {
+    if build::WINDOWS then return join_windows(mut allocator, clone(mut allocator, [a, b]))
+    if a.len() == 0 then return if b.len() == 0 then "" else clean(mut allocator, b)
+    if b.len() == 0 then return clean(mut allocator, a)
+    return clean(mut allocator, fmt(mut allocator, a, "/", b))
+}
+
+// All the parts joined the way join does it: join_all(["a", "", "b/", "../c"]) is "a/c".
+// cost: allocates the result and the intermediate joined and cleaned paths, all in allocator
+pub fn join_all(allocator: *mut mem::Allocator, parts: []Str) -> Str {
+    if build::WINDOWS then return join_windows(mut allocator, parts)
+    let joined = join_sep(mut allocator, parts)
+    if joined.len() == 0 then return ""
+    return clean(mut allocator, joined)
+}
+
+// the non-empty parts with a separator between, "" when there are none
+fn join_sep(allocator: *mut mem::Allocator, parts: []Str) -> Str {
+    let mut total = 0
+    for part in parts { set total += part.len() + 1 }
+    let mut buf = String.with_cap(mut allocator, total)
+    for part in parts {
+        if part.len() > 0 {
+            if buf.len() > 0 {
+                mut buf.push(mut allocator, SEP)
+            }
+            mut buf.push_str(mut allocator, part)
+        }
+    }
+    return buf.as_str()
+}
+
+fn join_windows(allocator: *mut mem::Allocator, parts: []Str) -> Str {
+    let first = {
+        let mut first = 0
+        while (first < parts.len()) and (parts[first].len() == 0) { set first += 1 }
+        first
+    }
+    if first == parts.len() then return ""
+    let head = parts[first]
+    let rest = parts.slice(first + 1, parts.len())
+    // a bare drive: what follows is relative to that drive's folder, so no separator after it
+    if (head.len() == 2) and (head.as_bytes()[1] == c':') {
+        return clean(mut allocator, fmt(mut allocator, head, join_sep(mut allocator, rest)))
+    }
+    let joined = clean(mut allocator, join_sep(mut allocator, parts.slice(first, parts.len())))
+    if volume_len(joined) <= 2 then return joined
+    // the parts made a share: that is right only when the first part was one, "\" and "server\x" stay "\server\x"
+    let h = clean(mut allocator, head)
+    if volume_len(h) > 2 then return joined
+    let tail = clean(mut allocator, join_sep(mut allocator, rest))
+    if is_sep(h.as_bytes()[h.len() - 1]) then return fmt(mut allocator, h, tail)
+    return fmt(mut allocator, h, SEPARATOR, tail)
+}
+
+// The last element of path: base("a/b.txt") is "b.txt".
+// Trailing separators are ignored. The empty path gives ".". A path of only separators, or only a volume,
+// gives the separator.
+// cost: no allocation, because the result shares path's bytes
+pub fn base(path: Str) -> Str {
+    if path.len() == 0 then return "."
+    let b   = path.as_bytes()
+    let end = {
+        let mut end = path.len()
+        while (end > 0) and is_sep(b[end - 1]) { set end -= 1 }
+        end
+    }
+    let vol = volume_len(path.slice(0, end))
+    if end == vol then return SEPARATOR
+    let mut start = end
+    while (start > vol) and (not is_sep(b[start - 1])) { set start -= 1 }
+    return path.slice(start, end)
+}
+
+// Everything but the last element, cleaned: dir("a/b/c") is "a/b", dir("c") is ".", dir("/c") is "/".
+// Under windows the volume stays in front: dir("C:\x") is "C:\", dir("C:x") is "C:.".
+// cost: allocates the result in allocator
+pub fn dir(allocator: *mut mem::Allocator, path: Str) -> Str {
+    let vol = volume_len(path)
+    let mut cut = path.len()
+    while (cut > vol) and (not is_sep(path.as_bytes()[cut - 1])) { set cut -= 1 }
+    // one allocation: clean keeps the volume in front, gives a drive alone its "." and leaves a share alone as it is
+    return clean(mut allocator, path.slice(0, cut))
+}
+
+// Splits path after the last separator: dir_and_file("a/b.txt") is ("a/", "b.txt"), dir_and_file("b.txt") is ("", "b.txt").
+// Under windows the volume is part of dir: dir_and_file("C:x") is ("C:", "x").
+// cost: no allocation, because both halves share path's bytes
+pub fn dir_and_file(path: Str) -> Split {
+    let vol = volume_len(path)
+    let mut cut = path.len()
+    while (cut > vol) and (not is_sep(path.as_bytes()[cut - 1])) { set cut -= 1 }
+    return Split(dir = path.slice(0, cut), file = path.slice(cut, path.len()))
+}
+
+// The extension of the last element, including its dot, or "" when it has none.
+// ext("a/b.tar.gz") is ".gz", ext(".bashrc") is ".bashrc", ext("a.b/c") is "".
+// cost: no allocation, because the result shares path's bytes
+pub fn ext(path: Str) -> Str {
+    let mut cursor = path.len() - 1
+    while (cursor >= 0) and (not is_sep(path.as_bytes()[cursor])) {
+        if path.as_bytes()[cursor] == c'.' then return path.slice(cursor, path.len())
+        set cursor -= 1
+    }
+    return ""
+}
+
+// The last element without its extension: stem("a/b.tar.gz") is "b.tar", stem(".bashrc") is "".
+// cost: no allocation, because the result shares path's bytes
+pub fn stem(path: Str) -> Str {
+    let b = base(path)
+    return b.slice(0, b.len() - ext(b).len())
+}
+
+// Whether path names a place on its own, whatever the working folder is.
+// Under windows a path is absolute when it is a drive followed by a separator ("C:\x") or a share
+// ("\\server\share"). "\x" and "C:x" are not. On other OSes it is absolute when it starts with '/'.
+pub fn is_abs(path: Str) -> bool {
+    if build::WINDOWS {
+        let vol = volume_len(path)
+        if vol == 0 then return false
+        if vol > 2 then return true   // a share
+        if vol == path.len() then return false
+        return is_sep(path.as_bytes()[vol])
+    }
+    return (path.len() > 0) and (path.as_bytes()[0] == c'/')
+}

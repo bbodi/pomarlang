@@ -1,0 +1,179 @@
+// Pictures in the terminal with tui::draw_image: the Mandelbrot set and a color wheel, made at the start as RGBA
+// pixels. They go out in the terminal's graphics protocol, at the screen's own resolution: kitty's under kitty and
+// ghostty, iTerm2's under iTerm2 and WezTerm, sixel where the terminal says it has it. Elsewhere, or with g, they
+// are drawn in half blocks, two pixels a cell. Each fills the window: whole with its shape
+// kept, cut to fill it, or stretched to it (f).
+//
+//     build/pomar run examples/tui/image.pmr --release
+//
+// 1 2 or tab pick a picture, f picks how it fits, g turns the graphics protocol off and on where the terminal has it,
+// q, esc or ctrl+c quit.
+import "./theme"
+import "std/math"
+import "std/tui"
+
+use tui
+
+let SIZE = 384
+
+struct Picture { name: Str, image: Image }
+
+// graphics: images go out in the terminal's graphics protocol, if it has one; protocol: the one draw_image uses
+struct App { pictures: [2]Picture, shown: int, fit: ImageFit, graphics: bool, protocol: ImageProtocol }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(8 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let mut app = App(
+        pictures = [
+            Picture(name = "the Mandelbrot set", image = Image(mandelbrot(&mut session_memory), SIZE, SIZE)),
+            Picture(name = "a color wheel", image = Image(color_wheel(&mut session_memory), SIZE, SIZE)),
+        ],
+        shown    = 0,
+        fit      = ImageFit.Contain,
+        graphics = true,
+        protocol = ImageProtocol.HalfBlocks,
+    )
+    let own terminal = Terminal.open(&mut session_memory, mouse = false) orelse err {
+        eprintln("image: ", err.why)
+        return
+    }
+    loop {
+        mut frame_memory_arena.free_all()
+        use_image_protocol(&mut terminal, if app.graphics then ImageProtocol.Auto else ImageProtocol.HalfBlocks)
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        // the terminal says whether it has sixel after the first frame, in the input Frame reads, so this is asked
+        // again each frame after it
+        set app.protocol = image_protocol(&terminal)
+        let quit         = draw(&mut frame_memory, &mut frame, &mut app)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    if pressed(mut frame, Key.Digit1) {
+        set app.shown = 0
+    }
+    if pressed(mut frame, Key.Digit2) {
+        set app.shown = 1
+    }
+    if pressed(mut frame, Key.Tab) {
+        set app.shown = (app.shown + 1) % 2
+    }
+    if pressed(mut frame, Key.F) {
+        set app.fit = if app.fit == {
+            ImageFit.Contain => ImageFit.Cover
+            ImageFit.Cover   => ImageFit.Stretch
+            ImageFit.Stretch => ImageFit.Contain
+        }
+    }
+    if pressed(mut frame, Key.G) {
+        set app.graphics = not app.graphics
+        // this frame still draws the old way: the new one goes on before the next, so draw once more right away
+        again(mut frame)
+    }
+    let area = frame.area
+    if area.h < 2 then return false
+    let picture = &app.pictures[app.shown]
+    let r       = Rect(x = 0, y = 0, w = area.w, h = area.h - 1)
+    let drawn   = draw_image(mut frame, mut allocator, r, &picture.image, fit = app.fit)
+    let fit     = if app.fit == {
+        ImageFit.Contain => "contain"
+        ImageFit.Cover   => "cover"
+        ImageFit.Stretch => "stretch"
+    }
+    let muted = theme::colored(theme::dim())
+    let mode  = if app.protocol == {
+        // kitty's protocol keeps an image's shape, so Stretch is drawn in half blocks
+        ImageProtocol.Kitty  => if app.fit == ImageFit.Stretch then "half blocks" else "kitty graphics"
+        ImageProtocol.ITerm2 => "iTerm2 images"
+        ImageProtocol.Sixel  => "sixel"
+        ImageProtocol.Auto, ImageProtocol.HalfBlocks => if app.graphics {
+            "half blocks (no graphics here)"
+        } else {
+            "half blocks"
+        }
+    }
+    let label = fmt(mut allocator, "${picture.name} · ${SIZE}×${SIZE} pixels in ${drawn.w}×${drawn.h} cells · ${fit} · ${mode}")
+    tui::put(mut frame, 1, area.h - 1, label, style = muted)
+    let keys = ["1 2", "picture", "f", "fit", "g", "graphics", "q", "quit"]
+    let used = str_width(label) + 3
+    help(
+        mut frame,
+        Rect(x = used, y = area.h - 1, w = max(area.w - used - 1, 0), h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+    return false
+}
+
+// The Mandelbrot set, colored by how fast each point escapes: violet far out, through rose, to the dark inside.
+fn mandelbrot(allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut rgba = Array[u8].with_len(mut allocator, SIZE * SIZE * 4)
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let real         = -2.1 + ((f64(x) / f64(SIZE)) * 2.8)
+            let imaginary    = -1.4 + ((f64(y) / f64(SIZE)) * 2.8)
+            let steps        = escape(real, imaginary, 64)
+            let share        = f64(steps) / 64.0
+            let inside       = steps == 64
+            let at           = ((y * SIZE) + x) * 4
+            set rgba[at]     = if inside then 10 else u8(round(255.0 * sqrt(share)))
+            set rgba[at + 1] = if inside then 10 else u8(round(120.0 * share))
+            set rgba[at + 2] = if inside then 30 else u8(round((255.0 * (1.0 - share) * 0.8) + 40.0))
+            set rgba[at + 3] = 255
+        }
+    }
+    return rgba
+}
+
+// how many steps of z² + c the point c takes to leave the circle of radius 2, up to most
+fn escape(real: f64, imaginary: f64, most: int) -> int {
+    let mut a = 0.0
+    let mut b = 0.0
+    for step in 0..most {
+        if ((a * a) + (b * b)) >= 4.0 then return step
+        let next = ((a * a) - (b * b)) + real
+        set b    = (2.0 * a * b) + imaginary
+        set a    = next
+    }
+    return most
+}
+
+// Every hue round the circle and white at its middle, fading to transparent past its edge.
+fn color_wheel(allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut rgba = Array[u8].with_len(mut allocator, SIZE * SIZE * 4)
+    let middle = f64(SIZE) / 2.0
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx    = (f64(x) + 0.5) - middle
+            let dy    = (f64(y) + 0.5) - middle
+            let out   = hypot(dx, dy) / (middle - 4.0)
+            let hue   = (atan2(dy, dx) / (2.0 * math::PI)) + 0.5
+            let at    = ((y * SIZE) + x) * 4
+            let alpha = clamp((1.0 - out) * 60.0, 0.0, 1.0)
+            // the hue's red, green and blue, mixed toward white at the middle
+            let sector = hue * 6.0
+            let pure   = [
+                clamp(abs(sector - 3.0) - 1.0, 0.0, 1.0),
+                clamp(2.0 - abs(sector - 2.0), 0.0, 1.0),
+                clamp(2.0 - abs(sector - 4.0), 0.0, 1.0),
+            ]
+            let toward = min(out, 1.0)
+            for channel, value in pure {
+                set rgba[at + channel] = u8(round(255.0 * ((value * toward) + (1.0 - toward))))
+            }
+            set rgba[at + 3] = u8(round(255.0 * alpha))
+        }
+    }
+    return rgba
+}

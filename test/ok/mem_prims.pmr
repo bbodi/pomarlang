@@ -1,0 +1,95 @@
+// The mem:: primitives: at, alloc, alloc_zeroed, write, copy, is_null. Pointer arithmetic without #cast.
+own struct Conn { id: int, name: Str }
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+
+#unsafe let mut closed = 0
+
+fn close(conn: own Conn) {
+    #unsafe set closed += conn.id
+    #unsafe forget(own conn)
+}
+
+// a tiny stack on raw memory
+struct Ring { items: *mut int, count: int }
+
+fn Ring(allocator: *mut mem::Allocator, cap: int) -> Ring {
+    return Ring.with_fields(items = #unsafe mem::alloc[int](mut allocator, cap), count = 0)
+}
+
+fn put(r: *mut Ring, value: int) {
+    #unsafe mem::write(#unsafe mem::at(mut r.items, r.count), value)
+    set r.count += 1
+}
+
+// a null goes to a *mut parameter as it is
+fn unset(target: *mut int) -> bool { return mem::is_null(target) }
+fn sum(r: *Ring) -> int {
+    let mut total = 0
+    for i in 0..r.count { set total += *(#unsafe mem::at(r.items, i)) }
+    return total
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // at: element i from p, in elements, for any element size; *T gives *T, *mut T gives *mut T
+    let numbers           = [10, 20, 30, 40]
+    let numbers_ptr: *int = &numbers[0]
+    println(
+        *(#unsafe mem::at(numbers_ptr, 0)),
+        " ",
+        *(#unsafe mem::at(numbers_ptr, 2)),
+        " ",
+        *(#unsafe mem::at(#unsafe mem::at(numbers_ptr, 1), 2)),
+    )
+    let vectors       = [Vec3(x = 1.0, y = 2.0, z = 3.0), Vec3(x = 4.0, y = 5.0, z = 6.0)]
+    let second_vector = #unsafe mem::at(&vectors[0], 1)
+    println(second_vector.x, " ", second_vector.z)
+    let mut bytes             = [3]u8[1, 2, 3]
+    let mut byte_ptr: *mut u8 = #unsafe mem::at(&mut bytes[0], 1)
+    set *byte_ptr = 9
+    println(bytes[0], " ", bytes[1], " ", bytes[2])
+
+    // alloc: room for n values, in the allocator; write puts values in without reading what was there
+    let mut r = Ring(&mut memory, 4)
+    put(&mut r, 3)
+    put(&mut r, 4)
+    put(&mut r, 5)
+    println(r.count, " ", sum(&r))
+
+    // alloc_zeroed is zero
+    let z = #unsafe mem::alloc_zeroed[i32](&mut memory, 4)
+    println(*z, " ", *(#unsafe mem::at(z, 3)), " ", mem::is_null(z))
+
+    // write of an own value, and move_out of it again
+    let mut slots = #unsafe mem::alloc[own Conn](&mut memory, 2)
+    #unsafe mem::write(slots, Conn(id = 7, name = "seven"))
+    #unsafe mem::write(#unsafe mem::at(mut slots, 1), Conn(id = 8, name = "eight"))
+    let own a = #unsafe mem::move_out(#unsafe mem::at(mut slots, 1))
+    let own b = #unsafe mem::move_out(slots)
+    println(a.id, " ", a.name, " ", b.id, " ", b.name)
+    close(own a)
+    close(own b)
+    println(closed)
+
+    // copy: n elements, memmove semantics, so overlapping ranges work either way
+    let mut buf = clone(&mut memory, [1, 2, 3, 4, 5, 6])
+    #unsafe mem::copy(&mut buf[2], &buf[0], 3)
+    println(buf[0], " ", buf[1], " ", buf[2], " ", buf[3], " ", buf[4], " ", buf[5])
+    let mut buf2 = clone(&mut memory, [1, 2, 3, 4, 5, 6])
+    #unsafe mem::copy(&mut buf2[0], &buf2[2], 4)
+    println(buf2[0], " ", buf2[1], " ", buf2[2], " ", buf2[3], " ", buf2[4], " ", buf2[5])
+    let mut dst = clone(&mut memory, [Vec3(x = 0.0, y = 0.0, z = 0.0), Vec3(x = 0.0, y = 0.0, z = 0.0)])
+    #unsafe mem::copy(&mut dst[0], &vectors[0], 2)
+    println(dst[1].y, " ", dst[0].x)
+    #unsafe mem::copy(&mut dst[0], &vectors[1], 0)
+    println(dst[0].x)
+
+    // is_null needs no mark and works on every pointer type
+    let null_bytes: *u8   = mem::null[u8]()
+    let int_ptr: *mut int = &mut buf[0]
+    println(mem::is_null(null_bytes), " ", mem::is_null(numbers_ptr), " ", mem::is_null(int_ptr))
+    println(mem::is_null(mem::null[Vec3]()), " ", unset(mut mem::null[int]()), " ", null_bytes == mem::no_addr())
+}

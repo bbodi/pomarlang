@@ -1,0 +1,18 @@
+// An error inside a std generic made from user code is reported at the call that made it, and an op_
+// function the generic needs is spelled out.
+import "std/json"
+struct User { name: *Str }
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let u = User(name = &"a")
+    println(json::encode(&mut memory, u))   // error: inst_relocate.pmr:10:25: error: cannot automatically encode User.name: *Str has no JSON conversion; define #impl(json::to_json) for User
+}
+struct Config { workers: *int }
+fn load(allocator: *mut mem::Allocator) -> int {
+    let cfg = json::decode[Config](mut allocator, """{"workers": 3}""") orelse e { return -1 }   // error: inst_relocate.pmr:14:27: error: cannot automatically decode Config.workers: *int has no JSON conversion; define #impl(json::from_json) for Config
+    return *cfg.workers
+}
+// no error: none has nothing to bind
+// no error: unknown name e

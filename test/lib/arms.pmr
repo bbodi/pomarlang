@@ -1,0 +1,119 @@
+// test/ok/lsp_session asks about these: every form that names a variant, what must not be taken for one, and
+// what has no answer. The traps: a struct and two enums share the name Box, and arms of x as T.{ name no enum.
+import "arms_lib"
+import "arms_used"
+
+struct Box { w: int }
+
+enum Shape {
+    Circle: int,
+    Box { w: int, h: int },
+}
+
+enum Crate {
+    Box,
+    Lid,
+}
+
+enum Maybe2[E] {
+    Some: E,
+    Nope,
+}
+
+enum Solo { Only: int, Rest }
+enum Pair1 { Twin: int, Left }
+enum Pair2 { Twin: int, Right }
+
+// nothing instantiates these: the match says which enum, except a T
+fn pick[E](maybe: Maybe2[E]) -> int {
+    return if maybe as Maybe2.{
+        Some => 1
+        Nope => 0
+    }
+}
+fn signal_of[T](value: T) -> int {
+    let signal: arms_lib::Signal = arms_lib::Signal.Quit
+    if signal as arms_lib::Signal.Quit { return 1 }
+    return if signal as arms_lib::Signal.{
+        Ping => 1
+        else => 0
+    }
+}
+fn unknown[T](x: T) -> int {
+    return if x as T.{
+        Only => 1
+        else => 0
+    }
+}
+
+// instantiated with one enum: the arm follows it. With two: no answer, and no rename of either
+fn one[T](x: T) -> int {
+    return if x as T.{
+        Rest => 1
+        else => 0
+    }
+}
+fn two[T](x: T) -> int {
+    return if x as T.{
+        Twin => 1
+        else => 0
+    }
+}
+
+fn area(shape: Shape) -> int {
+    return if shape as Shape.{
+        Circle => shape.value
+        Box    => shape.w * shape.h
+    }
+}
+
+fn takes_box(b: Shape.Box) -> int { return b.w }
+
+fn crate_size(crate: Crate) -> int {
+    if crate as Crate.Box { return 1 }
+    return 0
+}
+
+fn own_arm(shape: Shape) -> int {
+    let own_copy = shape
+    return if own own_copy as Shape.{
+        Circle => own_copy.value
+        else   => 0
+    }
+}
+
+fn failing(failure: arms_lib::NetError) -> int {
+    return if failure as arms_lib::NetError.{
+        Timeout => failure.after
+        Refused => 0
+    }
+}
+
+fn used_block() -> int {
+    use arms_used
+    let g = Gate.Open
+    return if g as Gate.{
+        Open => 1
+        Shut => 0
+    }
+}
+
+fn main() {
+    let circle             = Shape.Circle(1)
+    let boxy               = Shape.Box(w = 2, h = 3)
+    let plain              = Box(w = 4)
+    let maybe: Maybe2[int] = Maybe2.Some(1)
+    if maybe as Maybe2.Some {
+        println(maybe.value)
+    }
+    let got = if maybe as Maybe2.{
+        Some => maybe.value
+        Nope => 0
+    }
+    let sig   = arms_lib::Signal.Ping(1)
+    let inner = if sig as arms_lib::Signal.Ping then sig.value else 0
+    let quit  = arms_lib::Signal.Pong(count = 2)
+    println(area(circle), area(boxy), takes_box(Shape.Box(w = 1, h = 1)), plain.w, got, inner, arms_lib::louder(quit))
+    println(crate_size(Crate.Box), crate_size(Crate.Lid), one(Solo.Rest), two(Pair1.Twin(1)), two(Pair2.Twin(2)))
+    println(own_arm(circle), failing(arms_lib::Refused), used_block())
+}

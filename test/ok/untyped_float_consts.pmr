@@ -1,0 +1,95 @@
+// Untyped number constants: a literal, or an expression of literals, takes its type from
+// the typed value it meets, or from the expected type. Floats first.
+struct P { x: f32, y: f64 }
+
+fn id32 (value: f32) -> f32 { return value }
+fn ret32()           -> f32 { return 10.0 * 0.5 }
+fn ret64()           -> f64 { return 1.0 / 4.0 }
+
+fn pick   (flag: bool, x: f32)       -> f32 { return if flag then x else 0.0 }
+fn pick2  (flag: bool, x: f32)       -> f32 { return if flag then 0.0 else x }
+fn nested (a: bool, b: bool, x: f32) -> f32 { return if a then x else if b then 1.5 else 2.5 }
+fn nested2(a: bool, b: bool, x: f32) -> f32 { return if a then (if b then 1.5 else 2.5) else x }
+fn calc(flag: bool, x: f32) -> f32 {
+    let r = if flag then x else 0.5 * 4.0
+    return r + 1.0
+}
+
+enum Kind {
+    A,
+    B,
+    C,
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let x: f32    = 2.0
+    let wide: f64 = 3.0
+
+    // the two literals fold first, then meet x
+    let a          = 10.0 * 0.5 * x
+    let b          = x * 10.0 * 0.5
+    let added      = 1.0 + 2.0 + x
+    let subtracted = x - 1.0 - 2.0
+    println(a, " ", b, " ", added, " ", subtracted)
+
+    // expected types
+    let scaled: f32 = 10.0 * 0.5
+    let w: f64      = 1.0 / 4.0
+    println(scaled, " ", w, " ", id32(1.0 + 0.5), " ", ret32() + f32(ret64()))
+    let point = P(x = 3.0 * 0.5, y = 3.0 * 0.5)
+    println(point.x, " ", point.y)
+    let mut arr = Array[f32].with_cap(&mut memory, 3)
+    push(&mut arr, &mut memory, 0.5 * 3.0)
+    push(&mut arr, &mut memory, -(1.0 + 1.0))
+    push(&mut arr, &mut memory, 2.0 * -1.5)
+    println(arr[0], " ", arr[1], " ", arr[2])
+
+    // comparisons
+    println(x < (0.5 * 2.0), " ", x >= (0.5 * 4.0), " ", (0.5 * 2.0) < x)
+    println(wide > (2.0 * 1.0), " ", wide == (1.5 * 2.0))
+
+    // unary minus on literal chains
+    let negated         = -(2.0 * 3.0) * x
+    let scaled_negative = x * -(0.5 + 0.5)
+    println(negated, " ", scaled_negative)
+
+    // no context: f64 and int
+    let quarter          = 1.0 / 4.0
+    let integer_quotient = 7 / 2
+    let g                = 2 * 3.0
+    println(quarter, " ", integer_quotient, " ", g)
+
+    // if/else, both orders, nested
+    println(pick(true, x), " ", pick(false, x), " ", pick2(true, x), " ", pick2(false, x))
+    println(nested(true, true, x), " ", nested(false, true, x), " ", nested(false, false, x))
+    println(nested2(true, true, x), " ", nested2(false, true, x))
+    println(calc(true, x), " ", calc(false, x))
+    let z  = if x > 1.0 then 0.25 else x
+    let z2 = if x > 1.0 then x    else 0.25
+    println(z, " ", z2)
+
+    // match as an expression
+    let kind       = Kind.B
+    let kind_value = if kind as Kind.{
+        A => x
+        B => 0.75
+        C => 1.0 * 2.0
+    }
+    let mv2 = if kind as Kind.{
+        A => 0.5
+        B => 0.75 * 2.0
+        C => x
+    }
+    println(kind_value, " ", mv2)
+    let mv3: f32 = if kind as Kind.{ A => 1.0, else => 3.0 * 0.5 }
+    println(mv3)
+
+    // the folded value is rounded once, to f32
+    let r: f32 = 0.1 + 0.2
+    println(r == 0.3)
+    let tenths: f64 = 0.1 + 0.2
+    println(tenths == 0.30000000000000004)
+}

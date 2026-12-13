@@ -1,0 +1,37 @@
+// NoCopy types cannot be placed in relocating containers, filled, cloned, replaced, taken,
+// passed to [plain T] generics, or embedded in own types.
+import "std/collections"
+import "std/thread"
+
+own struct BadOwn { mutex: thread::Mutex }   // error: own type BadOwn cannot hold a non-copyable field
+
+#alloc fn main() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "err")
+    let mut memory = mut arena.allocator()
+
+    let first  = thread::Mutex()
+    let filled = [2]thread::Mutex(fill = thread::Mutex())   // error: cannot be filled
+    let cloned = clone(&mut memory, first)   // error: cannot clone Mutex
+
+    let mut target = thread::Mutex()
+    let old = mem::replace(&mut target, thread::Mutex())   // error: cannot replace Mutex
+
+    let mut opt_slot: ?thread::Mutex = some(thread::Mutex())
+    let taken_opt = take_value(&mut opt_slot)   // error: cannot take_value
+
+    let bad_array = Array[thread::Mutex].with_cap(&mut memory, 1)   // error: Array cannot hold
+    let bad_map_v = Map[Str, thread::Mutex].with_cap(&mut memory, 1)   // error: Map cannot hold
+    let bad_map_k = Map[thread::Mutex, int].with_cap(&mut memory, 1)   // error: Map keys cannot be
+    let bad_chan  = thread::Channel[thread::Mutex].make(&mut memory, 1)   // error: Channel cannot hold
+    let bad_deque = collections::Deque[thread::Mutex].with_cap(&mut memory, 2)   // error: Deque requires plain T
+
+    let _ = &filled
+    let _ = &cloned
+    let _ = &old
+    let _ = taken_opt == none
+    let _ = bad_array.len()
+    let _ = bad_map_v.len()
+    let _ = bad_map_k.len()
+    let _ = bad_chan.cap()
+    let _ = bad_deque.len()
+}

@@ -1,0 +1,32 @@
+// A running worker keeps a pointer into an arena in a local; the main thread resets the arena.
+// The local is on the worker's stack, not the main thread's: it is poisoned all the same, and the
+// worker's next read through it traps.
+import "std/thread"
+
+struct Job { names: *mut mem::Arena, ready: *thread::AtomicBool, reset: *thread::AtomicBool }
+
+struct Held { text: Str }
+
+fn keep(held: *mut Held, text: Str) { set held.text = text }
+
+fn work(job: *mut Job) -> int {
+    let mut names = mut job.names.allocator()
+    let mut held  = Held(text = "")
+    keep(&mut held, fmt(&mut names, "held by the worker").as_str())
+    job.ready.store(true)
+    while not job.reset.load() {}
+    println(held.text)
+    return held.text.len()
+}
+
+#alloc fn main() {
+    let mut names_arena = #alloc mem::Arena.create(64 * mem::KB, name = "shared names")
+    let ready = thread::AtomicBool(false)
+    let reset = thread::AtomicBool(false)
+    let mut job    = Job(names = &mut names_arena, ready = &ready, reset = &reset)
+    let own worker = #alloc thread::spawn(work, &mut job)
+    while not ready.load() {}
+    mut names_arena.free_all()
+    reset.store(true)
+    println(thread::join(own worker))
+}

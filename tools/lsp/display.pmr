@@ -1,0 +1,219 @@
+// How the editor shows a file: semantic tokens, inlay hints, folding ranges and formatting.
+import "../pomarc/pomarc"
+import "std/json"
+
+// in the order of pomarc's Sem, and of the bits modifier_bits gives
+let TOKEN_TYPES: Array[Str] = [
+    "namespace", "type",   "enumMember", "function", "method", "parameter",     "variable", "property", "keyword",
+    "string",    "number", "comment",    "operator", "macro",  "typeParameter",
+]
+// "modification" marks what writes: mutable variables and the keywords mut, set, own. Themes do not colour it
+// by default; the header of lsp.pmr says how to.
+let TOKEN_MODS: Array[Str] = ["declaration", "readonly", "static", "defaultLibrary", "modification", "memory"]
+
+struct Hint { off: int, type_id: pomarc::Type }
+
+// Lines first to last of a file.
+struct LineRun { first: int, last: int }
+
+// The kinds of fold the protocol names; a bracket's has none. Its json::to_json writes the word, pub as json::field
+// looks for it there.
+enum FoldKind { Comment, Imports }
+
+#impl(json::to_json) fn write_json(kind: FoldKind, w: *mut json::Writer) {
+    json::write(mut w, if kind as FoldKind.{
+        Comment => "comment"
+        Imports => "imports"
+    })
+}
+
+// ---- semantic tokens ----
+
+// Every token the compiler knows what it is, as the protocol packs them: per token its line and start
+// from the one before, its length, its type and modifier bits; a token over several lines in pieces.
+fn semantic_tokens(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    let text = h.file.text()
+    let mut line               = 0
+    let mut previous_character = 0
+    json::object(mut w, {
+        json::key(mut w, "data")
+        json::array(mut w, {
+            for token in h.file.tokens(mut allocator) {
+                let sem = token.sem orelse continue
+                let mut piece_start = token.off
+                let end = token.off + token.len
+                while piece_start < end {
+                    let piece_end = {
+                        let mut piece_end = piece_start
+                        while (piece_end < end) and (text.as_bytes()[piece_end] != c'\n') { set piece_end += 1 }
+                        piece_end
+                    }
+                    if piece_end > piece_start {
+                        let position = h.lines.pos(piece_start)
+                        json::write(mut w, position.line - line)
+                        json::write(mut w, if position.line == line {
+                            position.character - previous_character
+                        } else {
+                            position.character
+                        })
+                        json::write(mut w, units(text, piece_start, piece_end, h.lines.utf8))
+                        json::write(mut w, int(sem))   // TOKEN_TYPES is in Sem's order
+                        json::write(mut w, modifier_bits(token))
+                        set line               = position.line
+                        set previous_character = position.character
+                    }
+                    set piece_start = piece_end + 1
+                }
+            }
+        })
+    })
+}
+
+// the token's modifiers, a bit each in TOKEN_MODS's order
+fn modifier_bits(token: pomarc::Token) -> int {
+    return (if token.is_declaration() then 1 else 0) +
+        (if token.is_readonly() then 2 else 0) +
+        (if token.is_static() then 4 else 0) +
+        (if token.is_std() then 8 else 0) +
+        (if token.is_mut() then 16 else 0) +
+        (if token.is_memory() then 32 else 0)
+}
+
+// ---- inlay hints ----
+
+// The types of the locals and block parameters declared in range_start..range_end with no type written: ": T" after
+// the name. A name in a generic body checked with different types per instance gets none.
+fn inlay_hints(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here, range_start: int, range_end: int) {
+    let text  = h.file.text()
+    let hints = {
+        let mut hints = Array[Hint].with_cap(mut allocator, 64)
+        for decl in pomarc::each_decl() {
+            let untyped_kind = if decl.kind() as pomarc::DeclKind.{
+                Local, BlockParam => true
+                Fn, Extern, Type, Static, Import, Param => false
+            }
+            if not untyped_kind then continue
+            let span = decl.span() orelse continue
+            if (span.file != h.file) or (span.off < range_start) or (span.off > range_end) then continue
+            if text.slice(span.off, span.off + span.len) == "_" then continue
+            let type_id = decl.type() orelse continue
+            let mut cursor = span.off + span.len
+            while (cursor < text.len()) and (text.as_bytes()[cursor] == c' ') { set cursor += 1 }
+            if (cursor < text.len()) and (text.as_bytes()[cursor] == c':') then continue   // written
+            mut hints.push(mut allocator, Hint(off = span.off + span.len, type_id = type_id))
+        }
+        mut hints.sort_by({ x, y => x.off < y.off })   // the order within one offset does not matter below
+        hints
+    }
+    json::array(mut w, {
+        let mut cursor = 0
+        while cursor < hints.len() {
+            // the hints at one offset: it gets one only when they all agree on the type
+            let group = {
+                let mut group_end = cursor + 1
+                let mut same      = true
+                while (group_end < hints.len()) and (hints[group_end].off == hints[cursor].off) {
+                    if hints[group_end].type_id != hints[cursor].type_id {
+                        set same = false
+                    }
+                    set group_end += 1
+                }
+                struct(next = group_end, same = same)
+            }
+            if group.same {
+                json::object(mut w, {
+                    json::key(mut w, "position")
+                    put_pos(mut w, &h.lines, hints[cursor].off)
+                    json::field(mut w, "label", fmt(mut allocator, ": ", hints[cursor].type_id.text()))
+                    json::field(mut w, "kind", 1)
+                })
+            }
+            set cursor = group.next
+        }
+    })
+}
+
+// ---- folding ----
+
+// Brackets that span lines, runs of comment lines, runs of imports.
+fn folding(allocator: *mut mem::Allocator, w: *mut json::Writer, h: *Here) {
+    let text = h.file.text()
+    let mut opens              = Array[int].with_cap(mut allocator, 64)   // the line of each open bracket
+    let mut comments: ?LineRun = none                                     // the run of comment lines going on
+    json::array(mut w, {
+        for token in h.file.tokens(mut allocator) {
+            let x    = text.slice(token.off, token.off + token.len)
+            let line = h.lines.pos(token.off).line
+            if token.sem == some(pomarc::Sem.Comment) {
+                if let run = comments and (line == (run.last + 1)) {
+                    set comments = some(LineRun(first = run.first, last = line))
+                } else {
+                    put_run(mut w, comments, FoldKind.Comment)
+                    set comments = some(LineRun(first = line, last = line))
+                }
+                continue
+            }
+            if is_open(x) {
+                mut opens.push(mut allocator, line)
+            } else if is_close(x) {
+                let from = mut opens.pop() orelse continue   // a close with no open
+                if (line - 1) > from {
+                    put_fold(mut w, from, line - 1, none)
+                }
+            } else if (token.sem == some(pomarc::Sem.String)) and x.contains_byte(c'\n') {
+                put_fold(mut w, line, h.lines.pos(token.off + token.len).line, none)
+            }
+        }
+        put_run(mut w, comments, FoldKind.Comment)
+        // imports: lines that start with import, one after another
+        let mut imports: ?LineRun = none
+        for i, line_start in h.lines.starts {
+            if (text.slice(line_start, text.len())).starts_with("import ") {
+                let first   = if let run = imports then run.first else i
+                set imports = some(LineRun(first = first, last = i))
+            } else if imports != none {
+                put_run(mut w, imports, FoldKind.Imports)
+                set imports = none
+            }
+        }
+        put_run(mut w, imports, FoldKind.Imports)
+    })
+}
+
+// A run of lines folds when it has more than one.
+fn put_run(w: *mut json::Writer, lines: ?LineRun, kind: FoldKind) {
+    let run = lines orelse return
+    if run.last > run.first {
+        put_fold(mut w, run.first, run.last, some(kind))
+    }
+}
+
+fn put_fold(w: *mut json::Writer, from: int, until: int, kind: ?FoldKind) {
+    json::object(mut w, {
+        json::field(mut w, "startLine", from)
+        json::field(mut w, "endLine", until)
+        if let fold_kind = kind {
+            json::field(mut w, "kind", fold_kind)
+        }
+    })
+}
+
+// ---- formatting ----
+
+// the whole text as pomar fmt writes it, as one edit; none when it does not parse or is formatted already
+fn formatting(w: *mut json::Writer, h: *Here) {
+    let text = h.file.text()
+    let done = pomarc::fmt(text) orelse {
+        json::null(mut w)
+        return
+    }
+    json::array(mut w, {
+        if done != text {
+            json::object(mut w, {
+                json::key(mut w, "range")
+                put_range(mut w, &h.lines, 0, text.len())
+                json::field(mut w, "newText", done)
+            })
+        }
+    })
+}

@@ -1,0 +1,303 @@
+// clone() is deep: everything a value holds memory for (Str, String, Array, Map, and structs,
+// enums and Maybe of those) is duplicated into the enclosing arena. Each case changes the
+// original after the copy, or lets the original's arena go, and checks the copy kept its values.
+struct Inner  { tag: Str, nums: Array[int] }
+struct Outer  { id: int, inner: Inner, label: String, extra: ?Inner }
+struct Names  { list: Array[Str], best: ?Str }
+struct Node   { label: Str, kids: Array[Node] }
+struct Plain  { a: int, b: f64 }
+struct Table  { by_name: Map[Str, Array[int]], by_id: Map[int, Str], total: int }
+enum Shape    { Empty, Circle: f64, Named: Str, Poly { points: Array[int], name: Str } }
+struct Holder { shape: Shape, shapes: Array[Shape] }
+
+fn nums(allocator: *mut mem::Allocator, a: int, b: int) -> Array[int] {
+    let mut r = Array[int].with_cap(mut allocator, 4)
+    push(&mut r, mut allocator, a)
+    push(&mut r, mut allocator, b)
+    return r
+}
+
+fn Inner(allocator: *mut mem::Allocator, tag: Str, a: int) -> Inner {
+    return Inner.with_fields(tag = tag, nums = nums(mut allocator, a, a + 1))
+}
+
+fn total(a: Array[int]) -> int {
+    let mut sum = 0
+    for x in a { set sum += x }
+    return sum
+}
+
+// a copy made from what scratch holds, returned to the caller; scratch dies before it returns
+fn Outer.copied_out(allocator: *mut mem::Allocator, scratch_arena: *mut mem::Arena, count: int) -> Outer {
+    let mut scratch = mut scratch_arena.allocator()
+    let outer = Outer(
+        id    = count,
+        inner = Inner(&mut scratch, fmt(&mut scratch, "t", count), count),
+        label = fmt(&mut scratch, "L", count),
+        extra = some(Inner(&mut scratch, fmt(&mut scratch, "x", count), count * 10)),
+    )
+    let result = clone(mut allocator, outer)
+    mut scratch_arena.free_all()
+    return result
+}
+
+#alloc fn main() {
+    let mut memory_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory        = mut memory_arena.allocator()
+    let mut scratch_arena = #alloc mem::Arena.create(1 * mem::MB, name = "scratch")
+    let mut scratch       = mut scratch_arena.allocator()
+    let mut inner_arena   = #alloc mem::Arena.create(1 * mem::MB, name = "inner")
+    let mut inner         = mut inner_arena.allocator()
+
+    // 1. a struct holding an Array: mutate the original, the copy stays
+    let mut a = Inner.with_fields(tag = "one", nums = nums(&mut memory, 1, 2))
+    let first_copy = clone(&mut memory, a)
+    set a.nums[0]  = 100
+    push(&mut a.nums, &mut memory, 3)
+    println("1 orig ", a.nums[0], " ", a.nums[1], " len ", len(a.nums))
+    println(
+        "1 copy ",
+        first_copy.nums[0],
+        " ",
+        first_copy.nums[1],
+        " len ",
+        len(first_copy.nums),
+        " tag ",
+        first_copy.tag,
+    )
+    clear(&mut a.nums)
+    println("1 cleared ", len(a.nums), " copy still ", len(first_copy.nums), " cap ", cap(first_copy.nums))
+
+    // 2. nested structs, String, Maybe of a struct
+    let mut lab = String.with_cap(&mut memory, 16)
+    push_str(&mut lab, &mut memory, "lab1")
+    let mut outer = Outer(
+        id    = 1,
+        inner = Inner(&mut memory, "in", 5),
+        label = lab,
+        extra = some(Inner(&mut memory, "ex", 7)),
+    )
+    let second_copy         = clone(&mut memory, outer)
+    set outer.id            = 2
+    set outer.inner.nums[1] = -1
+    push_str(&mut outer.label, &mut memory, "++")
+    if let mut extra_inner = outer.extra {
+        set extra_inner.nums[0] = 0
+    }
+    println("2 orig ", outer.id, " ", outer.inner.nums[1], " ", outer.label)
+    println(
+        "2 copy ",
+        second_copy.id,
+        " ",
+        second_copy.inner.nums[0],
+        " ",
+        second_copy.inner.nums[1],
+        " ",
+        second_copy.label,
+    )
+    if let extra_copy = second_copy.extra {
+        println("2 extra ", extra_copy.tag, " ", extra_copy.nums[0], " ", extra_copy.nums[1])
+    }
+    let none_o = Outer(id = 3, inner = Inner(&mut memory, "n", 0), label = fmt(&mut memory, 0), extra = none)
+    let c2n    = clone(&mut memory, none_o)
+    if let empty_extra = c2n.extra {
+        println("2n wrong ", empty_extra.tag)
+    } else {
+        println("2n none ok ", c2n.id)
+    }
+
+    // 3. Arrays of Str, Maybe[Str], arrays of arrays
+    let mut names = Names(list = Array[Str].with_cap(&mut memory, 3), best = some("top"))
+    push(&mut names.list, &mut memory, "ann")
+    push(&mut names.list, &mut memory, "bob")
+    let third_copy    = clone(&mut memory, names)
+    set names.list[0] = "zed"
+    println("3 orig ", names.list[0], " copy ", third_copy.list[0], " ", third_copy.list[1], " ", len(third_copy.list))
+    if let b = third_copy.best {
+        println("3 best ", b)
+    }
+    let mut grid = Array[Array[int]].with_cap(&mut memory, 2)
+    push(&mut grid, &mut memory, nums(&mut memory, 1, 2))
+    push(&mut grid, &mut memory, nums(&mut memory, 3, 4))
+    let grid_copy  = clone(&mut memory, grid)
+    set grid[1][0] = 33
+    println("3 grid orig ", grid[1][0], " copy ", grid_copy[1][0], " ", total(grid_copy[0]))
+
+    // 4. an array of structs holding arrays
+    let both = {
+        let mut items = Array[Inner].with_cap(&mut memory, 3)
+        push(&mut items, &mut memory, Inner(&mut memory, "p", 1))
+        push(&mut items, &mut memory, Inner(&mut memory, "q", 10))
+        let fourth_copy      = clone(&mut memory, items)
+        set items[0].nums[0] = 111
+        set items[1].tag     = "changed"
+        struct(orig = items, copy = fourth_copy)
+    }
+    println(
+        "4 orig ",
+        both.orig[0].nums[0],
+        " ",
+        both.orig[1].tag,
+        " copy ",
+        both.copy[0].nums[0],
+        " ",
+        both.copy[1].tag,
+        " ",
+        both.copy[1].nums[1],
+        " ",
+        len(both.copy),
+    )
+
+    // 5. enums: each variant, in a struct and in an array
+    let mut h = Holder(
+        shape  = Shape.Poly(points = nums(&mut memory, 7, 8), name = "tri"),
+        shapes = Array[Shape].with_cap(&mut memory, 4),
+    )
+    push(&mut h.shapes, &mut memory, Shape.Empty)
+    push(&mut h.shapes, &mut memory, Shape.Circle(2.5))
+    push(&mut h.shapes, &mut memory, Shape.Named("sq"))
+    push(&mut h.shapes, &mut memory, Shape.Poly(points = nums(&mut memory, 1, 1), name = "poly"))
+    let mut third = h.shapes[3]
+    let fifth_copy = clone(&mut memory, h)
+    let mut held_shape = h.shape   // a copy shares the points buffer
+    if held_shape as Shape.Poly {
+        set held_shape.points[0] = 70
+    }
+    if third as Shape.Poly {
+        set third.points[1] = 90
+    }
+    let copied_shape = fifth_copy.shape
+    if copied_shape as Shape.Poly {
+        println("5 shape ", copied_shape.name, " ", copied_shape.points[0], " ", copied_shape.points[1])
+    }
+    for i, shape in fifth_copy.shapes {
+        if shape as Shape.{
+            Empty  => println("5 [", i, "] empty")
+            Circle => println("5 [", i, "] circle ", Fixed.from(shape.value, 1))
+            Named  => println("5 [", i, "] named ", shape.value)
+            Poly   => println("5 [", i, "] poly ", shape.name, " ", shape.points[0], " ", shape.points[1])
+        }
+    }
+
+    // 6. maps: Str keys with Array values, int keys with Str values
+    let mut table = Table(
+        by_name = Map[Str, Array[int]].with_cap(&mut memory, 8),
+        by_id   = Map[int, Str].with_cap(&mut memory, 8),
+        total   = 2,
+    )
+    put(&mut table.by_name, &mut memory, "a", nums(&mut memory, 1, 2))
+    put(&mut table.by_name, &mut memory, "b", nums(&mut memory, 3, 4))
+    put(&mut table.by_id,   &mut memory, 1,   "one")
+    put(&mut table.by_id,   &mut memory, 2,   "two")
+    let sixth_copy = clone(&mut memory, table)
+    if let mut pointer = get_ptr(&mut table.by_name, "a") {
+        set pointer[0] = 1000
+    }
+    put(&mut table.by_name, &mut memory, "c", nums(&mut memory, 5, 6))
+    put(&mut table.by_id,   &mut memory, 1,   "uno")
+    put(&mut table.by_id,   &mut memory, 9,   "nine")
+    if let value = get(sixth_copy.by_name, "a") {
+        println("6 copy a ", value[0], " ", value[1])
+    }
+    if let original_a = get(table.by_name, "a") {
+        println("6 orig a ", original_a[0])
+    }
+    if let wrong_c = get(sixth_copy.by_name, "c") {
+        println("6 wrong c ", wrong_c[0])
+    } else {
+        println("6 copy has no c, has b: ", has(sixth_copy.by_name, "b"))
+    }
+    if let copy_one = get(sixth_copy.by_id, 1) {
+        println("6 copy id1 ", copy_one)
+    }
+    if let original_one = get(table.by_id, 1) {
+        println("6 orig id1 ", original_one)
+    }
+    println(
+        "6 sizes copy ",
+        len(sixth_copy.by_name),
+        " ",
+        len(sixth_copy.by_id),
+        " orig ",
+        len(table.by_name),
+        " ",
+        len(table.by_id),
+    )
+    let base_map = Map[Str, int].with_cap(&mut memory, 4)
+    let mut working_map = base_map
+    put(&mut working_map, &mut memory, "k", 1)
+    let map_copy = clone(&mut memory, working_map)
+    put(&mut working_map, &mut memory, "k", 2)
+    put(&mut working_map, &mut memory, "j", 3)
+    if let copy_k = get(map_copy, "k") {
+        println("6 map copy k ", copy_k, " len ", len(map_copy))
+    }
+
+    // 7. a recursive type
+    let mut root = Node(label = "root", kids = Array[Node].with_cap(&mut memory, 2))
+    let mut kid  = Node(label = "kid", kids = Array[Node].with_cap(&mut memory, 1))
+    push(&mut kid.kids,  &mut memory, Node(label = "leaf", kids = Array[Node].with_cap(&mut memory, 0)))
+    push(&mut root.kids, &mut memory, kid)
+    push(&mut root.kids, &mut memory, Node(label = "kid2", kids = Array[Node].with_cap(&mut memory, 0)))
+    let seventh_copy               = clone(&mut memory, root)
+    set root.kids[0].kids[0].label = "LEAF"
+    set root.kids[1].label         = "KID2"
+    println("7 orig ", root.kids[0].kids[0].label, " ", root.kids[1].label)
+    println(
+        "7 copy ",
+        seventh_copy.label,
+        " ",
+        seventh_copy.kids[0].label,
+        " ",
+        seventh_copy.kids[0].kids[0].label,
+        " ",
+        seventh_copy.kids[1].label,
+    )
+
+    // 8. out of memory that dies, one and two levels
+    let copied_outer = Outer.copied_out(&mut memory, &mut scratch_arena, 4)
+    println(
+        "8 ",
+        copied_outer.id,
+        " ",
+        copied_outer.inner.tag,
+        " ",
+        copied_outer.inner.nums[1],
+        " ",
+        copied_outer.label,
+        " ",
+        0,
+    )
+    let mid = Inner(&mut scratch, fmt(&mut scratch, "mid", 1), 20)
+    let mut mid_kept = clone(&mut scratch, mid)
+    let deep = Names(list = Array[Str].with_cap(&mut inner, 2), best = some(fmt(&mut inner, "deep", 1)))
+    let mut local_deep = deep
+    push(&mut local_deep.list, &mut inner, fmt(&mut inner, "d", 1))
+    let in_mid = clone(&mut scratch, local_deep)
+    mut inner_arena.free_all()
+    println("8 in mid ", in_mid.list[0], " ", len(in_mid.list))
+    set mid_kept = clone(&mut scratch, Inner.with_fields(tag = in_mid.list[0], nums = mid_kept.nums))
+    println("8 mid ", mid_kept.tag, " ", mid_kept.nums[0])
+    let outer_kept = clone(&mut memory, mid_kept)
+    mut scratch_arena.free_all()
+    println("8 outer ", outer_kept.tag, " ", outer_kept.nums[0], " ", outer_kept.nums[1])
+    // many iterations: every round's copy survives the round's arena
+    let mut acc = Array[Inner].with_cap(&mut memory, 5)
+    for i in 0..5 {
+        let fresh_inner = Inner(&mut scratch, fmt(&mut scratch, "r", i), i)
+        push(&mut acc, &mut memory, clone(&mut memory, fresh_inner))
+        mut scratch_arena.free_all()
+    }
+    for x in acc { print(x.tag, ":", x.nums[0], ":", x.nums[1], " ") }
+    println()
+
+    // 9. things with nothing to copy, and Str / String / scalars on their own
+    let plain      = Plain(a = 1, b = 2.5)
+    let plain_copy = clone(&mut memory, plain)
+    println("9 ", plain_copy.a, " ", Fixed.from(plain_copy.b, 1), " ", clone(&mut memory, 41) + 1)
+    let mut text = String.with_cap(&mut memory, 8)
+    push_str(&mut text, &mut memory, "ab")
+    let string_copy = clone(&mut memory, text)
+    push_str(&mut text, &mut memory, "cd")
+    println("9 string ", text, " ", string_copy, " ", clone(&mut memory, "lit"))
+}

@@ -1,0 +1,56 @@
+// A priority queue that always gives the greatest element first, where greatest is decided by <.
+pub struct BinaryHeap[plain T] { items: Array[T] }
+
+// An empty binary heap with room for capacity elements, allocated from allocator.
+// panics: capacity is negative
+pub fn BinaryHeap.with_cap[T](allocator: *mut mem::Allocator, capacity: int) -> BinaryHeap[T] {
+    return BinaryHeap(items = Array[T].with_cap(mut allocator, capacity))
+}
+
+// The number of elements in the heap.
+pub fn len[T](heap: *BinaryHeap[T]) -> int { return heap.items.len() }
+
+// Whether the heap has no elements.
+pub fn is_empty[T](heap: *BinaryHeap[T]) -> bool { return heap.len() == 0 }
+
+// The greatest element without removing it, or none if the heap is empty.
+pub fn peek[T](heap: *BinaryHeap[T]) -> ?T {
+    if heap.is_empty() then return none
+    return some(heap.items[0])
+}
+
+// Adds value to the heap, growing through allocator when full.
+// cost: O(log n) comparisons
+pub fn push[T](heap: *mut BinaryHeap[T], allocator: *mut mem::Allocator, value: T) {
+    let mut index = heap.items.len()
+    mut heap.items.push(mut allocator, value)
+    while index > 0 {
+        let parent = (index - 1) / 2
+        if not (heap.items[parent] < value) then break
+        set heap.items[index] = heap.items[parent]
+        set index             = parent
+    }
+    set heap.items[index] = value
+}
+
+// Removes and returns the greatest element, or returns none if the heap is empty.
+// cost: O(log n) comparisons
+pub fn pop[T](heap: *mut BinaryHeap[T]) -> ?T {
+    let first = heap.peek()          orelse return
+    let last  = mut heap.items.pop() orelse return
+    let count = heap.items.len()
+    if count == 0 then return some(first)
+    let mut index = 0
+    while index < (count / 2) {
+        let left  = (2 * index) + 1
+        let child = if ((left + 1) < count) and (heap.items[left] < heap.items[left + 1]) then left + 1 else left
+        if not (last < heap.items[child]) then break
+        set heap.items[index] = heap.items[child]
+        set index             = child
+    }
+    set heap.items[index] = last
+    return some(first)
+}
+
+// Gives the heap's array back to allocator, which must be the one it grew through.
+pub fn free[T](heap: BinaryHeap[T], allocator: *mut mem::Allocator) { heap.items.free(mut allocator) }

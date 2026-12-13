@@ -1,0 +1,651 @@
+import "std/base64"
+
+// pixels from a list of 0xRRGGBBAA, row after row
+fn rgba(allocator: *mut mem::Allocator, colors: []u32) -> Array[u8] {
+    let mut bytes = Array[u8].with_cap(mut allocator, len(colors) * 4)
+    for color in colors {
+        for shift in [24, 16, 8, 0] { mut bytes.push(mut allocator, u8((color >> u32(shift)) & 255)) }
+    }
+    return bytes
+}
+
+#alloc fn test_half_blocks_where_there_are_no_graphics() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image half")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2, max_width = 8, max_height = 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0x00000000])
+    let image  = Image(pixels, 2, 2)
+    // 2 by 2 pixels in a row 6 cells wide: 2 cells across and 1 down, centered
+    let box = draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 6, h = 1), &image)
+    assert((box.x == 2) and (box.y == 0) and (box.w == 2) and (box.h == 1))
+    // scaled up to fill a bigger rect, its shape kept
+    let big = image_box(&terminal, Rect(x = 0, y = 0, w = 6, h = 2), &image)
+    assert((big.x == 1) and (big.w == 4) and (big.h == 2))
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "  ▀▀\n")
+    assert((terminal.front[2].fg == rgb(255, 0, 0)) and (terminal.front[2].bg == rgb(0, 0, 255)))
+    // a transparent pixel leaves the cell's background
+    assert((terminal.front[3].fg == rgb(0, 255, 0)) and (terminal.front[3].bg == 0))
+    // nothing went out but the cells
+    assert(not output(&terminal).contains("\x1b_G"))
+    close(own terminal)
+}
+
+fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
+    return (r.x == x) and (r.y == y) and (r.w == w) and (r.h == h)
+}
+
+#alloc fn test_image_box_follows_the_cell_size() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image cells")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 2, max_width = 8, max_height = 4)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let image  = Image(pixels, 2, 2)
+    let r      = Rect(x = 0, y = 0, w = 6, h = 2)
+    // unknown: cells twice as high as wide
+    assert(is_box(image_box(&terminal, r, &image), 1, 0, 4, 2))
+    // square cells: a square image is as many cells across as down
+    set_cell_size(&mut terminal, 10, 10)
+    assert(is_box(image_box(&terminal, r, &image), 2, 0, 2, 2))
+    // 8 by 20: 5 cells across are 40 pixels, as 2 rows are
+    set_cell_size(&mut terminal, 8, 20)
+    assert(is_box(image_box(&terminal, r, &image), 0, 0, 5, 2))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    let box = draw_image(&mut frame, &mut memory, r, &image)
+    assert(is_box(box, 0, 0, 5, 2))
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "▀▀▀▀▀\n▀▀▀▀▀")
+    close(own terminal)
+}
+
+#alloc fn test_half_blocks_average_what_they_cover() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image average")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1, max_width = 4, max_height = 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    let pixels = rgba(&mut memory, [0x000000FF, 0xFEFEFEFF, 0x000000FF, 0xFEFEFEFF])
+    let image  = Image(pixels, 4, 1)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "▀")
+    assert(terminal.front[0].fg == rgb(127, 127, 127))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_send_the_image_once_and_draw_placeholders() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image kitty")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 3, max_width = 8, max_height = 4, graphics = true)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let image  = Image(pixels, 2, 2)
+    let mut first = Frame(&mut memory, &mut terminal)
+    let box = draw_image(&mut first, &mut memory, Rect(x = 1, y = 0, w = 4, h = 2), &image)
+    assert((box.x == 1) and (box.w == 4) and (box.h == 2))
+    show(&mut first)
+    let id   = image.id
+    let sent = fmt(
+        &mut memory,
+        "\x1b[?2026h\x1b[0m\x1b[2J\x1b_Ga=T,f=32,U=1,q=2,s=2,v=2,i=${id},p=1,c=4,r=2,m=0;",
+        base64::encode(pixels, &mut memory),
+        "\x1b\\",
+    )
+    assert(output(&terminal).starts_with(sent))
+    // a row's first cell: the placeholder, its row's and its column's diacritic, in the image's id as a 24-bit color;
+    // the rest are bare and go on from the cell to their left
+    let row0 = "\U0010EEEE̅̅\U0010EEEE\U0010EEEE\U0010EEEE"
+    let row1 = "\U0010EEEE̍̅\U0010EEEE\U0010EEEE\U0010EEEE"
+    assert(dump(&terminal, &mut memory) == fmt(&mut memory, " ", row0, "\n ", row1, "\n"))
+    // the image's id in the foreground color, its placement's in the underline color
+    assert((terminal.front[1].fg == id_color(id)) and (terminal.front[1].underline_color == id_color(1)))
+    // the next frame sends nothing: the image is there, and the cells are the same
+    let mut again = Frame(&mut memory, &mut terminal)
+    draw_image(&mut again, &mut memory, Rect(x = 1, y = 0, w = 4, h = 2), &image)
+    show(&mut again)
+    assert(output(&terminal) == "")
+    // a new size places it again, without sending the pixels
+    let mut smaller = Frame(&mut memory, &mut terminal)
+    draw_image(&mut smaller, &mut memory, Rect(x = 0, y = 0, w = 2, h = 1), &image)
+    show(&mut smaller)
+    assert(output(&terminal).starts_with(fmt(&mut memory, "\x1b[?2026h\x1b_Ga=p,U=1,q=2,i=${id},p=2,c=2,r=1\x1b\\")))
+    assert(not output(&terminal).contains("a=T"))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_cut_a_big_image_in_chunks_and_keep_to_the_clip() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image chunks")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 8, 4, max_width = 8, max_height = 4, graphics = true)
+    let pixels = Array[u8].with_len(&mut memory, 64 * 64 * 4)
+    let image  = Image(pixels, 64, 64)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    clipped(&mut frame, Rect(x = 0, y = 0, w = 8, h = 1), {
+        draw_image(&mut frame, &mut memory, frame.area, &image)
+    })
+    show(&mut frame)
+    // 16384 bytes are 21848 of Base64: five full chunks and a last one
+    let out = output(&terminal)
+    assert(out.count_matches("\x1b_G") == 6)
+    assert(out.count_matches("m=1;") == 5)
+    assert(out.count_matches("m=0;") == 1)
+    // a square image in 8 by 4 cells is 8 wide and 4 high; only the clipped row shows
+    let lines = dump(&terminal, &mut memory).split_collect(&mut memory, "\n")
+    assert((lines[0].count_matches("\U0010EEEE") == 8) and (lines[1] == ""))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_need_24_bit_colors() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image colors")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    assert(uses_graphics(&terminal))
+    use_colors(&mut terminal, Colors.Ansi256)
+    assert(not uses_graphics(&terminal))
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0xFF0000FF])
+    let image  = Image(pixels, 1, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "▀")
+    close(own terminal)
+}
+
+#alloc fn test_graphics_spell_out_the_first_visible_cell_of_a_row() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image runs")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 1, max_width = 8, max_height = 4, graphics = true)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let image  = Image(pixels, 2, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    // the clip hides columns 0 and 1: column 2 names its row and column, column 3 goes on from it
+    clipped(&mut frame, Rect(x = 2, y = 0, w = 4, h = 1), {
+        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
+    })
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "  \U0010EEEE̅̎\U0010EEEE")
+    close(own terminal)
+}
+
+#alloc fn test_half_blocks_blend_a_part_transparent_pixel_over_the_background() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image blend")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1, max_width = 4, max_height = 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
+    let pixels = rgba(&mut memory, [0xFF000080, 0xFF000080])
+    let image  = Image(pixels, 1, 2)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    // half red over blue is purple, in both halves
+    assert(dump(&terminal, &mut memory) == "▀")
+    assert((terminal.front[0].fg == rgb(128, 0, 127)) and (terminal.front[0].bg == rgb(128, 0, 127)))
+    close(own terminal)
+}
+
+#alloc fn test_half_blocks_leave_the_cell_under_a_clear_pixel() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image clear")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1, max_width = 4, max_height = 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
+    let pixels = rgba(&mut memory, [0xFF000000, 0xFF000000])
+    let image  = Image(pixels, 1, 2)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    assert((terminal.front[0].code_point == c' ') and (terminal.front[0].bg == rgb(0, 0, 255)))
+    close(own terminal)
+}
+
+#alloc fn test_half_blocks_over_the_terminal_background_show_or_leave_a_pixel() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image default")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 1, 1, max_width = 4, max_height = 4)
+    let mut frame    = Frame(&mut memory, &mut terminal)
+    // the top more than half opaque shows in its own color, not darkened; the bottom, less than half, is left out
+    let pixels = rgba(&mut memory, [0xFF000080, 0xFF00007F])
+    let image  = Image(pixels, 1, 2)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    assert(dump(&terminal, &mut memory) == "▀")
+    assert((terminal.front[0].fg == rgb(255, 0, 0)) and (terminal.front[0].bg == 0))
+    close(own terminal)
+}
+
+// image at 4 by 2 cells from the left edge and at 2 by 1 from column 5
+fn preview_and_thumbnail(frame: *mut Frame, allocator: *mut mem::Allocator, image: *Image) {
+    let preview = draw_image(mut frame, mut allocator, Rect(x = 0, y = 0, w = 4, h = 2), image)
+    assert((preview.w == 4) and (preview.h == 2))
+    let thumbnail = draw_image(mut frame, mut allocator, Rect(x = 5, y = 0, w = 2, h = 1), image)
+    assert((thumbnail.x == 5) and (thumbnail.w == 2) and (thumbnail.h == 1))
+}
+
+#alloc fn test_a_key_numbers_the_image_without_its_pixels() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "image key")
+    let mut memory = mut arena.allocator()
+    let red  = rgba(&mut memory, [0xFF0000FF, 0xFF0000FF, 0xFF0000FF, 0xFF0000FF])
+    let blue = rgba(&mut memory, [0x0000FFFF, 0x0000FFFF, 0x0000FFFF, 0x0000FFFF])
+    // the same key over other pixels is the same picture: the pixels were not read
+    assert(Image(red, 2, 2, key = some(7)).id == Image(blue, 2, 2, key = some(7)).id)
+    // the size and the key still tell pictures apart
+    assert(Image(red, 2, 2, key = some(7)).id != Image(red, 2, 2, key = some(8)).id)
+    assert(Image(red, 2, 2, key = some(7)).id != Image(red, 4, 1, key = some(7)).id)
+    assert(Image(red, 2, 2, key = some(7)).id != Image(red, 2, 2, key = some(7 << 56)).id)
+    // without a key the pixels number it, as before
+    assert(Image(red, 2, 2).id == Image(red, 2, 2, key = none).id)
+    assert(Image(red, 2, 2).id != Image(blue, 2, 2).id)
+    assert(Image(red, 2, 2).id == Image(rgba(&mut memory, [0xFF0000FF, 0xFF0000FF, 0xFF0000FF, 0xFF0000FF]), 2, 2).id)
+}
+
+#alloc fn test_graphics_send_the_pixels_again_under_a_new_key() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image new key")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 6, 3, max_width = 8, max_height = 4, graphics = true)
+    let mut pixels   = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let r     = Rect(x = 1, y = 0, w = 4, h = 2)
+    let first = Image(pixels, 2, 2, key = some(1))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, r, &first)
+    show(&mut frame)
+    assert(output(&terminal).count_matches("a=T") == 1)
+    // pixels changed in place: under the same key the terminal keeps the picture it has, a new key sends them again
+    set pixels[0] = 0
+    let same      = Image(pixels, 2, 2, key = some(1))
+    let next      = Image(pixels, 2, 2, key = some(2))
+    let mut again = Frame(&mut memory, &mut terminal)
+    draw_image(&mut again, &mut memory, r, &same)
+    show(&mut again)
+    assert(output(&terminal) == "")
+    assert(next.id != first.id)
+    let mut resend = Frame(&mut memory, &mut terminal)
+    draw_image(&mut resend, &mut memory, r, &next)
+    show(&mut resend)
+    let out = output(&terminal)
+    assert(out.contains(fmt(&mut memory, "a=T,f=32,U=1,q=2,s=2,v=2,i=${next.id},")))
+    assert(out.contains(base64::encode(next.pixels, &mut memory)))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_draw_one_image_at_two_sizes_in_one_frame() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image sizes")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 8, 2, max_width = 8, max_height = 4, graphics = true)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let image  = Image(pixels, 2, 2)
+    let id     = image.id
+    let mut first = Frame(&mut memory, &mut terminal)
+    preview_and_thumbnail(&mut first, &mut memory, &image)
+    show(&mut first)
+    // the pixels go once, with the first size's placement; the second size is a placement of its own
+    let out = output(&terminal)
+    assert((out.count_matches("a=T") == 1) and (out.count_matches("a=p") == 1))
+    assert(out.contains(fmt(&mut memory, "i=${id},p=1,c=4,r=2,")))
+    assert(out.contains(fmt(&mut memory, "\x1b_Ga=p,U=1,q=2,i=${id},p=2,c=2,r=1\x1b\\")))
+    assert(not out.contains("a=d"))
+    // both boxes show the image, each cell naming its own placement
+    assert((terminal.front[0].fg == id_color(id)) and (terminal.front[5].fg == id_color(id)))
+    assert(terminal.front[0].underline_color == id_color(1))
+    assert(terminal.front[8].underline_color == id_color(1))
+    assert(terminal.front[5].underline_color == id_color(2))
+    // the same frame again writes nothing
+    let mut again = Frame(&mut memory, &mut terminal)
+    preview_and_thumbnail(&mut again, &mut memory, &image)
+    show(&mut again)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_graphics_delete_the_least_recently_drawn_placement_when_full() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image evict")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    let pixels = rgba(&mut memory, [0xFF0000FF])
+    let image  = Image(pixels, 1, 1)
+    let id     = image.id
+    let mut full = Frame(&mut memory, &mut terminal)
+    for cols in 1..(PLACEMENTS_MAX + 1) { place_image(&mut full, &mut memory, &image, cols, 1) }
+    show(&mut full)
+    // the first size drawn again is recent, so the second is the one to go, after the frame's cells
+    let mut next = Frame(&mut memory, &mut terminal)
+    assert(place_image(&mut next, &mut memory, &image, 1, 1) == 1)
+    assert(place_image(&mut next, &mut memory, &image, PLACEMENTS_MAX + 1, 1) == u32(PLACEMENTS_MAX + 1))
+    show(&mut next)
+    let out = output(&terminal)
+    assert(out.starts_with("\x1b[?2026h\x1b_Ga=p,"))
+    assert(out.ends_with(fmt(&mut memory, "\x1b_Ga=d,d=i,i=${id},p=2,q=2\x1b\\\x1b[?2026l")))
+    assert(terminal.placements.len() == PLACEMENTS_MAX)
+    close(own terminal)
+}
+
+// four columns of pixels, two rows alike: red, green, blue, white from the left
+fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
+    let row: []u32 = [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF]
+    let mut colors = Array[u32].with_cap(mut allocator, 8)
+    mut colors.extend(mut allocator, row)
+    mut colors.extend(mut allocator, row)
+    return rgba(mut allocator, colors)
+}
+
+#alloc fn test_fit_in_half_blocks() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image fit half")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1, max_width = 8, max_height = 4)
+    let pixels = four_columns(&mut memory)
+    let image  = Image(pixels, 4, 2)
+    let r      = Rect(x = 1, y = 0, w = 2, h = 1)
+    // Contain: the four columns squeezed into two cells, each the average of two
+    let mut contain = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut contain, &mut memory, r, &image), 1, 0, 2, 1))
+    show(&mut contain)
+    assert(terminal.front[1].fg == rgb(127, 127, 0))
+    // Cover: the image is 4 cells wide at r's height, so only the middle two columns show, inside r
+    let mut cover = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut cover, &mut memory, r, &image, fit = ImageFit.Cover), 1, 0, 2, 1))
+    show(&mut cover)
+    assert(dump(&terminal, &mut memory) == " ▀▀")
+    assert((terminal.front[1].fg == rgb(0, 255, 0)) and (terminal.front[2].fg == rgb(0, 0, 255)))
+    assert(terminal.front[0].code_point == c' ')
+    assert(terminal.front[3].code_point == c' ')
+    close(own terminal)
+}
+
+#alloc fn test_stretch_fills_the_rect() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image stretch")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 8, 2, max_width = 8, max_height = 4, graphics = true)
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF])
+    let image  = Image(pixels, 2, 2)
+    let r      = Rect(x = 1, y = 0, w = 6, h = 1)
+    assert(is_box(image_box(&terminal, r, &image, fit = ImageFit.Stretch), 1, 0, 6, 1))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut frame, &mut memory, r, &image, fit = ImageFit.Stretch), 1, 0, 6, 1))
+    show(&mut frame)
+    // the protocol keeps an image's shape, so even with graphics Stretch is half blocks: no image goes out
+    assert(not output(&terminal).contains("\x1b_G"))
+    assert(dump(&terminal, &mut memory) == " ▀▀▀▀▀▀\n")
+    assert((terminal.front[1].fg == rgb(255, 0, 0)) and (terminal.front[1].bg == rgb(0, 0, 255)))
+    assert((terminal.front[6].fg == rgb(0, 255, 0)) and (terminal.front[6].bg == rgb(255, 255, 255)))
+    // half blocks too without graphics
+    use_graphics(&mut terminal, enabled = false)
+    let mut plain = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut plain, &mut memory, r, &image, fit = ImageFit.Stretch), 1, 0, 6, 1))
+    show(&mut plain)
+    assert(dump(&terminal, &mut memory) == " ▀▀▀▀▀▀\n")
+    close(own terminal)
+}
+
+#alloc fn test_graphics_cover_places_the_whole_image_and_shows_the_middle() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image cover kitty")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 1, max_width = 8, max_height = 4, graphics = true)
+    let pixels = four_columns(&mut memory)
+    let image  = Image(pixels, 4, 2)
+    let r      = Rect(x = 1, y = 0, w = 2, h = 1)
+    assert(is_box(image_box(&terminal, r, &image, fit = ImageFit.Cover), 0, 0, 4, 1))
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut frame, &mut memory, r, &image, fit = ImageFit.Cover), 1, 0, 2, 1))
+    show(&mut frame)
+    // placed at its whole covering size, 4 by 1 cells, of which r shows columns 1 and 2
+    assert(output(&terminal).contains(",c=4,r=1"))
+    assert(dump(&terminal, &mut memory) == " \U0010EEEE̅̍\U0010EEEE")
+    assert(terminal.front[0].code_point == c' ')
+    assert(terminal.front[3].code_point == c' ')
+    close(own terminal)
+}
+
+#alloc fn test_graphics_cover_past_the_diacritics_is_half_blocks() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image cover wide")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2, max_width = 8, max_height = 4, graphics = true)
+    // 1000 by 1 pixels, blue but for the middle two, red
+    let mut pixels = Array[u8].with_len(&mut memory, 1000 * 4)
+    for x in 0..1000 {
+        let red               = (x == 499) or (x == 500)
+        set pixels[x * 4]     = if red then 255 else 0
+        set pixels[x * 4 + 2] = if red then 0   else 255
+        set pixels[x * 4 + 3] = 255
+    }
+    let image = Image(pixels, 1000, 1)
+    let r     = Rect(x = 0, y = 0, w = 4, h = 2)
+    // covering 4 by 2 cells takes 4000 columns, more than a placeholder can name
+    assert(image_box(&terminal, r, &image, fit = ImageFit.Cover).w == 4000)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    assert(is_box(draw_image(&mut frame, &mut memory, r, &image, fit = ImageFit.Cover), 0, 0, 4, 2))
+    show(&mut frame)
+    assert(not output(&terminal).contains("\x1b_G"))
+    // the four cells show the middle of the image
+    for x in 0..4 { assert(terminal.front[x].fg == rgb(255, 0, 0)) }
+    close(own terminal)
+}
+
+#alloc fn test_the_first_draw_image_asks_which_images_the_terminal_draws() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image ask")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    set terminal.image_ask = ImageAsk.Pending(kitty = true)
+    let image              = Image(rgba(&mut memory, [0xFF0000FF]), 1, 1)
+    let mut first = Frame(&mut memory, &mut terminal)
+    draw_image(&mut first, &mut memory, first.area, &image)
+    assert(output(&terminal) == "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
+    show(&mut first)
+    // asked once: the next draw_image sends no query
+    let mut second = Frame(&mut memory, &mut terminal)
+    draw_image(&mut second, &mut memory, second.area, &image)
+    assert(output(&terminal) == "")
+    close(own terminal)
+}
+
+#alloc fn test_a_chosen_protocol_asks_nothing_until_auto_again() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image ask chosen")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    set terminal.image_ask = ImageAsk.Pending(kitty = false)
+    use_image_protocol(&mut terminal, ImageProtocol.HalfBlocks)
+    let image = Image(rgba(&mut memory, [0xFF0000FF]), 1, 1)
+    let mut chosen = Frame(&mut memory, &mut terminal)
+    draw_image(&mut chosen, &mut memory, chosen.area, &image)
+    assert(output(&terminal) == "")
+    show(&mut chosen)
+    use_image_protocol(&mut terminal, ImageProtocol.Auto)
+    let mut auto = Frame(&mut memory, &mut terminal)
+    draw_image(&mut auto, &mut memory, auto.area, &image)
+    assert(output(&terminal) == "\x1b[c")
+    close(own terminal)
+}
+
+#alloc fn test_kitty_answer_before_the_attributes_turns_graphics_on() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "kitty probe yes")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    ask_images(&mut terminal, kitty = true)
+    assert(output(&terminal) == "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
+    set terminal.redraw = false
+    feed(&mut terminal, "\x1b_Gi=31;OK\x1b\\\x1b[?62;c")
+    // the answers are no events: they wake one frame, which draws the images again
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(terminal.in_at == terminal.in_end)
+    assert(uses_graphics(&terminal) and terminal.redraw and not terminal.again)
+    close(own terminal)
+}
+
+#alloc fn test_attributes_with_no_kitty_answer_turn_graphics_off() {
+    let mut arena  = #alloc mem::Arena.create(16 * mem::MB, name = "kitty probe no")
+    let mut memory = mut arena.allocator()
+    // TERM said kitty
+    let own terminal = Terminal.headless(&mut memory, 4, 2, graphics = true)
+    ask_images(&mut terminal, kitty = true)
+    feed(&mut terminal, "\x1b[?62;c")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(terminal.in_at == terminal.in_end)
+    assert((not uses_graphics(&terminal)) and terminal.redraw and not terminal.again)
+    close(own terminal)
+}
+
+#alloc fn test_kitty_answers_and_attributes_nobody_awaits_are_no_keys() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "kitty stray")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    feed(&mut terminal, "\x1b_Gi=31;OK\x1b\\\x1b_Gi=7;ENOENT:gone\x1b\\\x1b[?62;22c")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(terminal.in_at == terminal.in_end)
+    assert(not uses_graphics(&terminal))
+    // alt+_ on its own is still a key
+    feed(&mut terminal, "\x1b_")
+    let event = Event.next(&mut memory, &mut terminal, none) orelse panic("no key")
+    if event as Event.Key {
+        assert((event.code == u32(c'_')) and event.mods.has(Mod.Alt))
+    } else {
+        panic("not a key")
+    }
+    close(own terminal)
+}
+
+#alloc fn test_use_graphics_outlasts_the_answers() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "kitty pinned")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 4, 2)
+    use_graphics(&mut terminal, enabled = false)
+    ask_images(&mut terminal, kitty = true)
+    feed(&mut terminal, "\x1b_Gi=31;OK\x1b\\\x1b[?62;c")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(not uses_graphics(&terminal))
+    use_graphics(&mut terminal, enabled = true)
+    ask_images(&mut terminal, kitty = true)
+    feed(&mut terminal, "\x1b[?62;c")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    assert(uses_graphics(&terminal))
+    close(own terminal)
+}
+
+#alloc fn test_kitty_sequences_go_through_tmux_with_their_esc_doubled() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "kitty tmux")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    set terminal.tmux_passthrough = true
+    ask_images(&mut terminal, kitty = true)
+    assert(output(&terminal) == "\x1bPtmux;\x1b\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\\x1b[c")
+    let pixels = rgba(&mut memory, [0xFF0000FF, 0xFF0000FF])
+    let image  = Image(pixels, 1, 2)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    let id   = image.id
+    let sent = fmt(
+        &mut memory,
+        "\x1b[?2026h\x1b[0m\x1b[2J\x1bPtmux;\x1b\x1b_Ga=T,f=32,U=1,q=2,s=1,v=2,i=${id},p=1,c=1,r=1,m=0;",
+        base64::encode(pixels, &mut memory),
+        "\x1b\x1b\\\x1b\\",
+    )
+    assert(output(&terminal).starts_with(sent))
+    // every kitty sequence is wrapped
+    let out = output(&terminal)
+    assert(out.count_matches("\x1b_G") == out.count_matches("\x1bPtmux;\x1b\x1b_G"))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_go_out_inside_the_synchronized_update() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image sync")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    set terminal.catch_up = true
+    let pixels            = rgba(&mut memory, [0xFF0000FF])
+    let image             = Image(pixels, 1, 1)
+    // the first frame redraws the screen, which catch_up never skips
+    let mut first = Frame(&mut memory, &mut terminal)
+    show(&mut first)
+    // a frame show skips sends nothing, and the terminal is not taken to hold the image
+    let mut skipped = Frame(&mut memory, &mut terminal)
+    draw_image(&mut skipped, &mut memory, skipped.area, &image)
+    feed(&mut terminal, "x")
+    show(&mut skipped)
+    assert(not output(&terminal).contains("\x1b_G"))
+    assert(terminal.images.len() == 0)
+    set terminal.catch_up = false
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    let out   = output(&terminal)
+    let begin = out.index_of("\x1b[?2026h") orelse panic("no synchronized update")
+    let sent  = out.index_of("a=T")         orelse panic("the image was not sent")
+    let cell  = out.index_of("\U0010EEEE")  orelse panic("no placeholder")
+    let end   = out.index_of("\x1b[?2026l") orelse panic("the update did not end")
+    assert((begin < sent) and (sent < cell) and (cell < end))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_delete_an_image_taken_out_after_the_cells() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image drop")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    // a terminal that holds IMAGES_MAX images, the first sent of them not drawn again
+    for i in 0..IMAGES_MAX {
+        let image = Image(rgba(&mut memory, [(u32(i) << 8) | 0xFF]), 1, 1)
+        let mut frame = Frame(&mut memory, &mut terminal)
+        draw_image(&mut frame, &mut memory, frame.area, &image)
+        show(&mut frame)
+    }
+    let first = terminal.images[0].id
+    assert(terminal.images.len() == IMAGES_MAX)
+    let image = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
+    let mut frame = Frame(&mut memory, &mut terminal)
+    draw_image(&mut frame, &mut memory, frame.area, &image)
+    show(&mut frame)
+    let out  = output(&terminal)
+    let sent = out.index_of("a=T")         orelse panic("the image was not sent")
+    let cell = out.index_of("\U0010EEEE")  orelse panic("no placeholder")
+    let gone = out.index_of(fmt(&mut memory, "\x1b_Ga=d,d=I,q=2,i=${first}\x1b\\")) orelse panic("no delete")
+    let end  = out.index_of("\x1b[?2026l") orelse panic("the update did not end")
+    assert((sent < cell) and (cell < gone) and (gone < end))
+    assert(terminal.images.len() == IMAGES_MAX)
+    close(own terminal)
+}
+
+// a terminal that holds IMAGES_MAX images, each at two sizes: PLACEMENTS_MAX placements
+fn fill_both(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Array[Image] {
+    assert(IMAGES_MAX * 2 == PLACEMENTS_MAX)
+    let mut images = Array[Image].with_cap(mut allocator, IMAGES_MAX)
+    let mut frame  = Frame(mut allocator, mut terminal)
+    for i in 0..IMAGES_MAX {
+        let image = Image(rgba(mut allocator, [(u32(i) << 8) | 0xFF]), 1, 1)
+        place_image(&mut frame, mut allocator, &image, 1, 1)
+        place_image(&mut frame, mut allocator, &image, 2, 1)
+        mut images.push(mut allocator, image)
+    }
+    show(&mut frame)
+    assert((terminal.images.len() == IMAGES_MAX) and (terminal.placements.len() == PLACEMENTS_MAX))
+    return images
+}
+
+#alloc fn test_graphics_take_nothing_out_for_a_new_image_with_no_room() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image no room")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    let images = fill_both(&mut memory, &mut terminal)
+    // every image drawn at one size: the other sizes could go, but no image can
+    let mut frame = Frame(&mut memory, &mut terminal)
+    for image in images { place_image(&mut frame, &mut memory, &image, 1, 1) }
+    let new = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
+    place_image(&mut frame, &mut memory, &new, 1, 1)
+    show(&mut frame)
+    assert(not output(&terminal).contains("a=d"))
+    assert((terminal.images.len() == IMAGES_MAX) and (terminal.placements.len() == PLACEMENTS_MAX))
+    close(own terminal)
+}
+
+#alloc fn test_graphics_take_out_only_the_image_when_its_placements_make_room() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "image room")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 2, 1, max_width = 4, max_height = 4, graphics = true)
+    let images = fill_both(&mut memory, &mut terminal)
+    let first  = images[0].id
+    // all but the first drawn: it goes, its two placements with it
+    let mut frame = Frame(&mut memory, &mut terminal)
+    for image in images.slice(1, IMAGES_MAX) { place_image(&mut frame, &mut memory, &image, 1, 1) }
+    let new = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
+    place_image(&mut frame, &mut memory, &new, 1, 1)
+    show(&mut frame)
+    let out = output(&terminal)
+    assert(out.contains(fmt(&mut memory, "\x1b_Ga=d,d=I,q=2,i=${first}\x1b\\")))
+    assert(not out.contains("a=d,d=i"))
+    assert(terminal.placements.len() == PLACEMENTS_MAX - 1)
+    close(own terminal)
+}

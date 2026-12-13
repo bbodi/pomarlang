@@ -1,0 +1,261 @@
+// std/json: parsing into a Value, the writer, and encode/decode through json::to_json and json::from_json
+import "std/json"
+
+struct Point { x: int, y: int }
+
+pub #impl(json::to_json) fn write_json(point: Point, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "x", point.x)
+        json::field(mut w, "y", point.y)
+    })
+}
+
+pub #impl(json::from_json) fn read_point(
+    value:     *json::Value,
+    allocator: *mut mem::Allocator,
+) -> Point | json::Mismatch {
+    let x = json::read[int](value, mut allocator, "x") orelse return
+    let y = json::read[int](value, mut allocator, "y") orelse return
+    return Point(x = x, y = y)
+}
+
+struct User {
+    name:  Str,
+    age:   u8,
+    email: ?Str,
+    tags:  Array[Str],
+    path:  Array[Point],
+    score: f64,
+    admin: bool,
+}
+
+pub #impl(json::to_json) fn write_json(user: User, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "name",  user.name)
+        json::field(mut w, "age",   user.age)
+        json::field(mut w, "email", user.email)
+        json::field(mut w, "tags",  user.tags)
+        json::field(mut w, "path",  user.path)
+        json::field(mut w, "score", user.score)
+        json::field(mut w, "admin", user.admin)
+    })
+}
+
+pub #impl(json::from_json) fn read_user(value: *json::Value, allocator: *mut mem::Allocator) -> User | json::Mismatch {
+    let name  = json::read[Str](value, mut allocator, "name")          orelse return
+    let age   = json::read[u8](value, mut allocator, "age")            orelse return
+    let email = json::read[?Str](value, mut allocator, "email")        orelse return
+    let tags  = json::read[Array[Str]](value, mut allocator, "tags")   orelse return
+    let path  = json::read[Array[Point]](value, mut allocator, "path") orelse return
+    let score = json::read[f64](value, mut allocator, "score")         orelse return
+    let admin = json::read[bool](value, mut allocator, "admin")        orelse return
+    return User(name = name, age = age, email = email, tags = tags, path = path, score = score, admin = admin)
+}
+
+fn or_null(x: ?json::Value) -> json::Value { return x orelse json::Value.Null }
+
+fn is_none[T](x: ?T) -> bool {
+    if let y = x { return false }
+    return true
+}
+
+fn bad(allocator: *mut mem::Allocator, text: Str) {
+    if let parsed = json::Value.parse(mut allocator, text) {
+        println(text, " -> ok ", parsed)
+    } else failure {
+        println(text, " -> ", failure.why, " at ", failure.at)
+    }
+}
+
+fn bad_user(allocator: *mut mem::Allocator, text: Str) {
+    if let user = json::decode[User](mut allocator, text) {
+        println("ok ", user.name)
+    } else failure {
+        if failure as json::JsonError.{
+            BadJson  => println("bad json: ", failure.why, " at ", failure.at)
+            Mismatch => println("mismatch at ", failure.path, ": ", failure.why)
+        }
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // the Value tree
+    let doc  = "{ \"name\": \"pomar\", \"n\": [1, -2.5e3, 9007199254740993, 0],\n \"ok\": true, \"none\": null, \"s\": \"tab\\there \\\"q\\\" \\u00e9 \\ud83d\\ude00 \\/\" }"
+    let root = json::Value.parse(&mut memory, doc) orelse err { panic(err.why, " at ", err.at) }
+    println(root)
+    println(root.kind(), " ", root.len(), " ", or_null(root.get("n")).len())
+    println(or_null(root.get("name")).as_str() orelse "?")
+    let numbers = root.get("n") orelse json::Value.Null
+    println(
+        or_null(numbers.at(0)).as_int() orelse -1,
+        " ",
+        or_null(numbers.at(1)).as_f64() orelse 0.0,
+        " ",
+        or_null(numbers.at(2)).as_int() orelse -1,
+    )
+    println(is_none(or_null(numbers.at(1)).as_int()), " ", is_none(numbers.at(9)))
+    println(or_null(root.get("ok")).as_bool() orelse false, " ", or_null(root.get("none")).is_null())
+    println(or_null(root.get("s")).as_str() orelse "?")
+    for x in json::items(&numbers) { print(x.kind(), " ") }
+    println("")
+    for k, x in json::members(&root) { print(k, ":", x.kind(), " ") }
+    println("")
+    println(root.pointer(&mut memory, "/n/2") orelse json::Value.Null)
+    println(root.pointer(&mut memory, "") orelse json::Value.Null)
+    println(is_none(root.pointer(&mut memory, "/n/02")))
+
+    // pointer escapes, repeated keys
+    let odd = json::Value.parse(&mut memory, "{\"a/b\": 1, \"m~n\": 2, \"k\": 1, \"k\": 2}") orelse err {
+        panic(err.why)
+    }
+    println(
+        odd.pointer(&mut memory, "/a~1b") orelse json::Value.Null,
+        " ",
+        odd.pointer(&mut memory, "/m~0n") orelse json::Value.Null,
+    )
+    println(odd.get("k") orelse json::Value.Null)
+
+    // building
+    let mut b = json::Value.new_object(&mut memory)
+    json::put(&mut b, &mut memory, "a", json::Value.integer(&mut memory, -9223372036854775807 - 1))
+    json::put(&mut b, &mut memory, "b", json::Value.number(&mut memory, 0.1))
+    json::put(&mut b, &mut memory, "a", json::Value.Text("again"))
+    let mut arr = json::Value.new_array(&mut memory)
+    json::append(&mut arr, &mut memory, json::Value.Bool(true))
+    json::append(&mut arr, &mut memory, json::Value.from(&mut memory, Point(x = 1, y = 2)))
+    json::put(&mut b, &mut memory, "arr", arr)
+    println(b)
+    println(json::encode_indent(&mut memory, b, 4))
+    println(json::encode(&mut memory, json::Value.new_array(&mut memory)))
+
+    // the writer
+    let tags = ["x", "y\n", "\x01"]
+    let mut w = json::Writer(&mut memory, 2)
+    json::object(&mut w, {
+        json::field(&mut w, "id", 7)
+        json::key(&mut w, "tags")
+        json::array(&mut w, {
+            for tag in tags { json::write(&mut w, tag) }
+        })
+        json::key(&mut w, "empty")
+        json::object(&mut w, {})
+        json::key(&mut w, "nested")
+        json::array(&mut w, {
+            json::array(&mut w, { json::write(&mut w, 1) })
+            json::null(&mut w)
+            json::raw(&mut w, "{\"pre\":1}")
+        })
+    })
+    println(json::finish(&w))
+    let big: u64 = 18446744073709551615
+    let built    = json::build(&mut memory, 0, { mut w =>
+        json::array(mut w, {
+            json::write(mut w, u8(255))
+            json::write(mut w, i8(-1))
+            json::write(mut w, big)
+            json::write(mut w, f32(1.5))
+            json::write(mut w, "bad \xff byte")
+        })
+    })
+    println(built)
+
+    // typed
+    let user = User(
+        name  = "Ann",
+        age   = 41,
+        email = none,
+        tags  = ["a", "b"],
+        path  = [Point(x = 1, y = 2), Point(x = -3, y = 4)],
+        score = 2.25,
+        admin = true,
+    )
+    let text = json::encode(&mut memory, user)
+    println(text)
+    let back = json::decode[User](&mut memory, text) orelse err { panic("decode") }
+    println(
+        back.name,
+        " ",
+        back.age,
+        " ",
+        is_none(back.email),
+        " ",
+        back.tags.len(),
+        " ",
+        back.path[1].x,
+        " ",
+        back.score,
+        " ",
+        back.admin,
+    )
+    println(json::encode(&mut memory, back) == text)
+    let mut by_key = Map[Str, ?int].with_cap(&mut memory, 4)
+    put(&mut by_key, &mut memory, "k", some(1))
+    println(json::encode(&mut memory, by_key))
+    let ints = json::decode[Array[?int]](&mut memory, "[1, null, 3]") orelse err { panic("ints") }
+    println(json::encode(&mut memory, ints))
+    let nested_map = json::decode[Map[Str, Array[int]]](&mut memory, "{\"a\": [1, 2], \"b\": []}") orelse err {
+        panic("map")
+    }
+    println((get(nested_map, "a") orelse []).len(), " ", has(nested_map, "b"))
+    let raw = json::decode[json::Value](&mut memory, "[1, {\"x\": 2}]") orelse err { panic("value") }
+    println(raw)
+
+    bad_user(&mut memory, "{\"name\": \"x\", \"age\": 300}")
+    bad_user(&mut memory, "{\"name\": \"x\", \"age\": 3}")
+    bad_user(
+        &mut memory,
+        "{\"name\": \"x\", \"age\": 3, \"tags\": [], \"path\": [{\"x\": 1, \"y\": \"2\"}], \"score\": 1, \"admin\": false}",
+    )
+    bad_user(&mut memory, "{\"name\": \"x\", \"age\": 3, \"tags\": [1], \"path\": [], \"score\": 1, \"admin\": false}")
+    bad_user(
+        &mut memory,
+        "{\"name\": \"x\", \"age\": 3, \"tags\": [], \"path\": [], \"score\": 1, \"admin\": false, \"extra\": 1}",
+    )
+    bad_user(&mut memory, "[]")
+    bad_user(&mut memory, "{\"name\": 1,}")
+
+    // strictness
+    bad(&mut memory, "")
+    bad(&mut memory, "  ")
+    bad(&mut memory, "[1,]")
+    bad(&mut memory, "[1 2]")
+    bad(&mut memory, "{\"a\" 1}")
+    bad(&mut memory, "{\"a\": 1,}")
+    bad(&mut memory, "{1: 2}")
+    bad(&mut memory, "01")
+    bad(&mut memory, "1.")
+    bad(&mut memory, "-")
+    bad(&mut memory, ".5")
+    bad(&mut memory, "1e")
+    bad(&mut memory, "+1")
+    bad(&mut memory, "NaN")
+    bad(&mut memory, "tru")
+    bad(&mut memory, "nulll")
+    bad(&mut memory, "\"abc")
+    bad(&mut memory, "\"a\tb\"")
+    bad(&mut memory, "\"\\x\"")
+    bad(&mut memory, "\"\\u12\"")
+    bad(&mut memory, "\"\\ud800\"")
+    bad(&mut memory, "\"\\udc00\\ud800x\"")
+    bad(&mut memory, "\"\xc0\xaf\"")
+    bad(&mut memory, "\"\xed\xa0\x80\"")
+    bad(&mut memory, "[1] x")
+    bad(&mut memory, "// c\n1")
+    bad(&mut memory, " [ 1 , { } , [ ] , \"\" , -0 , 1E+2 , 1e-2 ] ")
+    let mut deep = String.with_cap(&mut memory, 2000)
+    for _ in 0..600 { push(&mut deep, &mut memory, c'[') }
+    if let deep_value = json::Value.parse(&mut memory, deep) {
+        println("600 deep ok")
+    } else failure {
+        println("600 deep: ", failure.why, " at ", failure.at)
+    }
+    let mut ok_deep = String.with_cap(&mut memory, 2000)
+    for _ in 0..512 { push(&mut ok_deep, &mut memory, c'[') }
+    for _ in 0..512 { push(&mut ok_deep, &mut memory, c']') }
+    if let parsed = json::Value.parse(&mut memory, ok_deep) {
+        println("512 deep ok")
+    }
+}

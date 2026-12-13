@@ -1,0 +1,66 @@
+// More threads at once than the first reservation holds: the slots past it get their memory when
+// the first of them starts. Each thread's result, built in its own arena, moves out at join.
+import "std/thread"
+
+struct Job { id: int, megabytes: int, memory: mem::Arena }
+
+fn work(mut job: Job) -> Str {
+    let mut memory           = job.memory
+    let mut memory_allocator = mut memory.allocator()
+    let mut allocator        = &mut memory_allocator
+    let mut keep             = Array[Array[u8]].with_cap(mut allocator, job.megabytes)
+    for i in 0..job.megabytes {
+        let mut b = Array[u8].with_len(mut allocator, 1 << 20)
+        set b[0] = u8(job.id)
+        push(&mut keep, mut allocator, b)
+    }
+    let mut sum = 0
+    for bytes in keep { set sum += int(bytes[0]) }
+    return fmt(mut allocator, "thread ", job.id, ": ", sum)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let own workers = Array[own thread::Thread[Str]].with_cap(&mut memory, 40)
+    for i in 0..40 {
+        push(
+            &mut workers,
+            &mut memory,
+            own #alloc thread::spawn(work, Job(id = i, megabytes = 8, memory = #alloc mem::Arena.create(16 * mem::MB))),
+        )
+    }
+    let mut count = 0
+    for worker in consume(own workers) {
+        let r = thread::join(own worker)
+        if count % 13 == 0 {
+            println(r)
+        }
+        set count += 1
+    }
+    println(count, " joined")
+    // and once more, each thread past its 64 MB region at the same time: the slots come back, their
+    // blocks are kept, and the chunks are made side by side
+    let own again = Array[own thread::Thread[Str]].with_cap(&mut memory, 8)
+    for i in 0..8 {
+        push(
+            &mut again,
+            &mut memory,
+            own #alloc thread::spawn(work, Job(
+                id        = 100 + i,
+                megabytes = 70,
+                memory    = #alloc mem::Arena.create(144 * mem::MB),
+            )),
+        )
+    }
+    let mut second_count = 0
+    for worker in consume(own again) {
+        let r = thread::join(own worker)
+        if second_count == 7 {
+            println(r)
+        }
+        set second_count += 1
+    }
+    println(second_count, " joined again")
+}

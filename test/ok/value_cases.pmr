@@ -1,0 +1,61 @@
+// if x == { cases }: literals, constants, ranges and payload-free variants; a call is read once
+let MAX = 9
+enum Color { Red, Green, Blue }
+struct Lx { src: Str, position: int }
+
+fn kind(byte: u8) -> Str {
+    let label = if byte == {
+        c'+', c'-'  => "op"
+        c'0'..=c'9' => "digit"
+        c'a'..=c'z', c'A'..=c'Z', c'_' => "name"
+        else        => "other"
+    }
+    return label
+}
+
+fn next(lexer: *Lx) -> Str {
+    if lexer.src.byte_at(lexer.position) == {
+        c'(' => return "open"
+        c')' => return "close"
+        else => return "?"
+    }
+}
+
+// every variant listed: no else needed
+fn color_name(color: Color) -> Str {
+    return if color == {
+        Color.Red               => "red"
+        Color.Green, Color.Blue => "not red"
+    }
+}
+
+fn main() {
+    for byte in "a+7_?".as_bytes() { println(kind(byte)) }
+    let number = 9
+    if number == {
+        1, 2 => println("small")
+        MAX  => println("max")
+        -1   => println("neg")
+        else => println("other")
+    }
+    let color = Color.Green
+    if color == {
+        Color.Red   => println("red")
+        Color.Green => println("green")
+        else        => println("blue")
+    }
+    let text = "go"
+    if text == {
+        "stop" => println("stopping")
+        "go"   => println("going")
+        else   => {}
+    }
+    let is_big = number > 3
+    if is_big == {   // true and false: no else needed
+        true  => println("on")
+        false => println("off")
+    }
+    println(color_name(Color.Blue))
+    let lexer = Lx(src = "(x)", position = 2)
+    println(next(&lexer))
+}

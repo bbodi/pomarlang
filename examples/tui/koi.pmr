@@ -1,0 +1,585 @@
+// A koi pond seen from above: a shoal glides and turns under rippling water, keeping apart and heading the same
+// way. Each frame is painted into a buffer of RGB pixels, two to a cell down, and drawn as half blocks with
+// tui::draw_shader. Smoothest with --release, in a terminal with 24-bit colors and mouse reporting.
+//
+//     build/pomar run examples/tui/koi.pmr --release
+//
+// Click to drop food, which the fish rush; moving the mouse over the water ripples it. f drops food in the middle,
+// space pauses, q, esc or ctrl+c quit.
+import "./theme"
+import "std/math"
+import "std/tui"
+
+use tui
+
+let WATER: u32     = tui::hex_rgb(0x0B1140)
+let DEEP: u32      = tui::hex_rgb(0x060A2B)
+let LIGHT: u32     = tui::hex_rgb(0x3A56C8)
+let VERMILION: u32 = tui::hex_rgb(0xF0452A)
+let PEARL: u32     = tui::hex_rgb(0xF7F1E6)
+let INK: u32       = tui::hex_rgb(0x1A1A24)
+let GOLD: u32      = tui::hex_rgb(0xF2B33D)
+let WHITEST: u32   = tui::hex_rgb(0xFFFFFF)
+let SHADOW: u32    = tui::hex_rgb(0x02030F)
+let FOAM: u32      = tui::hex_rgb(0xCFE0FF)
+let FOOD: u32      = tui::hex_rgb(0xE8C27A)
+// the most pellets and rings at once: the oldest go first
+let PELLETS_MAX = 64
+let RINGS_MAX   = 48
+// how long a ring spreads, in seconds
+let RING_LIFE: f64 = 1.6
+
+struct Koi {
+    x:       f64,
+    y:       f64,
+    heading: f64,
+    speed:   f64,
+    // how far through its tail beat it is, in radians
+    beat: f64,
+    // its turn rate, eased, so the body bends into a turn
+    turn: f64,
+    long: f64,
+    // its body's color, its patches' color, and what places the patches
+    base:  u32,
+    patch: u32,
+    seed:  f64,
+    // when it last ate, in seconds: it swims faster for a moment after
+    fed: f64,
+}
+
+struct Pellet { x: f64, y: f64, born: f64 }
+
+// A ripple on the surface, spreading from x, y since born; strong scales how bright it is.
+struct Ring { x: f64, y: f64, born: f64, strong: f64 }
+
+// A stone on the floor: where it is in a pond 180 pixels each way, and its radius.
+struct Stone { x: f64, y: f64, radius: f64 }
+
+let STONES: Array[Stone] = [
+    Stone(x = 24.0,  y = 150.0, radius = 9.0),
+    Stone(x = 150.0, y = 28.0,  radius = 12.0),
+    Stone(x = 162.0, y = 140.0, radius = 7.0),
+    Stone(x = 40.0,  y = 30.0,  radius = 6.0),
+]
+
+// each fish's body and patch colors
+struct Look { base: u32, patch: u32 }
+
+let LOOKS: [12]Look = [
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = VERMILION, patch = PEARL),
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = PEARL,     patch = INK),
+    Look(base = VERMILION, patch = VERMILION),
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = GOLD,      patch = GOLD),
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = VERMILION, patch = PEARL),
+    Look(base = PEARL,     patch = VERMILION),
+    Look(base = PEARL,     patch = VERMILION),
+]
+
+struct Pond {
+    // the pond's size in pixels
+    w: f64,
+    h: f64,
+    // how big the fish are drawn and how far apart they keep, 1 in a pond about 150 pixels across
+    size:    f64,
+    fish:    Array[Koi],
+    pellets: Array[Pellet],
+    rings:   Array[Ring],
+    // seconds of pond time; it stands still while paused
+    now:    f64,
+    paused: bool,
+    // where and when the mouse last rippled the water
+    wake:   ?Ring,
+    random: u32,
+}
+
+// A frame's picture: RGB pixels, a row after another.
+struct Pixels { w: int, h: int, colors: Array[u32] }
+
+#alloc fn main() {
+    let mut session_memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "session_memory")
+    let mut session_memory       = mut session_memory_arena.allocator()
+    let mut frame_memory_arena   = #alloc mem::Arena.create(8 * mem::MB, name = "frame_memory")
+    let mut frame_memory         = mut frame_memory_arena.allocator()
+
+    let own terminal = Terminal.open(&mut session_memory, hover = true) orelse err {
+        eprintln("koi: ", err.why)
+        return
+    }
+    let mut pond = Pond(
+        w       = 0.0,
+        h       = 0.0,
+        size    = 1.0,
+        fish    = Array[Koi].with_cap(&mut session_memory, LOOKS.len()),
+        pellets = Array[Pellet].with_cap(&mut session_memory, PELLETS_MAX),
+        rings   = Array[Ring].with_cap(&mut session_memory, RINGS_MAX),
+        now     = 0.0,
+        paused  = false,
+        wake    = none,
+        random  = 12345,
+    )
+    loop {
+        mut frame_memory_arena.free_all()
+        let mut frame = Frame(&mut frame_memory, &mut terminal)
+        let quit = draw(&mut session_memory, &mut frame_memory, &mut frame, &mut pond)
+        show(&mut frame)
+        if quit then break
+    }
+    close(own terminal)
+}
+
+fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mut Frame, pond: *mut Pond) -> bool {
+    if pressed(mut frame, Key.Q) or pressed(mut frame, Key.Esc) or pressed(mut frame, Key.C, ctrl = true) {
+        return true
+    }
+    let area      = frame.area
+    let stage     = Rect(x = 0, y = 0, w = area.w, h = max(area.h - 1, 1))
+    set pond.w    = f64(stage.w)
+    set pond.h    = f64(stage.h * 2)
+    set pond.size = clamp(min(pond.w, pond.h) / 150.0, 0.35, 1.0)
+    if pond.fish.len() == 0 {
+        start(mut session, mut pond)
+    }
+    if pressed(mut frame, Key.Space) {
+        set pond.paused = not pond.paused
+    }
+    if pressed(mut frame, Key.F) {
+        drop_food(mut session, mut pond, pond.w / 2.0, pond.h / 2.0)
+    }
+    read_mouse(mut session, frame, mut pond, stage)
+    // a paused pond is a still picture: wait for a key, using no time between them
+    if not pond.paused {
+        animate(mut frame, fps = 60)
+        let dt = min(frame.dt, 0.05)
+        set pond.now += dt
+        swim(mut session, mut pond, dt)
+    }
+    let mut pixels = Pixels(
+        w      = stage.w,
+        h      = stage.h * 2,
+        colors = Array[u32].with_len(mut allocator, stage.w * stage.h * 2),
+    )
+    paint(&mut pixels, pond)
+    draw_shader(mut frame, stage, { x, y, _ => pixels.colors[x + (y * pixels.w)] })
+    if area.h < 2 then return false
+    let state = if pond.paused then "paused · " else ""
+    let line  = fmt(mut allocator, "${state}${pond.pellets.len()} pellets")
+    tui::put(mut frame, area.w - str_width(line) - 1, area.h - 1, line, style = theme::colored(theme::dim()))
+    let keys = [
+        "click",
+        "feed",
+        "move",
+        "ripple",
+        "f",
+        "food",
+        "space",
+        if pond.paused then "go on" else "pause",
+        "q",
+        "quit",
+    ]
+    help(
+        mut frame,
+        Rect(x = 1, y = area.h - 1, w = area.w - str_width(line) - 3, h = 1),
+        keys,
+        style = theme::hint(),
+        key   = theme::hint_key(),
+    )
+    return false
+}
+
+// how far from the pond's middle the shoal circles: less in a small pond
+fn orbit(pond: *Pond) -> f64 { return min(58.0, min(pond.w, pond.h) * 0.32) }
+
+// A loose shoal on the left, turning round the pond's middle.
+fn start(session: *mut mem::Allocator, pond: *mut Pond) {
+    for i, look in LOOKS {
+        let angle = 1.9 + (f64(i % 4) * 0.55) + (random(mut pond) * 0.25)
+        let reach = (34.0 + (f64(i / 4) * 16.0) + (random(mut pond) * 6.0)) * (orbit(pond) / 58.0)
+        let koi   = Koi(
+            x       = (pond.w / 2.0) + (cos(angle) * reach),
+            y       = (pond.h / 2.0) + (sin(angle) * reach),
+            heading = angle + (math::PI / 2.0),
+            speed   = 16.0,
+            beat    = random(mut pond) * 6.0,
+            turn    = 0.0,
+            long    = 30.0 + (random(mut pond) * 12.0),
+            base    = look.base,
+            patch   = look.patch,
+            seed    = random(mut pond) * 100.0,
+            fed     = -10.0,
+        )
+        mut pond.fish.push(mut session, koi)
+    }
+}
+
+// a number from 0 to 1, the next of a sequence that is the same each run
+fn random(pond: *mut Pond) -> f64 {
+    set pond.random = wrapping_add(wrapping_mul(pond.random, 1664525), 1013904223)
+    return f64(pond.random) / 4294967296.0
+}
+
+// A click drops food and rings the water; the mouse moving over the water leaves a faint wake.
+fn read_mouse(session: *mut mem::Allocator, frame: *Frame, pond: *mut Pond, stage: Rect) {
+    if taken(frame) then return
+    let event = frame.event orelse return
+    if event as Event.Mouse {
+        // the header and the footer are not water
+        if not contains(stage, event.x, event.y) then return
+        let x = f64(event.x - stage.x) + 0.5
+        let y = (f64(event.y - stage.y) * 2.0) + 1.0
+        if event.kind == {
+            MouseKind.Down                 => drop_food(mut session, mut pond, x, y)
+            MouseKind.Move, MouseKind.Drag => {
+                let far_enough = if let wake = pond.wake {
+                    (hypot(x - wake.x, y - wake.y) > 5.0) and ((pond.now - wake.born) > 0.08)
+                } else {
+                    true
+                }
+                if far_enough {
+                    let ring = Ring(x = x, y = y, born = pond.now, strong = 0.35)
+                    add_ring(mut session, mut pond, ring)
+                    set pond.wake = some(ring)
+                }
+            }
+            else => {}
+        }
+    }
+}
+
+// seven pellets scattered round x, y, falling one after another, and two rings
+fn drop_food(session: *mut mem::Allocator, pond: *mut Pond, x: f64, y: f64) {
+    for i in 0..7 {
+        let angle = random(mut pond) * math::PI * 2.0
+        let reach = if i == 0 then 0.0 else 3.0 + (random(mut pond) * 9.0)
+        if pond.pellets.len() >= PELLETS_MAX {
+            mut pond.pellets.remove_at(0)
+        }
+        let pellet = Pellet(
+            x    = x + (cos(angle) * reach),
+            y    = y + (sin(angle) * reach),
+            born = pond.now + (f64(i) * 0.03),
+        )
+        mut pond.pellets.push(mut session, pellet)
+    }
+    add_ring(mut session, mut pond, Ring(x = x, y = y, born = pond.now, strong = 1.0))
+    add_ring(mut session, mut pond, Ring(x = x, y = y, born = pond.now + 0.22, strong = 0.6))
+}
+
+fn add_ring(session: *mut mem::Allocator, pond: *mut Pond, ring: Ring) {
+    let mut i = pond.rings.len()
+    while i > 0 {
+        set i -= 1
+        if (pond.now - pond.rings[i].born) > RING_LIFE {
+            mut pond.rings.swap_remove(i)
+        }
+    }
+    if pond.rings.len() >= RINGS_MAX {
+        mut pond.rings.remove_at(0)
+    }
+    mut pond.rings.push(mut session, ring)
+}
+
+// ---- the shoal ----
+
+// Each fish steers toward what it wants: the nearest food, or else round the middle with the others, apart from
+// those too close and away from the edges. It turns toward that, bending, and swims on.
+fn swim(session: *mut mem::Allocator, pond: *mut Pond, dt: f64) {
+    for k in 0..pond.fish.len() {
+        let koi = pond.fish[k]
+        let mut want = Want(x = 0.0, y = 0.0)
+        let rush = if let food = nearest_food(pond, koi) {
+            let pellet = pond.pellets[food]
+            let near   = hypot(pellet.x - koi.x, pellet.y - koi.y)
+            set want.x += ((pellet.x - koi.x) / (near + 0.01)) * 2.2
+            set want.y += ((pellet.y - koi.y) / (near + 0.01)) * 2.2
+            if near < (8.0 * pond.size) {
+                mut pond.pellets.remove_at(food)
+                set pond.fish[k].fed = pond.now
+                eaten(mut session, mut pond, pellet)
+            }
+            true
+        } else {
+            // round the pond's middle, as a shoal
+            let dx    = koi.x - (pond.w / 2.0)
+            let dy    = koi.y - (pond.h / 2.0)
+            let reach = hypot(dx, dy) + 0.01
+            let pull  = (orbit(pond) - reach) * 0.03
+            set want.x += (0.0 - (dy / reach)) + ((dx / reach) * pull)
+            set want.y += (dx / reach) + ((dy / reach) * pull)
+            false
+        }
+        school(pond, k, rush, &mut want)
+        edges(pond, koi, &mut want)
+        steer(&mut pond.fish[k], want, rush, pond, dt)
+    }
+}
+
+struct Want { x: f64, y: f64 }
+
+// the pellet nearest koi that has fallen in, if any has
+fn nearest_food(pond: *Pond, koi: Koi) -> ?int {
+    let mut best: ?int = none
+    let mut near       = 1.0e9
+    for i, pellet in pond.pellets {
+        if pellet.born > pond.now then continue
+        let distance = hypot(pellet.x - koi.x, pellet.y - koi.y)
+        if distance < near {
+            set near = distance
+            set best = some(i)
+        }
+    }
+    return best
+}
+
+// a small ring where a pellet was eaten
+fn eaten(session: *mut mem::Allocator, pond: *mut Pond, pellet: Pellet) {
+    add_ring(mut session, mut pond, Ring(x = pellet.x, y = pellet.y, born = pond.now, strong = 0.45))
+}
+
+// apart from the others when close; with their heading otherwise, unless rushing to food
+fn school(pond: *Pond, k: int, rush: bool, want: *mut Want) {
+    let koi  = pond.fish[k]
+    let room = if rush then 12.0 else 17.0
+    for i, other in pond.fish {
+        if i == k then continue
+        let dx       = koi.x - other.x
+        let dy       = koi.y - other.y
+        let distance = hypot(dx, dy) + 0.01
+        if distance < room {
+            let push = if rush then 0.07 else 0.22
+            set want.x += (dx / distance) * (room - distance) * push
+            set want.y += (dy / distance) * (room - distance) * push
+        } else if (distance < 50.0) and not rush {
+            set want.x += cos(other.heading) * 0.06
+            set want.y += sin(other.heading) * 0.06
+        }
+    }
+}
+
+fn edges(pond: *Pond, koi: Koi, want: *mut Want) {
+    let edge = 16.0 * pond.size
+    set want.x += (max(0.0, edge - koi.x) - max(0.0, koi.x - (pond.w - edge))) * 0.2
+    set want.y += (max(0.0, edge - koi.y) - max(0.0, koi.y - (pond.h - edge))) * 0.2
+}
+
+fn steer(koi: *mut Koi, want: Want, rush: bool, pond: *Pond, dt: f64) {
+    let off = {
+        let mut off = atan2(want.y, want.x) - koi.heading
+        while off > math::PI {
+            set off -= math::PI * 2.0
+        }
+        while off < (0.0 - math::PI) {
+            set off += math::PI * 2.0
+        }
+        off
+    }
+    let most    = if rush then 6.5 else 1.5
+    let turning = clamp(off * (if rush then 6.0 else 3.5), 0.0 - most, most)
+    set koi.turn    += (turning - koi.turn) * min(1.0, dt * 7.0)
+    set koi.heading += koi.turn * dt
+    let pace = if rush {
+        78.0 + (fmod(koi.seed, 7.0) * 3.0)
+    } else if (pond.now - koi.fed) < 1.0 {
+        26.0
+    } else {
+        15.0 + fmod(koi.seed, 5.0)
+    }
+    set koi.speed += (pace - koi.speed) * min(1.0, dt * (if rush then 5.0 else 1.6))
+    // a small pond's small fish swim as far in their own lengths
+    set koi.x    += cos(koi.heading) * koi.speed * pond.size * dt
+    set koi.y    += sin(koi.heading) * koi.speed * pond.size * dt
+    set koi.beat += dt * (3.5 + (koi.speed * 0.2))
+}
+
+// ---- the picture ----
+
+// The floor with its bands of light and stones, the fish's shadows, the food, the fish, then the rings on top.
+fn paint(pixels: *mut Pixels, pond: *Pond) {
+    let now = pond.now
+    for y in 0..pixels.h {
+        for x in 0..pixels.w {
+            let out   = hypot(f64(x) - (pond.w / 2.0), f64(y) - (pond.h / 2.0)) / (pond.w * 0.72)
+            let light = sin((f64(x) * 0.11) + (sin((f64(y) * 0.07) + (now * 0.5)) * 2.2) + (now * 0.35)) +
+                sin((f64(y) * 0.13) - (sin((f64(x) * 0.06) - (now * 0.4)) * 2.4) - (now * 0.3))
+            let deep = tui::blend(WATER, DEEP, min(1.0, out * out * 1.5))
+            set pixels.colors[x + (y * pixels.w)] = if light > 1.25 {
+                tui::blend(deep, LIGHT, (light - 1.25) * 0.5)
+            } else {
+                deep
+            }
+        }
+    }
+    for stone in STONES {
+        let x = (stone.x * pond.w) / 180.0
+        let y = (stone.y * pond.h) / 180.0
+        disc(mut pixels, x, y, stone.radius, tui::hex_rgb(0x141A52), 0.8)
+        disc(mut pixels, x - 1.5, y - 1.5, stone.radius * 0.6, tui::hex_rgb(0x1B2466), 0.6)
+    }
+    for koi in pond.fish {
+        draw_koi(mut pixels, sized(koi, pond.size), shadow = true)
+    }
+    for pellet in pond.pellets {
+        if pellet.born <= now {
+            disc(mut pixels, pellet.x, pellet.y, 1.1, FOOD, 1.0)
+        }
+    }
+    for koi in pond.fish {
+        draw_koi(mut pixels, sized(koi, pond.size), shadow = false)
+    }
+    for ring in pond.rings {
+        draw_ring(mut pixels, ring, now)
+    }
+}
+
+// koi as drawn in a pond of that size: the fish are made for one about 150 pixels across
+fn sized(koi: Koi, size: f64) -> Koi {
+    let mut drawn = koi
+    set drawn.long = koi.long * size
+    return drawn
+}
+
+// A fish's half width at a share of the way down its body.
+fn girth(share: f64, long: f64) -> f64 {
+    let head  = sqrt(min(1.0, share / 0.16))
+    let taper = if share < 0.3 then 1.0 else max(0.12, 1.0 - (pow((share - 0.3) / 0.7, 1.25) * 0.9))
+    return long * 0.115 * head * taper
+}
+
+// Smooth noise along a fish, for its patches: about 0 to 1.
+fn patches(seed: f64, along: f64, side: f64) -> f64 {
+    let wave = sin((along * 0.42) + (seed * 7.1)) + sin((along * 0.19) + (side * 0.9) + (seed * 3.3))
+    return (wave * 0.5) + (0.35 * sin((side * 1.3) + (seed * 5.0) + (along * 0.11)))
+}
+
+// The spine from the nose back, half a pixel a step: it bends into a turn, and a wave runs down it to the tail.
+// Across it, the body as wide as girth says; the pectoral fins a quarter down, the eyes near the nose, the tail fan
+// at the end. A shadow is the same shape, dark and faint, a little down and right.
+fn draw_koi(pixels: *mut Pixels, koi: Koi, shadow: bool) {
+    let steps = int(ceil(koi.long * 2.0))
+    let lift  = if shadow then 5.0 else 0.0
+    let mut x         = koi.x
+    let mut y         = koi.y
+    let mut fins_done = shadow
+    for i in 0..(steps + 1) {
+        let share  = f64(i) / f64(steps)
+        let wave   = sin(koi.beat - (share * 5.2)) * 0.9 * pow(share, 1.4)
+        let local  = koi.heading + math::PI + (wave * 0.55) - (koi.turn * 0.16 * share)
+        let normal = Want(x = 0.0 - sin(local), y = cos(local))
+        let half   = girth(share, koi.long)
+        if not fins_done and (share >= 0.24) {
+            set fins_done = true
+            fins(mut pixels, koi, x, y, local, normal, half)
+        }
+        let mut side = 0.0 - half
+        while side <= half {
+            let body_x = x + (normal.x * side) + lift
+            let body_y = y + (normal.y * side) + lift
+            if shadow {
+                dot(mut pixels, body_x, body_y, SHADOW, 0.16)
+            } else {
+                let edge  = 1.0 - (abs(side) / (half + 0.01))
+                let color = if patches(koi.seed, share * koi.long, side) > 0.42 then koi.patch else koi.base
+                // rounder in the middle than at its sides
+                let shaded = tui::blend(
+                    tui::blend(color, tui::hex_rgb(0x1B1030), (1.0 - min(1.0, edge * 2.2)) * 0.5),
+                    WHITEST,
+                    max(0.0, edge - 0.6) * 0.3,
+                )
+                dot(mut pixels, body_x, body_y, shaded, min(1.0, 0.55 + (edge * 2.0)))
+            }
+            set side += 0.5
+        }
+        if not shadow and (abs(share - 0.07) < (0.5 / f64(steps))) {
+            dot(mut pixels, x + (normal.x * half * 0.8), y + (normal.y * half * 0.8), INK, 1.0)
+            dot(mut pixels, x - (normal.x * half * 0.8), y - (normal.y * half * 0.8), INK, 1.0)
+        }
+        set x += cos(local) * 0.5
+        set y += sin(local) * 0.5
+        if i == steps {
+            tail(mut pixels, koi, x, y, local, normal, lift, shadow)
+        }
+    }
+}
+
+// the pectoral fins, spread to each side
+fn fins(pixels: *mut Pixels, koi: Koi, x: f64, y: f64, local: f64, normal: Want, half: f64) {
+    let length = koi.long * 0.2
+    for side in [-1.0, 1.0] {
+        let spread = 0.7 + (0.25 * sin((koi.beat * 0.5) + side))
+        let mut reach = 0.0
+        while reach < length {
+            let fx = x + (normal.x * side * (half + (reach * spread))) + (cos(local) * reach * 0.75)
+            let fy = y + (normal.y * side * (half + (reach * spread))) + (sin(local) * reach * 0.75)
+            disc(mut pixels, fx, fy, 1.5 - (reach / length), tui::blend(koi.base, WHITEST, 0.35), 0.4)
+            set reach += 0.5
+        }
+    }
+}
+
+// the tail fin: a forked fan that follows the last of the wave
+fn tail(pixels: *mut Pixels, koi: Koi, x: f64, y: f64, local: f64, normal: Want, lift: f64, shadow: bool) {
+    let fan     = koi.long * 0.3
+    let sway_by = sin(koi.beat - 5.6) * 0.35
+    let color   = if shadow then SHADOW else tui::blend(koi.base, WHITEST, 0.45)
+    let alpha   = if shadow then 0.14   else 0.5
+    let mut reach = 0.0
+    while reach < fan {
+        let spread = (reach / fan) * koi.long * 0.16
+        let mut side = 0.0 - spread
+        while side <= spread {
+            let fork = abs(side) / (spread + 0.5)
+            if not ((reach > (fan * 0.6)) and (fork < (((reach / fan) - 0.6) * 1.6))) {
+                let sway = reach * sway_by
+                let fx   = x + (cos(local) * reach) + (normal.x * (side + sway)) + lift
+                let fy   = y + (sin(local) * reach) + (normal.y * (side + sway)) + lift
+                dot(mut pixels, fx, fy, color, alpha)
+            }
+            set side += 0.5
+        }
+        set reach += 0.5
+    }
+}
+
+// a ring of foam spreading and fading, with a dark trough just inside it
+fn draw_ring(pixels: *mut Pixels, ring: Ring, now: f64) {
+    let age = now - ring.born
+    if (age < 0.0) or (age > RING_LIFE) then return
+    let radius = 3.0 + (age * 46.0)
+    let fade   = pow(1.0 - (age / RING_LIFE), 1.5) * ring.strong
+    let count  = int(ceil(radius * 7.0))
+    for i in 0..count {
+        let angle = (f64(i) / f64(count)) * math::PI * 2.0
+        dot(mut pixels, ring.x + (cos(angle) * radius), ring.y + (sin(angle) * radius), FOAM, fade * 0.75)
+        dot(
+            mut pixels,
+            ring.x + (cos(angle) * (radius - 1.4)),
+            ring.y + (sin(angle) * (radius - 1.4)),
+            SHADOW,
+            fade * 0.3,
+        )
+    }
+}
+
+// the pixel at x, y blended toward color by alpha; off the picture it does nothing
+fn dot(pixels: *mut Pixels, x: f64, y: f64, color: u32, alpha: f64) {
+    let column = int(floor(x))
+    let row    = int(floor(y))
+    if (column < 0) or (row < 0) or (column >= pixels.w) or (row >= pixels.h) then return
+    let at                = column + (row * pixels.w)
+    set pixels.colors[at] = tui::blend(pixels.colors[at], color, alpha)
+}
+
+fn disc(pixels: *mut Pixels, cx: f64, cy: f64, radius: f64, color: u32, alpha: f64) {
+    let reach = int(ceil(radius))
+    for dy in (0 - reach)..(reach + 1) {
+        for dx in (0 - reach)..(reach + 1) {
+            if (f64((dx * dx) + (dy * dy))) <= (radius * radius) {
+                dot(mut pixels, cx + f64(dx), cy + f64(dy), color, alpha)
+            }
+        }
+    }
+}

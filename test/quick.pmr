@@ -1,0 +1,1012 @@
+// The fast suite as one program: every test/ok program, test/err file, test/project* directory and
+// pomar fmt check, plus pomar test and pomar api on their samples. The err and fmt checks run the
+// compiler's front end in this process; the ok and project tests build with pomar, in JOBS processes: the
+// driver starts JOBS copies of itself, and copy i takes every JOBS-th program from the i-th on. (A thread
+// cannot do it: building runs a child, which allocates, and a worker thread may not.)
+// test/quick.sh builds and runs it. POMAR, FLAGS and RUN as in test/run.sh; JOBS is the number of copies.
+// The first failed test ends the run; test/run.sh reports them all.
+//
+// A test's rules, as test/one.sh had them:
+//   ok FILE      builds, runs and prints its .out (<name>.<os>.out on that OS); with <name>.aborts it
+//                must exit nonzero, print its .out and every nonblank line of <name>.stderr
+//   err FILE     fails to compile with every "// error: text" it lists, and none of its "// no error: text"; "// error once: text" shows exactly once
+//   fmt FILE     pomar fmt formats the file to a fixed point
+//   fmtin FILE   pomar fmt formats x.input to x.pmr
+//   project DIR  pomar build DIR runs and prints DIR/expected.out
+// <name>.skip lists, one per line, the OSes and runners (wine) the test does not run on; a project's is DIR/skip.
+import "std/os"
+import "std/process"
+import "std/thread"
+import "std/build"
+import "std/path"
+import "../tools/pomarc/pomarc"
+
+struct Config {
+    pomar: Str,          // the compiler
+    flags: Array[Str],   // FLAGS, split on spaces: extra build flags
+    run:   Array[Str],   // RUN, split on spaces: runs the programs (wine)
+    tos:   Str,          // the OS the programs are built for
+    skips: Array[Str],   // a .skip line among these skips the test
+    tmp:   Str,          // the programs and their output go here
+}
+enum JobKind   { Ok, Project, Err, Fmt, FmtIn }                                   // ok and project run in the copies, the rest in the first process
+struct Job     { kind: JobKind, path: Str }
+struct Verdict { status: Status, text: Str, path: Str, built: f64, ran: f64 }     // text: what went wrong; seconds building and running
+struct Counts  { passed: int, failed: int, skipped: int, built: f64, ran: f64 }   // built, ran: seconds over all copies
+
+enum Status { Pass, Fail, Skip }
+
+fn word(status: Status) -> Str {
+    return if status as Status.{
+        Pass => "pass"
+        Fail => "fail"
+        Skip => "skip"
+    }
+}
+
+fn Status.parse(word: Str) -> ?Status {
+    return if word == {
+        "pass" => some(Status.Pass)
+        "fail" => some(Status.Fail)
+        "skip" => some(Status.Skip)
+        else   => none
+    }
+}
+
+// A copy of the driver: it runs the programs whose place in the list is index modulo count, and leaves its
+// verdicts in tmp for the process that started it.
+struct Shard { index: int, count: int, tmp: Str }
+
+// QUICK_SHARD="index count" and QUICK_TMP, which the first process sets for its copies; none in that process.
+fn Shard.from_env(allocator: *mut mem::Allocator) -> ?Shard {
+    let numbers = os::getenv(mut allocator, "QUICK_SHARD") orelse return
+    let tmp     = os::getenv(mut allocator, "QUICK_TMP")   orelse return
+    let cut     = numbers.split_once(" ")                  orelse return
+    return some(Shard(
+        index = cut.before.parse_int() orelse return,
+        count = cut.after.parse_int() orelse return,
+        tmp   = tmp,
+    ))
+}
+
+fn verdicts_path(allocator: *mut mem::Allocator, tmp: Str, index: int) -> Str {
+    return fmt(mut allocator, "${tmp}/shard-${index}.verdicts")
+}
+
+// One verdict as a copy writes it: a line "status built ran text_bytes timed", then the text.
+fn record(allocator: *mut mem::Allocator, verdict: *Verdict) -> Str {
+    let timed = if verdict.path.len() > 0 then 1 else 0
+    return fmt(
+        mut allocator,
+        "${verdict.status.word()} ${Fixed.from(verdict.built, 3)} ${Fixed.from(verdict.ran, 3)} ${verdict.text.len()} ${timed}\n${verdict.text}",
+    )
+}
+
+// The verdicts in a copy's file, in the order it wrote them; a record cut short ends the list. path is "timed"
+// for a verdict that had one: the first process knows the job, and so the path.
+fn read_verdicts(allocator: *mut mem::Allocator, records: Str) -> Array[Verdict] {
+    let mut out  = Array[Verdict].with_cap(mut allocator, line_cap(records))
+    let mut rest = records
+    loop {
+        let cut    = rest.split_once("\n") orelse break
+        let fields = cut.before.split_collect(mut allocator, " ")
+        if fields.len() != 5 then break
+        let status = Status.parse(fields[0]) orelse break
+        let length = fields[3].parse_int()   orelse break
+        if length > cut.after.len() then break
+        mut out.push(mut allocator, Verdict(
+            status = status,
+            text   = cut.after.slice(0, length),
+            path   = if fields[4] == "1" then "timed" else "",
+            built  = fields[1].parse_float() orelse 0.0,
+            ran    = fields[2].parse_float() orelse 0.0,
+        ))
+        set rest = cut.after.slice(length, cut.after.len())
+    }
+    return out
+}
+
+// one more than the newlines in s: room for its lines
+fn line_cap(source: Str) -> int {
+    let mut cap = 1
+    for byte in source.as_bytes() {
+        if byte == 10 {
+            set cap += 1
+        }
+    }
+    return cap
+}
+
+// text built from pieces: a String has the capacity it was made with, this does not
+struct Text { allocator: *mut mem::Allocator, parts: Array[Str] }
+fn Text.with(allocator: *mut mem::Allocator, capacity: int) -> Text {
+    return Text(allocator = allocator, parts = Array[Str].with_cap(mut allocator, capacity))
+}
+fn add(builder: *mut Text, part: Str) { mut builder.parts.push(mut builder.allocator, part) }
+fn text(allocator: *mut mem::Allocator, builder: *Text) -> Str {
+    return join(builder.parts, mut allocator, "")
+}
+
+fn words(allocator: *mut mem::Allocator, source: Str) -> Array[Str] {
+    let mut out = Array[Str].with_cap(mut allocator, source.len() + 1)
+    for w in source.split(" ") {
+        if w.len() > 0 {
+            mut out.push(mut allocator, w)
+        }
+    }
+    return out
+}
+
+fn read(allocator: *mut mem::Allocator, file_path: Str) -> Str {
+    return os::read_text(mut allocator, file_path) orelse ""
+}
+
+// the lines of s that are not blank
+fn nonblank(allocator: *mut mem::Allocator, source: Str) -> Array[Str] {
+    let mut out = Array[Str].with_cap(mut allocator, line_cap(source))
+    for line in source.split("\n") {
+        if line.trim().len() > 0 {
+            mut out.push(mut allocator, line)
+        }
+    }
+    return out
+}
+
+// the lines of s, without the empty one a final newline splits off
+fn split_lines(allocator: *mut mem::Allocator, source: Str) -> Array[Str] {
+    let mut parts = source.split_collect(mut allocator, "\n")
+    if (parts.len() > 0) and (parts[parts.len() - 1].len() == 0) {
+        mut parts.pop()
+    }
+    return parts
+}
+
+// the first n lines of s, each after prefix
+fn head(
+    allocator: *mut mem::Allocator,
+    source:    Str,
+    limit:     int,
+    prefix:    Str,
+) -> Str {
+    let mut out = Text.with(mut allocator, 3 * limit + 1)
+    for k, line in split_lines(mut allocator, source) {
+        if k >= limit then break
+        add(&mut out, prefix)
+        add(&mut out, line)
+        add(&mut out, "\n")
+    }
+    return text(mut allocator, &out)
+}
+
+fn indented(allocator: *mut mem::Allocator, source: Str, width: int) -> Str {
+    return head(mut allocator, source, width, "    ")
+}
+
+// whether a .skip file beside the test names this OS or runner
+fn skipped(
+    allocator: *mut mem::Allocator,
+    cfg:       *Config,
+    skip_file: Str,
+) -> bool {
+    if not os::is_file(skip_file) then return false
+    for line in read(mut allocator, skip_file).split("\n") {
+        for skip_entry in cfg.skips { if line == skip_entry then return true }
+    }
+    return false
+}
+
+fn exe_name(allocator: *mut mem::Allocator, cfg: *Config, name: Str) -> Str {
+    return fmt(mut allocator, "${cfg.tmp}/${name}${if cfg.tos == "windows" then ".exe" else ""}")
+}
+
+// pomar build f [flags] -o out: the build's stderr, or none when it built
+#alloc fn compile(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    file:             Str,
+    out:              Str,
+) -> ?Str {
+    let mut command = process::Cmd(mut allocator, cfg.pomar, ["build", file, "--quiet"])
+    for flag in cfg.flags { process::arg(&mut command, mut allocator, flag) }
+    // a test's own build flags sit beside it, test/ok/name.flags, as test/one.sh reads them
+    let own_flags = read(mut allocator, fmt(mut allocator, "${file.trim_suffix(".pmr")}.flags"))
+    for flag in words(mut allocator, own_flags.trim()) {
+        process::arg(&mut command, mut allocator, flag)
+    }
+    process::arg(&mut command, mut allocator, "-o")
+    process::arg(&mut command, mut allocator, out)
+    let r = #alloc process::Output.capture(mut allocator, mut stderr_allocator, command) orelse {
+        return fmt(mut allocator, "cannot start ${cfg.pomar}")
+    }
+    if r.status.success() then return none
+    return Str.from_bytes(r.stderr)
+}
+
+// runs a built program, through RUN when set; merged: its stderr with its stdout, as 2>&1 has it
+// Why launching a test or reading its output failed.
+fn capture_reason(failure: process::CaptureError) -> Str {
+    if failure as process::CaptureError.{
+        OpFailed    => return failure.op
+        SpawnFailed => return failure.reason
+        else        => return "no such program"
+    }
+}
+
+#alloc fn execute(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    exe:              Str,
+    merged:           bool,
+) -> process::Output | process::CaptureError {
+    let mut command = process::Cmd.program(mut allocator, exe)
+    if cfg.run.len() > 0 {
+        set command = process::Cmd.program(mut allocator, cfg.run[0])
+        for i in 1..cfg.run.len() { process::arg(&mut command, mut allocator, cfg.run[i]) }
+        process::arg(&mut command, mut allocator, exe)
+    }
+    if merged {
+        set command.stderr = process::Stdio.Stdout
+    }
+    let result = #alloc process::Output.capture(mut allocator, mut stderr_allocator, command)
+    // Each worker only needs its executable until the child finishes.
+    let _ = os::remove_file(exe)
+    return result
+}
+
+// diff's first 20 lines for two texts, written to files beside the program
+#alloc fn diff(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    name:             Str,
+    want:             Str,
+    got:              Str,
+) -> Str {
+    let a = fmt(mut allocator, "${cfg.tmp}/${name}.want")
+    let b = fmt(mut allocator, "${cfg.tmp}/${name}.got")
+    let _ = os::write_file(a, want)
+    let _ = os::write_file(b, got)
+    let r = #alloc process::Output.capture(
+        mut allocator,
+        mut stderr_allocator,
+        process::Cmd(mut allocator, "diff", [a, b]),
+    ) orelse return ""
+    return head(mut allocator, Str.from_bytes(r.stdout), 20, "")
+}
+
+fn fail          (text: Str) -> Verdict { return Verdict(status = Status.Fail, text = text, path = "", built = 0.0, ran = 0.0) }
+fn Verdict.passed()          -> Verdict { return Verdict(status = Status.Pass, text = "", path = "", built = 0.0, ran = 0.0) }
+fn Verdict.skip  ()          -> Verdict { return Verdict(status = Status.Skip, text = "", path = "", built = 0.0, ran = 0.0) }
+
+// ---- the tests that build a program: in the copies of the driver ----
+
+#alloc fn Verdict.ok_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    file:             Str,
+) -> Verdict {
+    let name = path::stem(file)
+    if skipped(mut allocator, cfg, fmt(mut allocator, "test/ok/${name}.skip")) {
+        return Verdict.skip()
+    }
+    let exp = if os::is_file(fmt(mut allocator, "test/ok/${name}.${cfg.tos}.out")) {
+        fmt(mut allocator, "test/ok/${name}.${cfg.tos}.out")
+    } else {
+        fmt(mut allocator, "test/ok/${name}.out")
+    }
+    let exe        = exe_name(mut allocator, cfg, fmt(mut allocator, "ok-${name}"))
+    let start_time = os::now()
+    if let err = #alloc compile(mut allocator, mut stderr_allocator, cfg, file, exe) {
+        return fail(
+            fmt(
+                mut allocator,
+                "FAIL ${file}: does not compile\n${indented(mut allocator, err, 20)}",
+            ),
+        )
+    }
+    let end_time = os::now()
+    let aborts   = os::is_file(fmt(mut allocator, "test/ok/${name}.aborts"))
+    let r        = #alloc execute(mut allocator, mut stderr_allocator, cfg, exe, not aborts) orelse err {
+        return fail(fmt(mut allocator, "FAIL ${file}: cannot run ${exe}: ${capture_reason(err)}\n"))
+    }
+    let outcome = {
+        let mut verdict = Verdict.passed()
+        set verdict.path  = file
+        set verdict.built = end_time - start_time
+        set verdict.ran   = os::now() - end_time
+        verdict
+    }
+    let out = Str.from_bytes(r.stdout)
+    let err = Str.from_bytes(r.stderr)
+    if not aborts {
+        if not r.status.success() then return fail(fmt(mut allocator, "FAIL ${file}: exited ${r.status.code}\n${out}"))
+        let got = out   // stdout and stderr in one stream
+        if os::is_file(exp) {
+            let want = read(mut allocator, exp)
+            if want != got {
+                return fail(
+                    fmt(
+                        mut allocator,
+                        "FAIL ${file}: output differs\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, name, want, got)}",
+                    ),
+                )
+            }
+        }
+        return outcome
+    }
+    if r.status.success() then return fail(fmt(mut allocator, "FAIL ${file}: should abort but exited 0\n"))
+    if os::is_file(exp) {
+        let want = read(mut allocator, exp)
+        if want != out {
+            return fail(
+                fmt(
+                    mut allocator,
+                    "FAIL ${file}: stdout differs\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, name, want, out)}",
+                ),
+            )
+        }
+    }
+    let mut out = Text.with(
+        mut allocator,
+        2 * line_cap(read(mut allocator, fmt(mut allocator, "test/ok/${name}.stderr"))) + 1,
+    )
+    if os::is_file(fmt(mut allocator, "test/ok/${name}.stderr")) {
+        for want in nonblank(
+            mut allocator,
+            read(mut allocator, fmt(mut allocator, "test/ok/${name}.stderr")),
+        ) {
+            if not err.contains(want) {
+                add(&mut out, fmt(mut allocator, "FAIL ${file}: stderr lacks: ${want}\n"))
+                add(&mut out, indented(mut allocator, err, 5))
+            }
+        }
+    }
+    if out.parts.len() > 0 then return fail(text(mut allocator, &out))
+    return outcome
+}
+
+#alloc fn Verdict.project_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    dir:              Str,
+) -> Verdict {
+    let name = path::base(dir)
+    if skipped(mut allocator, cfg, fmt(mut allocator, "${dir}/skip")) {
+        return Verdict.skip()
+    }
+    let exp = if os::is_file(fmt(mut allocator, "${dir}/expected.${cfg.tos}.out")) {
+        fmt(mut allocator, "${dir}/expected.${cfg.tos}.out")
+    } else {
+        fmt(mut allocator, "${dir}/expected.out")
+    }
+    let exe        = exe_name(mut allocator, cfg, fmt(mut allocator, "project-${name}"))
+    let start_time = os::now()
+    if let err = #alloc compile(mut allocator, mut stderr_allocator, cfg, dir, exe) {
+        return fail(fmt(mut allocator, "FAIL ${dir}\n${err}"))
+    }
+    let end_time = os::now()
+    let r        = #alloc execute(mut allocator, mut stderr_allocator, cfg, exe, merged = false) orelse err {
+        return fail(fmt(mut allocator, "FAIL ${dir}: cannot run ${exe}: ${capture_reason(err)}\n"))
+    }
+    let got  = Str.from_bytes(r.stdout)
+    let want = read(mut allocator, exp)
+    if want != got {
+        return fail(
+            fmt(
+                mut allocator,
+                "FAIL ${dir}\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, name, want, got)}",
+            ),
+        )
+    }
+    let mut verdict = Verdict.passed()
+    set verdict.path  = dir
+    set verdict.built = end_time - start_time
+    set verdict.ran   = os::now() - end_time
+    return verdict
+}
+
+#alloc fn Verdict.run_job(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    job:              Job,
+) -> Verdict {
+    return if job.kind as JobKind.{
+        Ok      => #alloc Verdict.ok_test(mut allocator, mut stderr_allocator, cfg, job.path)
+        Project => #alloc Verdict.project_test(mut allocator, mut stderr_allocator, cfg, job.path)
+        else    => fail(fmt(mut allocator, "unknown job ${int(job.kind)} ${job.path}\n"))
+    }
+}
+
+// ---- the tests on the front end: in the first process, through the library ----
+
+// the diagnostics of the loaded program, as pomar check prints them
+fn diagnostics(allocator: *mut mem::Allocator) -> Str {
+    let mut out = Text.with(mut allocator, 4 * pomarc::diag_count() + 1)
+    for i in 0..pomarc::diag_count() {
+        let diag = pomarc::Diag(i)
+        if let span = diag.span {
+            let text = span.file.text()
+            let mut line  = 1
+            let mut start = 0
+            for k in 0..span.off {
+                if text.as_bytes()[k] == 10 {
+                    set line += 1
+                    set start = k + 1
+                }
+            }
+            add(&mut out, fmt(mut allocator, "${span.file.path()}:${line}:${span.off - start + 1}: "))
+        } else {
+            add(&mut out, ":1:1: ")   // no place: no path, line 1, column 1
+        }
+        add(&mut out, if diag.kind as pomarc::DiagKind.{
+            Error   => "error: "
+            Note    => "note: "
+            Warning => "warning: "
+        })
+        add(&mut out, pomarc::diag_msg(i))
+        add(&mut out, "\n")
+    }
+    return text(mut allocator, &out)
+}
+
+// "// error: text" and "// no error: text" of an err test
+fn marked(allocator: *mut mem::Allocator, src: Str, mark: Str) -> Array[Str] {
+    let mut out = Array[Str].with_cap(mut allocator, line_cap(src))
+    for line in src.split("\n") {
+        if let position = line.index_of(mark) {
+            mut out.push(mut allocator, line.slice(position + mark.len(), line.len()))
+        }
+    }
+    return out
+}
+
+fn Verdict.err(
+    allocator: *mut mem::Allocator,
+    file:      Str,
+    errors:    Str,
+    src:       Str,
+) -> Verdict {
+    let mut out = Text.with(mut allocator, 2 * line_cap(src) + 1)
+    for want in marked(mut allocator, src, "// error: ") {
+        if not errors.contains(want) {
+            add(&mut out, fmt(mut allocator, "FAIL ${file}: missing error: ${want}\n"))
+            add(&mut out, indented(mut allocator, errors, 10))
+            return fail(text(mut allocator, &out))
+        }
+    }
+    for once in marked(mut allocator, src, "// error once: ") {
+        let mut seen = -1
+        for _ in errors.split(once) { set seen += 1 }
+        if seen != 1 {
+            add(&mut out, fmt(mut allocator, "FAIL ${file}: not exactly once: ${once}\n"))
+            add(&mut out, indented(mut allocator, errors, 10))
+            return fail(text(mut allocator, &out))
+        }
+    }
+    for not_wanted in marked(mut allocator, src, "// no error: ") {
+        if errors.contains(not_wanted) {
+            add(&mut out, fmt(mut allocator, "FAIL ${file}: unwanted error: ${not_wanted}\n"))
+            add(&mut out, indented(mut allocator, errors, 10))
+            return fail(text(mut allocator, &out))
+        }
+    }
+    return Verdict.passed()
+}
+
+#alloc fn Verdict.err_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    file:             Str,
+) -> Verdict {
+    let name = path::stem(file)
+    if skipped(mut allocator, cfg, fmt(mut allocator, "test/err/${name}.skip")) {
+        return Verdict.skip()
+    }
+    let src = read(mut allocator, file)
+    pomarc::set_import_dir("")
+    let mut node = pomarc::load(file)
+    set node += pomarc::check()
+    if node > 0 {
+        let r = Verdict.err(
+            mut allocator,
+            file,
+            diagnostics(mut allocator),
+            src,
+        )
+        if r.status == Status.Pass then return r
+    }
+    // the front end found nothing, or not what the test expects: pomar check decides, it knows
+    // the errors main.c adds
+    let output = #alloc process::Output.capture(
+        mut allocator,
+        mut stderr_allocator,
+        process::Cmd(mut allocator, cfg.pomar, ["check", file, "--quiet"]),
+    ) orelse {
+        return fail(fmt(mut allocator, "FAIL ${file}: cannot start ${cfg.pomar}\n"))
+    }
+    if output.status.success() then return fail(fmt(mut allocator, "FAIL ${file}: compiled but should not\n"))
+    return Verdict.err(mut allocator, file, Str.from_bytes(output.stderr), src)
+}
+
+fn Verdict.fmt_test(allocator: *mut mem::Allocator, file: Str) -> Verdict {
+    let src   = read(mut allocator, file)
+    let once  = pomarc::fmt(src) orelse return fail(fmt(mut allocator, "FAIL pomar fmt ${file}\n"))
+    let again = pomarc::fmt(once) orelse return fail(
+        fmt(mut allocator, "FAIL pomar fmt ${file}: the formatted text does not parse\n"),
+    )
+    if again != once then return fail(fmt(mut allocator, "FAIL pomar fmt ${file}: a second run changes it\n"))
+    return Verdict.passed()
+}
+
+#alloc fn Verdict.fmtin_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    file:             Str,
+) -> Verdict {
+    let want_file = fmt(mut allocator, "${file.slice(0, file.len() - 6)}.pmr")
+    let want      = read(mut allocator, want_file)
+    let got       = pomarc::fmt(read(mut allocator, file)) orelse return fail(
+        fmt(mut allocator, "FAIL pomar fmt ${file}: does not parse\n"),
+    )
+    if got != want {
+        return fail(
+            fmt(
+                mut allocator,
+                "FAIL pomar fmt ${file}\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, path::base(file), want, got)}",
+            ),
+        )
+    }
+    return Verdict.passed()
+}
+
+#alloc fn Verdict.lib_job(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    job:              Job,
+) -> Verdict {
+    return if job.kind as JobKind.{
+        Err   => #alloc Verdict.err_test(mut allocator, mut stderr_allocator, cfg, job.path)
+        Fmt   => Verdict.fmt_test(mut allocator, job.path)
+        FmtIn => #alloc Verdict.fmtin_test(mut allocator, mut stderr_allocator, cfg, job.path)
+        else  => fail(fmt(mut allocator, "unknown job ${int(job.kind)} ${job.path}\n"))
+    }
+}
+
+// ---- pomar test and pomar api on their samples ----
+
+// pomar test's report with what varies taken out: the times and the call chain lines; the run lines add nothing to compare
+fn report(allocator: *mut mem::Allocator, output: process::Output) -> Str {
+    let all = Str.from_bytes(output.stdout)
+    let mut out = Text.with(mut allocator, 2 * line_cap(all) + 1)
+    for line in split_lines(mut allocator, all) {
+        if line.starts_with("      at ") or line.starts_with("run   ") then continue
+        let mut keep = line
+        if let position = line.index_of("  (") {
+            if line.ends_with("s)") {
+                set keep = line.slice(0, position)
+            }
+        }
+        add(&mut out, keep)
+        add(&mut out, "\n")
+    }
+    add(&mut out, fmt(mut allocator, "exit ${output.status.code}\n"))
+    return text(mut allocator, &out)
+}
+
+#alloc fn Verdict.pomar_test(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+    label:            Str,
+    args:             []Str,
+    expected:         Str,
+) -> Verdict {
+    let mut command = process::Cmd(mut allocator, cfg.pomar, ["test"])
+    for argument in args { process::arg(&mut command, mut allocator, argument) }
+    for argument in cfg.flags { process::arg(&mut command, mut allocator, argument) }
+    set command.stderr = process::Stdio.Stdout
+    let output         = #alloc process::Output.capture(mut allocator, mut stderr_allocator, command) orelse {
+        return fail(fmt(mut allocator, "FAIL pomar test ${label}: cannot start ${cfg.pomar}\n"))
+    }
+    let got  = report(mut allocator, output)
+    let want = fmt(mut allocator, "${read(mut allocator, expected)}exit 1\n")
+    if got != want {
+        return fail(
+            fmt(
+                mut allocator,
+                "FAIL pomar test ${label}\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, "pomar-test", want, got)}",
+            ),
+        )
+    }
+    return Verdict.passed()
+}
+
+#alloc fn Verdict.pomar_api(
+    allocator:        *mut mem::Allocator,
+    stderr_allocator: *mut mem::Allocator,
+    cfg:              *Config,
+) -> Verdict {
+    let mut got = Text.with(mut allocator, 16)
+    for args in [
+        ["api", "test/lint/api_sample.pmr"],
+        ["api", "test/lint/api_sample", "first"],
+        ["api", "test/lint/api_sample", "hidden"],
+        ["api", "test/lint/api_sample", "Point"],
+        ["api", "test/lint/api_sample", "Point.at"],
+        ["api", "test/lint/api_sample", "--takes", "Handle"],
+        ["api", "test/lint/api_dir", "Shape"],
+        ["api", "test/lint/api_dir", "--takes", "shape::Shape"],
+    ] {
+        let output = #alloc process::Output.capture(
+            mut allocator,
+            mut stderr_allocator,
+            process::Cmd(mut allocator, cfg.pomar, args),
+        ) orelse {
+            return fail(fmt(mut allocator, "FAIL pomar api: cannot start ${cfg.pomar}\n"))
+        }
+        add(&mut got, Str.from_bytes(output.stdout))
+        add(&mut got, Str.from_bytes(output.stderr))
+    }
+    let want = read(mut allocator, "test/lint/api_sample.expected")
+    if text(mut allocator, &got) != want {
+        return fail(
+            fmt(
+                mut allocator,
+                "FAIL pomar api test/lint/api_sample\n${#alloc diff(mut allocator, mut stderr_allocator, cfg, "pomar-api", want, text(mut allocator, &got))}",
+            ),
+        )
+    }
+    return Verdict.passed()
+}
+
+// ---- the job list ----
+
+fn listed(allocator: *mut mem::Allocator, dir: Str, suffix: Str) -> Array[Str] {
+    let entries = os::read_dir(mut allocator, dir) orelse return Array[Str].with_cap(mut allocator, 0)
+    let mut out = Array[Str].with_cap(mut allocator, entries.len())
+    for entry in entries {
+        if (not entry.is_dir) and entry.name.ends_with(suffix) {
+            mut out.push(mut allocator, fmt(mut allocator, "${dir}/${entry.name}"))
+        }
+    }
+    mut out.sort()
+    return out
+}
+
+// every .pmr under dir, in path order
+fn tree(allocator: *mut mem::Allocator, dir: Str, out: *mut Array[Str]) {
+    let entries = os::read_dir(mut allocator, dir) orelse _ { return }
+    for entry in entries {
+        let child_path = fmt(mut allocator, "${dir}/${entry.name}")
+        if entry.is_dir {
+            tree(mut allocator, child_path, mut out)
+        } else if entry.name.ends_with(".pmr") {
+            mut out.push(mut allocator, clone(mut allocator, child_path))
+        }
+    }
+}
+
+// build/quick.times: "seconds path" per test of the last run, read into a map and written back
+fn last_times(allocator: *mut mem::Allocator) -> Map[Str, f64] {
+    let text = read(mut allocator, "build/quick.times")
+    let mut out = Map[Str, f64].with_cap(mut allocator, line_cap(text))
+    for line in split_lines(mut allocator, text) {
+        if let space = line.index_of(" ") {
+            if let seconds = line.slice(0, space).parse_float() {
+                mut out.put(mut allocator, line.slice(space + 1, line.len()), seconds)
+            }
+        }
+    }
+    return out
+}
+
+fn save_times(allocator: *mut mem::Allocator, timed: []Verdict) {
+    let mut out = Text.with(mut allocator, timed.len() + 1)
+    for verdict in timed {
+        add(&mut out, fmt(mut allocator, "${Fixed.from(verdict.built + verdict.ran, 3)} ${verdict.path}\n"))
+    }
+    let _ = os::write_file("build/quick.times", text(mut allocator, &out))
+}
+
+fn remove_tmp(allocator: *mut mem::Allocator, tmp: Str) {
+    if let entries = os::read_dir(mut allocator, tmp) {
+        for entry in entries { let _ = os::remove_file(fmt(mut allocator, "${tmp}/${entry.name}")) }
+    }
+    let _ = os::remove_dir(tmp)
+}
+
+// adds up a verdict; a failed one ends the run
+fn count(allocator: *mut mem::Allocator, cfg: *Config, counts: *mut Counts, r: *Verdict) {
+    if r.status as Status.{
+        Pass => set counts.passed += 1
+        Skip => set counts.skipped += 1
+        Fail => set counts.failed += 1
+    }
+    set counts.built += r.built
+    set counts.ran   += r.ran
+    if r.text.len() > 0 {
+        print(r.text)
+    }
+    if r.status == Status.Fail {
+        remove_tmp(mut allocator, cfg.tmp)
+        println("stopped at the first failure, ", counts.passed, " passed before it")
+        os::exit(1)
+    }
+}
+
+// How many copies run count programs with jobs allowed: one at least, none idle.
+fn copies_of(jobs: int, count: int) -> int { return max(1, min(jobs, count)) }
+
+// Starts count copies of this program, copy i told to run the i-th share of the programs.
+#alloc fn start_copies(allocator: *mut mem::Allocator, tmp: Str, count: int) -> Array[own process::Child] {
+    let exe = os::executable(mut allocator) orelse panic("the driver cannot find its own path")
+    let own copies = Array[own process::Child].with_cap(mut allocator, count)
+    for index in 0..count {
+        let mut command = process::Cmd.program(mut allocator, exe)
+        process::set_env(&mut command, mut allocator, "QUICK_SHARD", fmt(mut allocator, "${index} ${count}"))
+        process::set_env(&mut command, mut allocator, "QUICK_TMP", tmp)
+        let own copy = process::Child.spawn(mut allocator, &command) orelse panic("cannot start a copy of the driver")
+        mut copies.push(mut allocator, own copy)
+    }
+    return copies
+}
+
+#alloc fn main() {
+    let mut runner_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "runner_memory")
+    let mut runner_memory       = mut runner_memory_arena.allocator()
+    let mut job_memory_arena    = #alloc mem::Arena.create(32 * mem::MB, name = "job_memory")
+    let mut job_memory          = mut job_memory_arena.allocator()
+    let mut stderr_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "stderr_memory")
+    let mut stderr_memory       = mut stderr_memory_arena.allocator()
+    let shard = Shard.from_env(&mut runner_memory)
+    let mut compiler_memory_arena = #alloc mem::Arena.create(128 * mem::MB, name = "compiler_memory")
+    let mut compiler_memory       = mut compiler_memory_arena.allocator()
+    if shard == none {
+        let mut compiler_bytes = Array[u8].with_len(&mut compiler_memory, 128 * mem::MB)
+        pomarc::set_memory(&mut compiler_bytes) orelse err {
+            panic("compiler memory must be installed before use: ", err)
+        }
+    }
+
+    let start_time = os::now()
+    let flags      = words(&mut runner_memory, os::getenv(&mut runner_memory, "FLAGS") orelse "")
+    let run        = words(&mut runner_memory, os::getenv(&mut runner_memory, "RUN") orelse "")
+    let tos        = {
+        let mut tos = build::OS
+        for flag in flags {
+            if flag.contains("windows-") {
+                set tos = "windows"
+            } else if flag.contains("macos-") {
+                set tos = "macos"
+            } else if flag.contains("linux-") {
+                set tos = "linux"
+            }
+        }
+        tos
+    }
+    let skips = {
+        let mut skips = Array[Str].with_cap(&mut runner_memory, 2)
+        mut skips.push(&mut runner_memory, tos)
+        if run.len() > 0 {
+            mut skips.push(&mut runner_memory, path::base(run[0]))
+        }
+        skips
+    }
+    let tmp = if let copy = shard {
+        copy.tmp
+    } else {
+        fmt(
+            &mut runner_memory,
+            "${os::temp_dir(&mut runner_memory)}/pomar-quick-${int(start_time)}-${os::pid()}",
+        ).as_str()
+    }
+    os::make_dir_all(tmp) orelse panic("cannot create ", tmp)
+    let cfg = Config(
+        pomar = os::getenv(&mut runner_memory, "POMAR") orelse "./build/pomar",
+        flags = flags,
+        run   = run,
+        tos   = tos,
+        skips = skips,
+        tmp   = tmp,
+    )
+    let jobs_n = if let jobs_text = os::getenv(&mut runner_memory, "JOBS") {
+        (jobs_text.parse_int() orelse thread::cpu_count())
+    } else {
+        thread::cpu_count()
+    }
+
+    // the jobs: programs for the copies, front-end checks for this process
+    let jobs = {
+        let mut spawned = Array[Job].with_cap(&mut runner_memory, 4096)
+        let mut local   = Array[Job].with_cap(&mut runner_memory, 16384)
+        let ok_files = listed(&mut runner_memory, "test/ok", ".pmr")
+        mut spawned.extend_as(&mut runner_memory, ok_files, { file => Job(kind = JobKind.Ok, path = file) })
+        let err_files = listed(&mut runner_memory, "test/err", ".pmr")
+        mut local.extend_as(&mut runner_memory, err_files, { file => Job(kind = JobKind.Err, path = file) })
+        let dirs = os::read_dir(&mut runner_memory, "test") orelse panic("cannot list test")
+        let mut projects = Array[Str].with_cap(&mut runner_memory, dirs.len())
+        for dir in dirs {
+            if dir.is_dir and
+                ((dir.name == "project") or dir.name.starts_with("project_")) and
+                os::is_file(fmt(&mut runner_memory, "test/${dir.name}/expected.out")) {
+                mut projects.push(&mut runner_memory, fmt(&mut runner_memory, "test/${dir.name}"))
+            }
+        }
+        mut projects.sort()
+        mut spawned.extend_as(&mut runner_memory, projects, { dir => Job(kind = JobKind.Project, path = dir) })
+        let fmt_inputs = listed(&mut runner_memory, "test/fmt", ".input")
+        mut local.extend_as(&mut runner_memory, fmt_inputs, { file => Job(kind = JobKind.FmtIn, path = file) })
+        let mut sources = Array[Str].with_cap(&mut runner_memory, 16384)
+        for dir in ["std", "examples", "vendor", "test/ok", "test/fmt"] {
+            tree(&mut runner_memory, dir, &mut sources)
+        }
+        mut sources.sort()
+        mut local.extend_as(&mut runner_memory, sources, { file => Job(kind = JobKind.Fmt, path = file) })
+        // the slow ones first, by the last run's seconds: a long test started last would end the run alone
+        let times = last_times(&mut runner_memory)
+        mut spawned.sort_by({ left, right => (times.get(left.path) orelse 0.0) > (times.get(right.path) orelse 0.0) })
+        struct(spawned = spawned, local = local)
+    }
+
+    // a copy: its share of the programs, a record for each, and nothing else. It stops at its first failure
+    if let copy = shard {
+        let records = verdicts_path(&mut runner_memory, tmp, copy.index)
+        for i, job in jobs.spawned {
+            if (i % copy.count) != copy.index then continue
+            let verdict = #alloc Verdict.run_job(&mut job_memory, &mut stderr_memory, &cfg, job)
+            os::append_file(records, record(&mut job_memory, &verdict)) orelse panic("cannot write ", records)
+            mut job_memory_arena.free_all()
+            mut stderr_memory_arena.free_all()
+            if verdict.status == Status.Fail then break
+        }
+        return
+    }
+
+    println(
+        "building and running ",
+        jobs.spawned.len(),
+        " programs in ",
+        copies_of(jobs_n, jobs.spawned.len()),
+        " processes; checking ",
+        jobs.local.len(),
+        " files",
+    )
+    let shard_count = copies_of(jobs_n, jobs.spawned.len())
+    let own copies = #alloc start_copies(&mut runner_memory, tmp, shard_count)
+
+    let mut counts = Counts(passed = 0, failed = 0, skipped = 0, built = 0.0, ran = 0.0)
+    pomarc::set_std_dir("std")
+    pomarc::set_vendor_dir("vendor")
+    pomarc::set_os(build::OS)
+    let middle_time = os::now()
+    let err_time    = {
+        let mut err_time = 0.0
+        for j in jobs.local {
+            {
+                let current = os::now()
+                let r       = #alloc Verdict.lib_job(&mut job_memory, &mut stderr_memory, &cfg, j)
+                if j.kind == JobKind.Err {
+                    set err_time += os::now() - current
+                }
+                count(&mut runner_memory, &cfg, &mut counts, &r)
+                mut job_memory_arena.free_all()
+            }
+        }
+        err_time
+    }
+    let end_time = os::now()
+    println("front end done in ", Fixed.from(end_time - middle_time, 1), "s; waiting for the programs")
+    let crashed = {
+        let mut crashed = false
+        for copy in consume(own copies) {
+            if not process::wait(own copy).success() {
+                set crashed = true
+            }
+        }
+        crashed
+    }
+    // copy i ran the programs i, i + shard_count, ...: its k-th verdict is of program i + k * shard_count
+    let verdicts = {
+        let mut verdicts = Array[Array[Verdict]].with_cap(&mut runner_memory, shard_count)
+        for index in 0..shard_count {
+            let records = read(&mut runner_memory, verdicts_path(&mut runner_memory, tmp, index))
+            mut verdicts.push(&mut runner_memory, read_verdicts(&mut runner_memory, records))
+        }
+        verdicts
+    }
+    let mut timed = Array[Verdict].with_cap(&mut runner_memory, jobs.spawned.len())
+    for i, job in jobs.spawned {
+        let of_copy = &verdicts[i % shard_count]
+        if (i / shard_count) >= of_copy.len() then continue   // its copy stopped at a failure before it
+        let r = of_copy[i / shard_count]
+        count(&mut runner_memory, &cfg, &mut counts, &r)
+        if r.path.len() > 0 {
+            mut timed.push(&mut runner_memory, Verdict(
+                status = r.status,
+                text   = "",
+                path   = job.path,
+                built  = r.built,
+                ran    = r.ran,
+            ))
+        }
+    }
+    if crashed {
+        remove_tmp(&mut runner_memory, tmp)
+        println("a copy of the driver ended badly before its programs were done")
+        os::exit(1)
+    }
+    save_times(&mut runner_memory, timed)
+    // QUICK_TIMING=1: where the time went, and the slowest tests
+    if let _ = os::getenv(&mut runner_memory, "QUICK_TIMING") {
+        println(
+            "timing: front end ",
+            Fixed.from(end_time - middle_time, 1),
+            "s (err ",
+            Fixed.from(err_time, 1),
+            "s, fmt ",
+            Fixed.from(end_time - middle_time - err_time, 1),
+            "s); programs ",
+            Fixed.from(os::now() - end_time, 1),
+            "s more: ",
+            Fixed.from(counts.built, 1),
+            "s building, ",
+            Fixed.from(counts.ran, 1),
+            "s running, over the copies",
+        )
+        mut timed.sort_by({ left, right => left.ran > right.ran })
+        for i in 0..min(10, timed.len()) { println("  ran   ", Fixed.from(timed[i].ran, 2), "s ", timed[i].path) }
+        mut timed.sort_by({ left, right => left.built > right.built })
+        for i in 0..min(10, timed.len()) { println("  built ", Fixed.from(timed[i].built, 2), "s ", timed[i].path) }
+    }
+
+    // pomar test: the whole project, Go-style report; then several paths, each built and run on its own
+    let project_dir = "test/project_test"
+    let suffix      = if os::is_file(fmt(&mut runner_memory, "${project_dir}/expected_test.${tos}.out")) {
+        fmt(&mut runner_memory, ".${tos}")
+    } else {
+        ""
+    }
+    let first_result = #alloc Verdict.pomar_test(
+        &mut runner_memory,
+        &mut stderr_memory,
+        &cfg,
+        project_dir,
+        [project_dir],
+        fmt(&mut runner_memory, "${project_dir}/expected_test${suffix}.out"),
+    )
+    count(&mut runner_memory, &cfg, &mut counts, &first_result)
+    let suffix = if os::is_file(fmt(&mut runner_memory, "${project_dir}/expected_multi.${tos}.out")) {
+        fmt(&mut runner_memory, ".${tos}")
+    } else {
+        ""
+    }
+    let second_result = #alloc Verdict.pomar_test(
+        &mut runner_memory,
+        &mut stderr_memory,
+        &cfg,
+        "with several paths",
+        [
+            fmt(&mut runner_memory, "${project_dir}/lib"),
+            fmt(&mut runner_memory, "${project_dir}/missing"),
+            fmt(&mut runner_memory, "${project_dir}/main.pmr"),
+        ],
+        fmt(&mut runner_memory, "${project_dir}/expected_multi${suffix}.out"),
+    )
+    count(&mut runner_memory, &cfg, &mut counts, &second_result)
+    let third_result = #alloc Verdict.pomar_api(&mut runner_memory, &mut stderr_memory, &cfg)
+    count(&mut runner_memory, &cfg, &mut counts, &third_result)
+
+    if counts.skipped > 0 {
+        println("skipped ", counts.skipped, " (their .skip files)")
+    }
+    println(counts.passed, " passed, 0 failed in ", Fixed.from(os::now() - start_time, 1), "s")
+    remove_tmp(&mut runner_memory, tmp)
+}

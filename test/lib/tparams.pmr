@@ -1,0 +1,63 @@
+// The T of a generic: what hover, definition, references and rename make of it. test/ok/lsp_session.pmr asks.
+
+// a real type called T: inside fn f[T] the name means the parameter, outside it this
+struct T { count: int }
+
+let OUTSIDE = T(count = 1)
+
+fn outside(item: T) -> T { return item }
+
+// nothing instantiates these: their T stands in tokens only
+fn first[T](items: *Array[T], fallback: T) -> T {
+    let chosen: T = fallback
+    if items.len() > 0 then return items[0]
+    return chosen
+}
+
+fn second[T](items: *Array[T]) -> T { return items[1] }
+
+// an instance: its T must not become the Point it was given
+struct Point { x: int }
+fn same[Item](x: Item) -> Item {
+    let y: Item = x
+    return y
+}
+fn built       [Made]() -> Made  { return Made(x = 0) }
+fn Point.origin      () -> Point { return same(built[Point]()) }
+
+// Pair is a real name inside its own fields, A and B are not
+struct Pair[A, B] {
+    first:   A,
+    second:  B,
+    swapped: ?*Pair[B, A],
+}
+
+enum Maybe2[E] {
+    // a variant called E is not the parameter E
+    E,
+    Some: E,
+    Box { inner: *E },
+}
+
+fn pick[E](maybe: Maybe2[E]) -> int {
+    if maybe as Maybe2.{
+        E    => return 1
+        Some => return 2
+        Box  => return 3
+    }
+}
+
+// a function pointer type, a block, a default, a type argument in a body
+fn apply[In, Out](x: In, mapper: *fn(by: In) -> Out, g: *fn(In) -> Out, use_it: #block(y: In) -> Out) -> Out {
+    let boxes = #sizeof(Out)
+    return use_it(x)
+}
+
+// a parameter on a line of its own has the doc above it
+fn documented[
+    // what the list holds
+    Elem,
+](x: Elem) -> Elem { return x }
+
+// one that shadows a builtin name, and one rename must not capture
+fn shadow[Str](x: Str, y: Point) -> Str { return x }

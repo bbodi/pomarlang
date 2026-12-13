@@ -1,0 +1,57 @@
+// test/ok/lsp_session asks about these: the x of f(x = 1) and Point(x = 1). Each name has a trap of its
+// own name that a lookup by name alone would take: x, w, first and size.
+
+import "named_lib"
+
+struct Point {
+    // Across.
+    x: int,
+    y: int,
+}
+
+struct Pair[T] { first: T, second: T }
+
+enum Shape {
+    Circle: int,
+    Box { w: int, h: int },
+}
+
+fn x    () -> int { return 1 }
+fn w    () -> int { return 2 }
+fn first() -> int { return 3 }
+
+// Adds.
+fn add(
+    a: int,
+    // How much.
+    size: int = 2,
+) -> int { return a + size }
+
+fn wrap[T](value: T, count: int = 1) -> T { return value }
+
+fn reach(point: *Point, scale: int = 1) -> int { return point.x * scale }
+
+// Nothing instantiates this: its calls answer by their callee, a method's has no receiver type to go by.
+fn never[T](value: T, unused: int) -> int {
+    let point = Point(x = 1, y = 2)
+    let pair  = Pair(first = 1, second = 2)
+    let shape = Shape.Box(w = 1, h = 2)
+    return add(1, size = 3) + named_lib::scaled(1, by = 3) + value.foo(size = 4) + point.x + pair.first + shape.w
+}
+
+#alloc fn main() {
+    let point   = Point(x = x(), y = 2)
+    let pair    = Pair(first = first(), second = 2)
+    let box     = Shape.Box(w = w(), h = 2)
+    let size    = 5
+    let sum     = add(1, size = size)
+    let wrapped = wrap(1, count = 2)
+    let far     = point.reach(scale = 2)
+    let near    = reach(&point, scale = 3)
+    let scaled  = named_lib::scaled(1, factor = 2)
+    let wide    = named_lib::Size(width = 1)
+    let anon    = struct(left = 1, right = 2)
+    let _arena  = #alloc mem::Arena.create(128, name = "x")
+    let filled  = [4]int(fill = 1)
+    println(point.x, pair.first, box, sum, wrapped, far, near, scaled, wide.width, anon.left, filled[0])
+}

@@ -1,0 +1,28 @@
+// Structs cross to C by value, as arguments and results.
+#c_source("c/structs.c")
+
+struct Vec2   { x: f32, y: f32 }
+struct Mixed  { a: i32, b: u16, c: u16 }
+struct Padded { tag: u8, w: f64, t2: u8 }
+struct Big    { pos: Vec2, m: [4]f32, on: bool }
+
+#link("c_vec_add")    extern fn vec_add   (a: Vec2, b: Vec2) -> Vec2
+#link("c_mixed_bump") extern fn mixed_bump(m: Mixed, k: i32) -> Mixed
+#link("c_padded")     extern fn padded    (p: Padded)        -> Padded
+#link("c_big")        extern fn big       (b: Big)           -> Big
+#link("c_layout")     extern fn layout    (p: *Big, which: int, size: int, o1: int, o2: int) -> int
+
+fn main() {
+    let sum = #unsafe vec_add(Vec2(x = 1.5, y = 2.0), Vec2(x = 0.5, y = 4.0))
+    println(sum.x, " ", sum.y)
+    let bumped_mixed = #unsafe mixed_bump(Mixed(a = 10, b = 7, c = 300), 5)
+    println(bumped_mixed.a, " ", bumped_mixed.b, " ", bumped_mixed.c)
+    let padded_result = #unsafe padded(Padded(tag = 3, w = 0.5, t2 = 9))
+    println(padded_result.tag, " ", padded_result.w, " ", padded_result.t2)
+    let b = #unsafe big(Big(pos = Vec2(x = 1.0, y = 8.0), m = [1.0, 2.0, 3.0, 4.0], on = true))
+    println(b.pos.x, " ", b.pos.y, " ", b.m[0], " ", b.m[3], " ", b.on, " ", len(b.m))
+    let zero_padded = Padded(tag = 0, w = 0.0, t2 = 0)
+    println(#sizeof(Padded), " ", #sizeof(Big))
+    println(#unsafe layout(#cast(*Big, &zero_padded), 0, #sizeof(Padded), 8, 16))
+    println(#unsafe layout(&b, 1, #sizeof(Big), 8, 24))
+}

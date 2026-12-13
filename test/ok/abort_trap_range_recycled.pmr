@@ -1,0 +1,16 @@
+// Each poisoning free takes at least 64 KiB of the 1 GiB debug trap range, so 16,384 of them fill it
+// and the range starts over. A stale read is still caught; a pointer poisoned before the restart,
+// past the traps made since, has lost its record, and the panic says only that.
+#alloc fn main() {
+    let mut rows_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "rows")
+    let mut rows        = mut rows_arena.allocator()
+    let mut names_arena = #alloc mem::Arena.create(64 * mem::KB, name = "names")
+    let mut list        = Array[Str].with_cap(&mut rows, 16400)
+    for i in 0..16387 {
+        let mut names = mut names_arena.allocator()
+        push(&mut list, &mut rows, fmt(&mut names, "row ", i))
+        mut names_arena.free_all()
+    }
+    println(list.len())
+    println(list[100])
+}

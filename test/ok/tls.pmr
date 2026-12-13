@@ -1,0 +1,250 @@
+// std/tls and https over loopback, with the test CA in tls_data: EC and RSA servers, names, expiry,
+// IP addresses, untrusted chains, bad identities, TLS against plain, and http::serve_on and http::next with tls
+import "std/http"
+import "std/net"
+import "std/os"
+import "std/thread"
+import "std/tls"
+
+let CA_PEM       = Str.from_bytes(#embed("tls_data/ca.pem"))
+let EC_CERT      = Str.from_bytes(#embed("tls_data/ec_cert.pem"))
+let EC_KEY       = Str.from_bytes(#embed("tls_data/ec_key.pem"))
+let RSA_CERT     = Str.from_bytes(#embed("tls_data/rsa_cert.pem"))
+let RSA_KEY      = Str.from_bytes(#embed("tls_data/rsa_key.pem"))
+let OTHER_CERT   = Str.from_bytes(#embed("tls_data/other_cert.pem"))
+let EXPIRED_CERT = Str.from_bytes(#embed("tls_data/expired_cert.pem"))
+let IP_CERT      = Str.from_bytes(#embed("tls_data/ip_cert.pem"))   // for 127.0.0.1 and ::1, no name
+
+struct Serve { listener: *net::Listener, id: tls::Identity, arena: mem::Arena }
+
+// one TLS connection: echoes what comes until the client is done; -1 when the handshake fails
+fn echo_job(mut serve: Serve) -> int {
+    let mut arena           = serve.arena
+    let mut arena_allocator = mut arena.allocator()
+    return echo(&mut arena_allocator, serve)
+}
+fn echo(allocator: *mut mem::Allocator, serve: Serve) -> int {
+    let own raw = net::Conn.accept(mut allocator, serve.listener) orelse err { panic("accept") }
+    net::set_timeout(&mut raw, 5.0)
+    let own conn  = tls::Conn.server(mut allocator, own raw, serve.id) orelse err { return -1 }
+    let mut buf   = Array[u8].with_len(mut allocator, 100)
+    let mut total = 0
+    loop {
+        let count = tls::read(&mut conn, mut allocator, &mut buf) orelse err { break }
+        if count == 0 then break
+        tls::write(&mut conn, mut allocator, buf.slice(0, count)) orelse break
+        set total += count
+    }
+    tls::close(own conn)
+    return total
+}
+
+// a plain server that answers anything with text that is not TLS
+struct PlainJob { listener: *net::Listener, arena: mem::Arena }
+fn plain_job(mut job: PlainJob) -> int {
+    let mut arena           = job.arena
+    let mut arena_allocator = mut arena.allocator()
+    return plain(&mut arena_allocator, job.listener)
+}
+fn plain(allocator: *mut mem::Allocator, listener: *net::Listener) -> int {
+    let own conn = net::Conn.accept(mut allocator, listener) orelse err { panic("accept") }
+    // the ClientHello first: closing with it unread would reset the connection on windows
+    let mut buf = Array[u8].with_len(mut allocator, 4096)
+    net::read(&mut conn, mut allocator, &mut buf) orelse err { 0 }
+    let _ = net::write(&mut conn, mut allocator, "HTTP/1.1 400 Bad Request\r\n\r\nthis is not TLS")
+    net::close(own conn)
+    return 0
+}
+
+#alloc fn id_of(allocator: *mut mem::Allocator, cert: Str, key: Str) -> tls::Identity {
+    return tls::Identity(mut allocator, cert, key) orelse err { panic("identity: ", err.reason) }
+}
+
+fn say(what: Str, failure: tls::TlsError) {
+    if failure as tls::TlsError.{
+        TlsFailed => println(what, ": ", failure.reason)
+        else      => println(what, ": a network error")
+    }
+}
+
+// a client to localhost on a thread-served identity: what came back, or the client's error
+#alloc fn try_server(allocator: *mut mem::Allocator, what: Str, id: tls::Identity, host: Str, roots: tls::Roots) {
+    let own listener = net::Listener.listen(mut allocator, "127.0.0.1", 0) orelse err { panic("listen") }
+    let own worker   = #alloc thread::spawn(echo_job, Serve(
+        listener = &listener,
+        id       = id,
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+    ))
+    if let raw = net::Conn.dial(mut allocator, "127.0.0.1", net::port(&listener)) {
+        if let conn = tls::Conn.client(mut allocator, own raw, host, roots) {
+            tls::write(&mut conn, mut allocator, "ping over TLS, ") orelse println("write failed")
+            tls::write(&mut conn, mut allocator, "twice")           orelse println("write failed")
+            let mut buf = Array[u8].with_len(mut allocator, 64)
+            let mut got = 0
+            while got < 20 {
+                let mut room = mut buf.slice(got, buf.len())
+                let count = tls::read(&mut conn, mut allocator, &mut room) orelse err { break }
+                if count == 0 then break
+                set got += count
+            }
+            println(what, ": [", Str.from_bytes(buf.slice(0, got)), "]")
+            tls::close(own conn)
+        } else failure {
+            say(what, failure)
+        }
+    } else failure {
+        panic("dial")
+    }
+    let served = thread::join(own worker)
+    if served < 0 {
+        println("  the server's handshake failed too")
+    }
+    net::close(own listener)
+}
+
+fn hello(state: *Str, r: *http::Request, allocator: *mut mem::Allocator) -> http::Response {
+    return http::Response.text(
+        mut allocator,
+        200,
+        fmt(mut allocator, *state, r.method, " ", r.path, " [", Str.from_bytes(r.body), "]"),
+    )
+}
+
+fn pull_job(mut serve: Serve) -> int {
+    let mut arena           = serve.arena
+    let mut arena_allocator = mut arena.allocator()
+    return pull_one(&mut arena_allocator, serve)
+}
+fn pull_one(allocator: *mut mem::Allocator, serve: Serve) -> int {
+    let own x = http::Exchange.next(mut allocator, serve.listener, tls = some(serve.id)) orelse err { return -1 }
+    let r = http::Response.text(mut allocator, 200, fmt(mut allocator, "pulled ", x.req.path))
+    http::respond(own x, mut allocator, r)
+    return 1
+}
+
+fn show(what: Str, got: http::Response | http::HttpError) {
+    if let r = got {
+        println(what, ": ", r.status, " [", Str.from_bytes(r.body), "]")
+    } else failure {
+        if failure as http::HttpError.{
+            TlsFailed  => println(what, ": ", failure.reason)
+            BadMessage => println(what, ": bad message: ", failure.why)
+            else       => println(what, ": other error")
+        }
+    }
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(16 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let ca_roots = tls::Roots.from_pem(&mut memory, CA_PEM) orelse err { panic("roots: ", err.reason) }
+    println("CA roots: ", tls::len(ca_roots))
+    let ec_identity = #alloc id_of(&mut memory, EC_CERT, EC_KEY)
+    let rsa         = #alloc id_of(&mut memory, RSA_CERT, RSA_KEY)
+
+    #alloc try_server(&mut memory, "ec",         ec_identity, "localhost",      ca_roots)
+    #alloc try_server(&mut memory, "rsa",        rsa,         "localhost",      ca_roots)
+    #alloc try_server(&mut memory, "wrong name", ec_identity, "pomarlang.test", ca_roots)
+    #alloc try_server(&mut memory, "other cert", #alloc id_of(&mut memory, OTHER_CERT, EC_KEY), "localhost", ca_roots)
+    #alloc try_server(&mut memory, "expired", #alloc id_of(&mut memory, EXPIRED_CERT, EC_KEY), "localhost", ca_roots)
+    let leaf_only = tls::Roots.from_pem(&mut memory, OTHER_CERT) orelse err { panic("leaf roots") }
+    #alloc try_server(&mut memory, "untrusted", ec_identity, "localhost", leaf_only)
+    let ip_identity = #alloc id_of(&mut memory, IP_CERT, EC_KEY)
+    #alloc try_server(&mut memory, "address",                 ip_identity, "127.0.0.1",  ca_roots)
+    #alloc try_server(&mut memory, "v6 address",              ip_identity, "::1",        ca_roots)
+    #alloc try_server(&mut memory, "v6 long form",            ip_identity, "0:0:0::0:1", ca_roots)
+    #alloc try_server(&mut memory, "other address",           ip_identity, "127.0.0.2",  ca_roots)
+    #alloc try_server(&mut memory, "name on an address cert", ip_identity, "localhost",  ca_roots)
+    #alloc try_server(&mut memory, "address on a name cert",  ec_identity, "127.0.0.1",  ca_roots)
+
+    // a client to a server that does not speak TLS
+    let own listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen") }
+    let own worker   = #alloc thread::spawn(plain_job, PlainJob(
+        listener = &listener,
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+    ))
+    let own raw = net::Conn.dial(&mut memory, "127.0.0.1", net::port(&listener)) orelse err { panic("dial") }
+    if let conn = tls::Conn.client(&mut memory, own raw, "localhost", ca_roots) {
+        tls::close(own conn)
+    } else failure {
+        say("plain server", failure)
+    }
+    thread::join(own worker)
+    net::close(own listener)
+
+    // identities and roots that are not right
+    if let x = tls::Identity(&mut memory, RSA_CERT, EC_KEY) {
+        println("mismatch accepted?")
+    } else failure {
+        println("mismatch: ", failure.reason)
+    }
+    if let x = tls::Identity(&mut memory, "no pem here", EC_KEY) {
+        println("garbage accepted?")
+    } else failure {
+        println("garbage cert: ", failure.reason)
+    }
+    if let x = tls::Identity(&mut memory, EC_CERT, "") {
+        println("no key accepted?")
+    } else failure {
+        println("no key: ", failure.reason)
+    }
+    if let x = tls::Roots.from_pem(&mut memory, "nothing") {
+        println("garbage roots?")
+    } else failure {
+        println("garbage roots: ", failure.reason)
+    }
+
+    // https through std/http: the client trusts SSL_CERT_FILE, read on its first use
+    let path = fmt(&mut memory, os::temp_dir(&mut memory), "/pomar_tls_test_ca.pem")
+    os::write_file(path, CA_PEM)             orelse panic("write ca")
+    #alloc os::setenv("SSL_CERT_FILE", path) orelse panic("setenv")
+    let sys = tls::Roots.system(&mut memory) orelse err { panic("system roots: ", err.reason) }
+    println("SSL_CERT_FILE roots: ", tls::len(sys))
+
+    let own https_listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen https") }
+    let base     = fmt(&mut memory, "https://localhost:", net::port(&https_listener))
+    let greeting = "secure "
+    let own server = #alloc http::start_worker(#alloc http::worker(
+        &https_listener,
+        &greeting,
+        hello,
+        tls = some(ec_identity),
+    ))
+    show("https get", http::Response.get(&mut memory, fmt(&mut memory, base, "/a?b")))
+    show("https post", http::Response.post(&mut memory, fmt(&mut memory, base, "/form"), "text/plain", "x=1"))
+    let big = Array[u8].with_len(&mut memory, 100000)
+    if let r = http::Response.post(&mut memory, fmt(&mut memory, base, "/big"), "application/octet-stream", big) {
+        println("https big: ", r.status, " ", r.body.len(), " bytes")
+    } else failure {
+        println("https big failed")
+    }
+    // the server's alert or a reset, whichever the client sees first: a failure either way
+    if let r = http::Response.get(&mut memory, fmt(&mut memory, "http://localhost:", net::port(&https_listener), "/")) {
+        println("http to https: answered ", r.status, "?")
+    } else failure {
+        println("http to https: failed")
+    }
+    show(
+        "https by address",
+        http::Response.get(&mut memory, fmt(&mut memory, "https://127.0.0.1:", net::port(&https_listener), "/")),
+    )
+
+    let own pull_listener = net::Listener.listen(&mut memory, "127.0.0.1", 0) orelse err { panic("listen pull") }
+    let own pull_worker   = #alloc thread::spawn(pull_job, Serve(
+        listener = &pull_listener,
+        id       = ip_identity,
+        arena    = #alloc mem::Arena.create(1 * mem::MB),
+    ))
+    show(
+        "https next",
+        http::Response.get(&mut memory, fmt(&mut memory, "https://127.0.0.1:", net::port(&pull_listener), "/p")),
+    )
+    println("pulled ", thread::join(own pull_worker))
+    net::close(own pull_listener)
+    let _ = os::remove_file(path)
+
+    os::exit(0)
+    thread::join(own server)
+    net::close(own https_listener)
+}

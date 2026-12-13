@@ -1,0 +1,77 @@
+// 07: memory, allocators and containers
+//
+// pomar run tour/07_memory_and_allocators.pmr
+//
+// Functions that ask the OS for memory are marked `#alloc`. Everything else
+// takes `*mut mem::Allocator` and allocates inside the arenas or heaps set up
+// at startup.
+
+import "std/collections"
+import "std/heap"
+
+#alloc fn main() {
+    // Arenas are grouped by lifetime: setup lives for the run, frame resets
+    // each cycle, and a heap is used when items are freed one by one.
+    let mut setup_arena = #alloc mem::Arena.create(1 * mem::MB, name = "setup")
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::KB, name = "frame")
+    let mut items_heap  = #alloc heap::Heap.create(1 * mem::MB, name = "items")
+
+    let mut setup_alloc = mut setup_arena.allocator()
+    let mut items_alloc = mut items_heap.allocator()
+
+    // `Str` is a borrowed UTF-8 view; `String` grows inside an allocator.
+    // Both compare with `==`.
+    let mut greeting = String.with_cap(&mut setup_alloc, 32)
+    mut greeting.push_str(&mut setup_alloc, "hello")
+    mut greeting.push_str(&mut setup_alloc, " pomar")
+    let matches = greeting == "hello pomar"
+    println(greeting, " (matches=", matches, ")")
+
+    // Resetting an arena frees all of its allocations in one step.
+    for frame in 1..4 {
+        let summary = run_frame(&mut frame_arena, &mut setup_alloc, frame)
+        println(summary)
+        mut frame_arena.free_all()
+    }
+
+    // `Array` and `Map` are in the prelude; `Set`, `Deque` and `BinaryHeap`
+    // live in `std/collections`.
+    let mut counts = Map[Str, int].with_cap(&mut setup_alloc, 16)
+    let words = [4]Str["pear", "apple", "pear", "fig"]
+    for word in words {
+        let prev = counts.get(word) orelse 0
+        mut counts.put(&mut setup_alloc, word, prev + 1)
+    }
+    let pear_count = counts.get("pear") orelse 0
+    println("pear count = ", pear_count)
+
+    let mut unique = collections::Set[Str].with_cap(&mut setup_alloc, 8)
+    for word in words { let _ = mut unique.insert(&mut setup_alloc, word) }
+    println("unique words = ", unique.len())
+
+    let mut queue = collections::Deque[int].with_cap(&mut setup_alloc, 8)
+    mut queue.push_back(&mut setup_alloc, 2)
+    mut queue.push_front(&mut setup_alloc, 1)
+    mut queue.push_back(&mut setup_alloc, 3)
+    let front = mut queue.pop_front() orelse -1
+    let back  = mut queue.pop_back()  orelse -1
+    println("deque front=", front, " back=", back)
+
+    let mut priorities = collections::BinaryHeap[int].with_cap(&mut setup_alloc, 8)
+    for priority in [4]int[30, 10, 50, 20] { mut priorities.push(&mut setup_alloc, priority) }
+    let smallest = mut priorities.pop() orelse -1
+    println("heap pop=", smallest)
+
+    // A heap lets you free individual containers back to the pool.
+    let mut buffer = Array[int].with_cap(&mut items_alloc, 16)
+    for i in 0..8 { mut buffer.push(&mut items_alloc, i * 10) }
+    println("heap buffer len = ", buffer.len())
+    buffer.free(&mut items_alloc)
+}
+
+fn run_frame(frame_arena: *mut mem::Arena, out_alloc: *mut mem::Allocator, frame: int) -> Str {
+    let mut frame_alloc = mut frame_arena.allocator()
+    let note = fmt(&mut frame_alloc, "frame ${frame}")
+    // Results that outlive `free_all` are allocated in `out_alloc`.
+    return fmt(mut out_alloc, "completed ${note}")
+}

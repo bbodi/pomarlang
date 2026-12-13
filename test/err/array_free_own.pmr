@@ -1,0 +1,80 @@
+// free gives the buffer back; an Array of own elements hands every element out first, in the loop form.
+own struct Conn { fd: int }
+fn close(c: own Conn) { #unsafe forget(own c) }
+fn call_form(allocator: *mut mem::Allocator) {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    free(own a, mut allocator)   // error: Array[own Conn] holds own values: hand them out as the buffer goes
+}
+fn dot_form(allocator: *mut mem::Allocator) {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    a.free(mut allocator)   // error: Array[own Conn] holds own values: hand them out as the buffer goes
+}
+fn plain_loop(allocator: *mut mem::Allocator) {
+    let a = Array[int].with_cap(mut allocator, 2)
+    for x in free(own a, mut allocator) {}   // error: Array[int] is plain, nothing to hand out: a.free(mut allocator) is a call
+}
+fn two_variables(allocator: *mut mem::Allocator) {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    for i, c in free(own a, mut allocator) {   // error: free of an Array gives one variable
+        close(own c)
+    }
+}
+fn early(allocator: *mut mem::Allocator) {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    for c in free(own a, mut allocator) {
+        close(own c)
+        break   // error: break would leave the remaining own values unconsumed
+    }
+}
+fn find() -> ?int { return none }
+fn return_in_free(allocator: *mut mem::Allocator) -> int {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    for c in free(own a, mut allocator) {
+        close(own c)
+        return 1   // error: return would leave the remaining own values unconsumed
+    }
+    return 0
+}
+fn return_in_consume(a: Array[own Conn]) -> int {
+    for c in consume(own a) {
+        close(own c)
+        return 1   // error: return would leave the remaining own values unconsumed
+    }
+    return 0
+}
+fn return_in_drain(a: *mut Array[own Conn]) -> int {
+    for c in drain(mut a) {
+        close(own c)
+        return 1   // error: return would leave the remaining own values unconsumed
+    }
+    return 0
+}
+fn orelse_return_in_free(allocator: *mut mem::Allocator) -> ?int {
+    let own a = Array[own Conn].with_cap(mut allocator, 2)
+    for c in free(own a, mut allocator) {
+        close(own c)
+        let n = find() orelse return   // error: return would leave the remaining own values unconsumed
+    }
+    return none
+}
+fn orelse_return_in_consume(a: Array[own Conn]) -> ?int {
+    for c in consume(own a) {
+        close(own c)
+        let n = find() orelse return   // error: return would leave the remaining own values unconsumed
+    }
+    return none
+}
+fn orelse_return_in_drain(a: *mut Array[own Conn]) -> ?int {
+    for c in drain(mut a) {
+        close(own c)
+        let n = find() orelse return   // error: return would leave the remaining own values unconsumed
+    }
+    return none
+}
+fn plain_map_loop(allocator: *mut mem::Allocator) {
+    let m = Map[int, int].with_cap(mut allocator, 2)
+    for k, v in free(own m, mut allocator) {}   // error: Map[int, int] is plain, nothing to hand out: m.free(mut allocator) is a call
+}
+// the two cases of one name are for the builtin containers of std: a module's own functions still differ by type
+fn size[plain T](items: Array[T]) -> int { return items.len() }
+fn size[own T](items: *Array[T]) -> int { return items.len() }   // error: size already declared

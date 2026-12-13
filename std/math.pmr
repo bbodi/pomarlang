@@ -1,0 +1,205 @@
+// Constants and helpers that Go's math package and game code need, beyond what the prelude has.
+// The prelude already has sqrt, sin, cos, tan, asin, acos, atan, atan2, exp, log, log2, pow, hypot, floor,
+// ceil, round, fmod, min, max, abs and clamp.
+// Floats are f64 unless a function is generic. Integer functions panic on overflow, as `+` does.
+//
+// Euler's number e is called EULER, because `E` would be a type name (one capital letter).
+
+// Pi, tau (2 pi), Euler's number e, the square root of 2, ln 2 and ln 10, then positive and negative infinity
+// and NaN, all as f64.
+pub let PI      = 3.14159265358979323846
+pub let TAU     = 6.28318530717958647692
+pub let EULER   = 2.71828182845904523536
+pub let SQRT2   = 1.41421356237309504880
+pub let LN2     = 0.693147180559945309417
+pub let LN10    = 2.30258509299404568402
+pub let INF     = #bitcast(f64, 0x7FF0000000000000)
+pub let NEG_INF = -INF
+pub let NAN     = #bitcast(f64, 0x7FF8000000000000)
+
+// The largest and smallest int, the largest and smallest i32, and the largest u32 and u64.
+pub let MAX_INT      = 9223372036854775807
+pub let MIN_INT      = -9223372036854775807 - 1
+pub let MAX_I32      = 2147483647
+pub let MIN_I32      = -2147483648
+pub let MAX_U32      = 4294967295
+pub let MAX_U64: u64 = 18446744073709551615
+
+// The largest finite f64, the smallest positive normal f64, and the gap from 1.0 to the next f64 (2^-52).
+// MAX_F32 is the largest finite f32.
+pub let MAX_F64          = 1.7976931348623157e308
+pub let MIN_POSITIVE_F64 = 2.2250738585072014e-308
+pub let EPSILON_F64      = 2.220446049250313e-16
+pub let MAX_F32          = 3.4028234663852886e38
+
+// Reports whether x is NaN, which is the only value that differs from itself.
+pub fn is_nan(x: f64) -> bool { return x != x }
+
+// Reports whether x is INF or NEG_INF.
+pub fn is_inf(x: f64) -> bool { return (x == INF) or (x == NEG_INF) }
+
+// Reports whether x is neither NaN nor infinite.
+pub fn is_finite(x: f64) -> bool { return (x - x) == 0.0 }
+
+// Returns x with its fraction cut off, rounding toward zero.
+// NaN, infinities and values past 2^52 (which are already whole) come back unchanged.
+pub fn trunc(x: f64) -> f64 {
+    if (not is_finite(x)) or (abs(x) >= 4503599627370496.0) then return x
+    return if x < 0.0 then ceil(x) else floor(x)
+}
+
+// Returns -1, 0 or 1 according to the sign of x, in x's own type (int or float).
+// 0 and NaN come back unchanged.
+pub fn sign[T](x: T) -> T {
+    if x > 0 then return 1
+    if x < 0 then return -1
+    return x
+}
+
+// Returns a + ((b - a) * fraction). A fraction of 0 gives a and 1 gives b; a fraction outside 0..1
+// extrapolates past them.
+pub fn lerp(a: f64, b: f64, fraction: f64) -> f64 { return a + ((b - a) * fraction) }
+
+// Returns the fraction for which lerp(a, b, fraction) is value.
+// When a == b it divides by zero and gives inf or NaN.
+pub fn inv_lerp(a: f64, b: f64, value: f64) -> f64 { return (value - a) / (b - a) }
+
+// Moves value from the range from_lo..from_hi to the range to_lo..to_hi, linearly and without clamping.
+pub fn remap(value: f64, from_lo: f64, from_hi: f64, to_lo: f64, to_hi: f64) -> f64 {
+    return lerp(to_lo, to_hi, inv_lerp(from_lo, from_hi, value))
+}
+
+// Returns the base 10 logarithm of x.
+// It is exact for the powers of ten that f64 holds: log10(1000.0) is 3.0, not 2.9999999999999996.
+pub fn log10(x: f64) -> f64 {
+    let value = log(x) / LN10
+    if is_finite(value) {
+        let rounded = round(value)
+        if pow(10.0, rounded) == x then return rounded
+    }
+    return value
+}
+
+// Returns the cube root of x, which is negative for negative x.
+// It is exact for perfect cubes.
+pub fn cbrt(x: f64) -> f64 {
+    if (x == 0.0) or (not is_finite(x)) then return x
+    let magnitude = abs(x)
+    let mut y = pow(magnitude, 1.0 / 3.0)
+    set y       = y - (((y * y * y) - magnitude) / (3.0 * y * y))   // one Newton step
+    let rounded = round(y)
+    if (rounded * rounded * rounded) == magnitude {
+        set y = rounded
+    }
+    return if x < 0.0 then -y else y
+}
+
+// Converts degrees to radians (deg_to_rad) and radians to degrees (rad_to_deg).
+pub fn deg_to_rad(degrees: f64) -> f64 { return degrees * (PI / 180.0) }
+pub fn rad_to_deg(r: f64)       -> f64 { return r * (180.0 / PI) }
+
+// Reports whether a and b differ by at most eps, which is an absolute tolerance.
+// It is false when either is NaN, and equal infinities count as equal.
+pub fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    return (a == b) or (abs(a - b) <= eps)
+}
+
+// Returns x brought into lo..hi by adding or subtracting whole multiples of the width, as on a clock face
+// or for an angle.
+// Rounding can make hi itself come out when x is just below lo. NaN stays NaN.
+pub fn wrap(x: f64, lo: f64, hi: f64) -> f64 {
+    let w = hi - lo
+    return x - (w * floor((x - lo) / w))
+}
+
+// Returns the angle a, in radians, brought into [-PI, PI).
+pub fn wrap_angle(a: f64) -> f64 { return wrap(a, -PI, PI) }
+
+// Returns 0 for x below edge0, 1 for x above edge1, and a smooth S-curve (3t^2 - 2t^3) in between.
+pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let fraction = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return fraction * fraction * (3.0 - (2.0 * fraction))
+}
+
+// Returns the greatest common divisor of a and b. It is never negative, and gcd(0, 0) is 0.
+// panics: a or b is MIN_INT, whose absolute value does not fit
+pub fn gcd(a: int, b: int) -> int {
+    let mut x = abs(a)
+    let mut y = abs(b)
+    while y != 0 {
+        let remainder = x % y
+        set x         = y
+        set y         = remainder
+    }
+    return x
+}
+
+// Returns the least common multiple of a and b. It is never negative, and it is 0 when either is 0.
+// panics: the result overflows
+pub fn lcm(a: int, b: int) -> int {
+    if (a == 0) or (b == 0) then return 0
+    return abs((a / gcd(a, b)) * b)
+}
+
+// Returns base to the power exp, for an integer exp.
+// panics: exp < 0, or the result overflows
+// cost: O(log exp)
+pub fn ipow(base: int, exp: int) -> int {
+    assert(exp >= 0, "math::ipow: negative exponent")
+    let mut result    = 1
+    let mut factor    = base
+    let mut remaining = exp
+    while remaining > 0 {
+        if (remaining & 1) == 1 {
+            set result *= factor
+        }
+        set remaining = remaining >> 1
+        if remaining > 0 {
+            set factor *= factor   // not on the last round: it could overflow for nothing
+        }
+    }
+    return result
+}
+
+// Reports whether value is a power of two: 1, 2, 4, 8, and so on.
+pub fn is_pow2(value: int) -> bool { return (value > 0) and ((value & (value - 1)) == 0) }
+
+// Returns the smallest power of two that is at least value (1 for value <= 1).
+// panics: value is past 2^62
+pub fn next_pow2(value: int) -> int {
+    let mut power = 1
+    while power < value { set power *= 2 }
+    return power
+}
+
+// Returns a / b rounded toward negative infinity: div_floor(7, -2) is -4.
+// panics: b is 0
+pub fn div_floor(a: int, b: int) -> int {
+    let quotient = a / b
+    return if ((a % b) != 0) and ((a < 0) != (b < 0)) then quotient - 1 else quotient
+}
+
+// Returns a - (b * div_floor(a, b)), which has the sign of b: mod_floor(-1, 5) is 4 and mod_floor(1, -5)
+// is -4.
+// panics: b is 0
+pub fn mod_floor(a: int, b: int) -> int {
+    let remainder = a % b
+    return if (remainder != 0) and ((remainder < 0) != (b < 0)) then remainder + b else remainder
+}
+
+// Returns the Euclidean quotient, the one that leaves a remainder that is never negative: div_euclid(-7, 2)
+// is -4.
+// panics: b is 0
+pub fn div_euclid(a: int, b: int) -> int {
+    let quotient = a / b
+    if (a % b) < 0 then return if b > 0 then quotient - 1 else quotient + 1
+    return quotient
+}
+
+// Returns the Euclidean remainder, which is never negative: mod_euclid(-7, 2) is 1.
+// panics: b is 0
+pub fn mod_euclid(a: int, b: int) -> int {
+    let remainder = a % b
+    if remainder < 0 then return if b > 0 then remainder + b else remainder - b
+    return remainder
+}

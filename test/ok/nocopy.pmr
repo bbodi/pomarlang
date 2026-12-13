@@ -1,0 +1,92 @@
+// NoCopy makes structs non-copyable by value while allowing in-place initialization,
+// factory returns, fixed-array literal initialization, heap/arena placement, and pointer borrows.
+import "std/thread"
+
+let GLOBAL_FLAG = thread::AtomicBool(false)
+let GLOBAL_LOCK = thread::Mutex()
+
+struct Pinned {
+    tag:     int,
+    no_copy: NoCopy,
+}
+
+fn Pinned.make(tag: int) -> Pinned {
+    return Pinned(tag = tag, no_copy = NoCopy())
+}
+
+fn read_pinned(pinned: *Pinned) -> int {
+    return pinned.tag
+}
+
+struct App {
+    mutex:   thread::Mutex,
+    counter: thread::AtomicInt,
+    pinned:  Pinned,
+}
+
+fn App.make(tag: int) -> App {
+    return App(
+        mutex   = thread::Mutex(),
+        counter = thread::AtomicInt(10),
+        pinned  = Pinned.make(tag),
+    )
+}
+
+fn lock_all(slice: []thread::Mutex) -> int {
+    let mut locked = 0
+    for lock in &slice {
+        let own guard = lock.lock()
+        set locked += 1
+        thread::unlock(own guard)
+    }
+    return locked
+}
+
+#alloc fn main() {
+    let own global_guard = GLOBAL_LOCK.lock()
+    GLOBAL_FLAG.store(true)
+    thread::unlock(own global_guard)
+
+    let app = App.make(7)
+    let own app_guard = app.mutex.lock()
+    app.counter.add(5)
+    thread::unlock(own app_guard)
+
+    let locks = [2]thread::Mutex[thread::Mutex(), thread::Mutex()]
+    let visited = {
+        let mut count = 0
+        for lock in &locks {
+            let own guard = lock.lock()
+            set count += 1
+            thread::unlock(own guard)
+        }
+        count
+    }
+    let slice_count = lock_all(locks.slice(0, 2))
+
+    let mut arena     = #alloc mem::Arena.create(65536, name = "nocopy")
+    let mut memory    = mut arena.allocator()
+    let mut heap_lock = #unsafe mem::alloc[thread::Mutex](&mut memory, 1)
+    #unsafe mem::write(heap_lock, thread::Mutex())
+    let own heap_guard = heap_lock.lock()
+    thread::unlock(own heap_guard)
+
+    let maybe_pinned: ?Pinned = some(Pinned.make(42))
+    let from_opt = if let ptr = &maybe_pinned then read_pinned(ptr) else 0
+
+    println(
+        GLOBAL_FLAG.load(),
+        " ",
+        app.counter.load(),
+        " ",
+        read_pinned(&app.pinned),
+        " ",
+        visited,
+        " ",
+        slice_count,
+        " ",
+        from_opt,
+        " ",
+        #sizeof(NoCopy),
+    )
+}

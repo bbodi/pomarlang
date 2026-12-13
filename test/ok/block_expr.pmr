@@ -1,0 +1,66 @@
+// A block where a value goes runs on the spot; its last expression is its value. A mut inside it ends with it.
+own struct Conn { id: int }
+struct Point { x: int, y: int }
+fn close(conn: own Conn) -> int {
+    let id = conn.id
+    #unsafe forget(own conn)
+    return id
+}
+fn first_or(found: bool, fallback: int) -> int {
+    let value = {
+        if found then return 1
+        fallback
+    }
+    return value
+}
+fn twice(value: i64) -> i64 { return value * 2 }
+fn run(label: Str, body: #block()) {
+    println(label)
+    body()
+}
+fn main() {
+    let pressed = true
+    let bg      = {
+        let bg = if pressed then 2 else 1
+        bg
+    }
+    println(bg)
+    let point = {
+        let mut local_point = Point(x = 1, y = 2)
+        set local_point.y = 5
+        local_point
+    }
+    println(point.x, " ", point.y)
+    println(first_or(true, 7), " ", first_or(false, 7))
+    let wide: i64 = {
+        let small: i32 = 3
+        small
+    }
+    println(wide)
+    println(twice({
+        let four = 4
+        four
+    }))
+    let mut total = 0
+    for i in 0..5 {
+        let tens = {
+            if i == 3 then continue
+            i * 10
+        }
+        set total += tens
+    }
+    println(total)
+    run("a block argument is still a block", { println("ran") })
+    let maybe: ?int = { some(5) }
+    println(maybe orelse 0)
+    let nested = {
+        let two = { 1 + 1 }
+        two * 3
+    }
+    println(nested)
+    let own conn = {
+        let own made = Conn(id = 4)
+        own made
+    }
+    println(close(own conn))
+}

@@ -1,0 +1,82 @@
+// std/process on linux and macos: group, terminate, kill
+import "std/os"
+import "std/process"
+
+fn shell(allocator: *mut mem::Allocator, line: Str, group: bool) -> process::Cmd {
+    let mut cmd = process::Cmd(mut allocator, "sh", clone(mut allocator, ["-c", line]))
+    set cmd.stdin = process::Stdio.Null
+    set cmd.group = group
+    return cmd
+}
+
+// whether a process is still there: kill -0
+#alloc fn alive(allocator: *mut mem::Allocator, pid: Str) -> bool {
+    let mut cmd = process::Cmd(mut allocator, "kill", clone(mut allocator, ["-0", pid]))
+    set cmd.stderr = process::Stdio.Null
+    let status     = #alloc process::Status.run(mut allocator, cmd) orelse err { panic("no kill") }
+    return status.success()
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    // terminate asks: the shell's trap answers, and the sleep it started dies with the group
+    let mut cmd = shell(&mut memory, "trap 'exit 3' TERM; sleep 30 & echo $!; wait", group = true)
+    set cmd.stdout = process::Stdio.Pipe
+    let own child = #alloc process::Child.spawn(&mut memory, cmd) orelse err { panic("spawn failed") }
+    let own out   = process::take_stdout(&mut child)
+    let child_pid = {
+        let mut child_pid = ""
+        for line in os::lines(&mut out, &mut memory) {
+            set child_pid = clone(&mut memory, line)
+            break
+        }
+        child_pid
+    }
+    os::close(own out)
+    println("sleep alive ", #alloc alive(&mut memory, child_pid))
+    process::terminate(&mut child)
+    let terminate_status = process::wait(own child)
+    println("terminated: code ", terminate_status.code, " signal ", terminate_status.signal)
+    // the group dies a moment after the wait, later under load: poll for up to a second
+    let sleep_gone = {
+        let mut gone = false
+        for _ in 0..100 {
+            if not #alloc alive(&mut memory, child_pid) {
+                set gone = true
+                break
+            }
+            os::sleep(0.01)
+        }
+        gone
+    }
+    println("sleep alive after ", not sleep_gone)
+
+    // kill ends it at once, trap or not
+    let own kill_child = #alloc process::Child.spawn(&mut memory, shell(
+        &mut memory,
+        "trap '' TERM; sleep 30",
+        group = true,
+    )) orelse err {
+        panic("spawn failed")
+    }
+    os::sleep(0.05)
+    process::kill(&mut kill_child)
+    let kill_status = process::wait(own kill_child)
+    println("killed: code ", kill_status.code, " signal ", kill_status.signal)
+
+    // without group, terminate reaches the child itself: exec, so that the child is the sleep and no sleep
+    // outlives the test holding its stdout
+    let own one = #alloc process::Child.spawn(&mut memory, shell(
+        &mut memory,
+        "exec sleep 30",
+        group = false,
+    )) orelse err {
+        panic("spawn failed")
+    }
+    os::sleep(0.05)
+    process::terminate(&mut one)
+    let os1 = process::wait(own one)
+    println("plain: code ", os1.code, " signal ", os1.signal)
+}
