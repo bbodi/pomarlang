@@ -2,6 +2,7 @@
    and the build constants #build reads. */
 #include "load.h"
 #include "os.h"
+#include <errno.h>
 #ifndef _MSC_VER
 #include <unistd.h>
 #endif
@@ -83,7 +84,8 @@ char *dir_of(const char *p) {
 /* dir_of into the caller's buffer */
 static void folder_of(const char *p, char *out, size_t cap) {
 	const char *s = strrchr(p, '/');
-	if (s) snprintf(out, cap, "%.*s", (int)(s - p), p); else snprintf(out, cap, ".");
+	if (s == p) snprintf(out, cap, "/");
+	else if (s) snprintf(out, cap, "%.*s", (int)(s - p), p); else snprintf(out, cap, ".");
 }
 
 /* name_linux, name_android, name_macos, name_windows, name_wasm, name_unix: the OS the suffix names,
@@ -134,6 +136,9 @@ void load_fail(const char *fmt, ...) {
 
 /* ---- modules ---- */
 
+/* Canonical path hash to the first unit in its collision chain. Paths stay out of the name interner. */
+static U32Map real_keys;
+
 /* one file of a module, from src (taken over); the file's index */
 static u32 add_file(const char *path, char *src, u32 len, StrId import_path, u32 unit, StrId name) {
 	Module m = {0};
@@ -168,21 +173,83 @@ static int load_file(const char *path, StrId import_path, u32 unit, StrId name) 
 
 int is_file(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
+/* ---- per-directory facts, kept by the directory's StrId: its resolved path and its .pmr names.
+   Every import asks about the same few hundred folders; load_reset forgets them, as the files may change ---- */
+typedef struct {
+	StrList pmrs;      /* the .pmr names, sorted; filled once listed != 0 */
+	char *real;        /* the resolved path; NULL when the directory does not exist */
+	u8 listed;         /* 0 not asked, 1 listed, 2 cannot be opened */
+	u8 resolved;       /* 0 not asked, 1 asked */
+} DirInfo;
+static VEC(DirInfo *) dir_infos;   /* a pointer each: a list handed out stays valid while the vector grows */
+
+static DirInfo *dir_info(const char *dir) {
+	StrId id = intern(dir, (u32)strlen(dir));
+	while (dir_infos.n <= id) vpush(dir_infos, NULL);
+	if (!dir_infos.v[id]) dir_infos.v[id] = xcalloc(sizeof(DirInfo));
+	return dir_infos.v[id];
+}
+
+/* the sorted .pmr names of dir (a missing directory has none); NULL when it exists but cannot be listed */
+static const StrList *dir_pmr_names(const char *dir) {
+	DirInfo *di = dir_info(dir);
+	if (!di->listed) {
+		DIR *d = opendir(dir);
+		if (!d) {
+			di->listed = errno == ENOENT || errno == ENOTDIR ? 1 : 2;
+		} else {
+			for (struct dirent *e; (e = readdir(d));) if (e->d_name[0] != '.' && is_pmr_name(e->d_name)) list_push(&di->pmrs, e->d_name);
+			closedir(d);
+			if (di->pmrs.n > 1) qsort(di->pmrs.v, di->pmrs.n, sizeof *di->pmrs.v, cmp_str);
+			di->listed = 1;
+		}
+	}
+	return di->listed == 1 ? &di->pmrs : NULL;
+}
+
+/* the same, for asking whether one name is there: NULL where the file system ignores case, so a
+   name that differs only in case would be missed */
+static const StrList *dir_pmr_names_exact(const char *dir) {
+#if defined(_WIN32) || defined(__APPLE__)
+	return NULL;
+#else
+	return dir_pmr_names(dir);
+#endif
+}
+
+/* false only when names (a dir's listing) proves the file prefix+suffix is not on disk and no overlay stands for it */
+static int may_exist(const StrList *names, const char *prefix, const char *suffix) {
+	const char *seg = strrchr(prefix, '/'); seg = seg ? seg + 1 : prefix;
+	char name[8192], path[8192];
+	snprintf(name, sizeof name, "%s%s", seg, suffix);
+	if (!names || name[0] == '.') return 1;
+	char *key = name;
+	if (names->n && bsearch(&key, names->v, names->n, sizeof *names->v, cmp_str)) return 1;
+	snprintf(path, sizeof path, "%s%s", prefix, suffix);
+	return overlays.n && overlay_find(path) >= 0;
+}
+
 /* key with its folder made absolute and its links resolved; key itself when the folder does not exist */
-static char *real_key_of(const char *key) {
-	char dir[8192], real[8192];
+static const char *real_key_of(const char *key, char *out, size_t cap) {
+	char dir[8192];
 	folder_of(key, dir, sizeof dir);
 	const char *slash = strrchr(key, '/'), *base = slash ? slash + 1 : key;
+	DirInfo *di = dir_info(dir);
+	if (!di->resolved) {
+		char real[8192];
 #ifdef _WIN32
-	struct stat st;
-	int ok = stat(dir, &st) == 0 && _fullpath(real, dir, sizeof real);
-	if (ok) for (char *c = real; *c; c++) if (*c == '\\') *c = '/';
+		struct stat st;
+		int ok = stat(dir, &st) == 0 && _fullpath(real, dir, sizeof real);
+		if (ok) for (char *c = real; *c; c++) if (*c == '\\') *c = '/';
 #else
-	int ok = realpath(dir, real) != NULL;
+		int ok = realpath(dir, real) != NULL;
 #endif
-	if (!ok) return xstrdup(key);
-	char out[16448]; snprintf(out, sizeof out, "%s/%s", real, base);
-	return xstrdup(out);
+		if (ok) di->real = xstrdup(real);
+		di->resolved = 1;
+	}
+	if (!di->real) return key;
+	snprintf(out, cap, "%s/%s", di->real, base);
+	return out;
 }
 
 /* ---- #embed files: checked when parsed, read when the code generator first wants the bytes ---- */
@@ -230,7 +297,8 @@ int is_folder_module(const char *dir) {
 	while (folder_answers.n <= id) vpush(folder_answers, 0);
 	if (!folder_answers.v[id]) {
 		char p[16512]; snprintf(p, sizeof p, "%s/%s.pmr", dir, last_seg(dir));
-		folder_answers.v[id] = is_file(p) ? 2 : 1;
+		/* the listing rules out most folders with no stat; a hit is still checked, as x.pmr may be a folder */
+		folder_answers.v[id] = may_exist(dir_pmr_names_exact(dir), p, "") && is_file(p) ? 2 : 1;
 	}
 	return folder_answers.v[id] == 2;
 }
@@ -239,22 +307,22 @@ int is_folder_module(const char *dir) {
 static const char *os_file(const char *prefix) {
 	if (strcmp(files_os, "android")) return files_os;
 	/* x_linux.pmr and x_linux_test.pmr go together: either _android file replaces both */
-	char path[8192]; snprintf(path, sizeof path, "%s_android.pmr", prefix);
-	if (access(path, R_OK) == 0) return "android";
+	char dir[8192], path[8192];
+	folder_of(prefix, dir, sizeof dir);
+	const StrList *names = dir_pmr_names_exact(dir);
+	snprintf(path, sizeof path, "%s_android.pmr", prefix);
+	if (may_exist(names, prefix, "_android.pmr") && access(path, R_OK) == 0) return "android";
 	snprintf(path, sizeof path, "%s_android_test.pmr", prefix);
-	return access(path, R_OK) == 0 ? "android" : "linux";
+	return may_exist(names, prefix, "_android_test.pmr") && access(path, R_OK) == 0 ? "android" : "linux";
 }
 
 /* The files of folder module dir, in the order they load: dir/dir.pmr, the shared files by name, the _unix
    files, the target OS's, then in a test build the _test files in the same order. Another OS's file is skipped. */
 static void load_folder(const char *dir, StrId import_path, u32 unit, StrId name) {
 	const char *name_of_dir = last_seg(dir);
-	DIR *d = opendir(dir);
-	if (!d) return;
-	StrList names = {0};
-	for (struct dirent *e; (e = readdir(d));) if (e->d_name[0] != '.' && is_pmr_name(e->d_name)) list_push(&names, e->d_name);
-	closedir(d);
-	qsort(names.v, names.n, sizeof *names.v, cmp_str);
+	const StrList *names_list = dir_pmr_names(dir);
+	if (!names_list) return;
+	const StrList names = *names_list;
 	/* rank: 0 the file named like the folder, 1 shared, 2 _unix, 3 this OS's; +4 for a _test file; -1 for another OS's */
 	for (int pass = 0; pass < 8; pass++) {
 		if (pass >= 4 && module_tests == MODULE_TESTS_SKIP) break;
@@ -275,8 +343,13 @@ static void load_folder(const char *dir, StrId import_path, u32 unit, StrId name
 			if (f >= 0 && test) { mods.v[f].is_test = 1; mods.v[f].tests_run = module_tests == MODULE_TESTS_RUN; }
 		}
 	}
-	for (u32 i = 0; i < names.n; i++) free(names.v[i]);
-	free(names.v);
+}
+
+/* prefix+suffix as one file of a module, unless the directory listing shows it is not there: -1 when not read */
+static int load_variant(const StrList *names, const char *prefix, const char *suffix, StrId import_path, u32 unit, StrId name) {
+	if (!may_exist(names, prefix, suffix)) return -1;
+	char path[8192]; snprintf(path, sizeof path, "%s%s", prefix, suffix);
+	return load_file(path, import_path, unit, name);
 }
 
 /* The module at prefix (a path without .pmr): prefix.pmr, then prefix_unix.pmr and prefix_<os>.pmr
@@ -311,9 +384,12 @@ u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 to
 			snprintf(key, sizeof key, "%s", up);
 		}
 	}
-	char *real_key = real_key_of(key);
-	for (u32 i = 0; i < mods.n; i++) if (mods.v[i].real_key && !strcmp(mods.v[i].real_key, real_key)) {
-		free(real_key);
+	char resolved[16448];
+	const char *real_key = real_key_of(key, resolved, sizeof resolved);
+	u32 hash = intern_hash(real_key, (u32)strlen(real_key));
+	if (hash == NONE) hash = 0;   /* NONE marks an empty U32Map slot */
+	u32 first = u32map_get(&real_keys, hash);
+	for (u32 i = first; i != NONE; i = mods.v[i].real_key_next) if (!strcmp(mods.v[i].real_key, real_key)) {
 		/* pomar check . loads every module first, so an import can find a test-only one already loaded */
 		if (tok != NONE && mods.v[i].is_test) error_at(tok, "%s only has a _test.pmr file and cannot be imported", str_of(import_path));
 		return i;
@@ -326,20 +402,23 @@ u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 to
 	if (folder[0]) load_folder(folder, import_path, unit, name);
 	else if (exact) load_file(exact, import_path, unit, name);
 	else {
-		snprintf(path, sizeof path, "%s.pmr", prefix);
-		load_file(path, import_path, unit, name);
-		if (is_unix(files_os)) { snprintf(path, sizeof path, "%s_unix.pmr", prefix); load_file(path, import_path, unit, name); }
+		/* one listing of the folder says which of the variants exist: a missing one costs no failed open */
+		char pdir[8192]; folder_of(prefix, pdir, sizeof pdir);
+		const StrList *names = dir_pmr_names_exact(pdir);
+		load_variant(names, prefix, ".pmr", import_path, unit, name);
+		if (is_unix(files_os)) load_variant(names, prefix, "_unix.pmr", import_path, unit, name);
 		const char *os = os_file(prefix);
-		snprintf(path, sizeof path, "%s_%s.pmr", prefix, os);
-		load_file(path, import_path, unit, name);
+		char suffix[64];
+		snprintf(suffix, sizeof suffix, "_%s.pmr", os);
+		load_variant(names, prefix, suffix, import_path, unit, name);
 		/* a test build: the _test files join the module, after its other files. The module under test may be
 		   only a _test file: black-box tests that import what they test, which nothing can import */
 		if (module_tests == MODULE_TESTS_RUN || (module_tests != MODULE_TESTS_SKIP && mods.n > unit)) {
 			const char *tos = os;
 			for (int i = 0; i < 3; i++) {
 				if (i == 1 && !is_unix(files_os)) continue;
-				snprintf(path, sizeof path, i == 0 ? "%s_test.pmr" : i == 1 ? "%s_unix_test.pmr" : "%s_%s_test.pmr", prefix, tos);
-				int f = load_file(path, import_path, unit, name);
+				snprintf(suffix, sizeof suffix, i == 0 ? "_test.pmr" : i == 1 ? "_unix_test.pmr" : "_%s_test.pmr", tos);
+				int f = load_variant(names, prefix, suffix, import_path, unit, name);
 				if (f >= 0) { mods.v[f].is_test = 1; mods.v[f].tests_run = module_tests == MODULE_TESTS_RUN; }
 			}
 		}
@@ -368,7 +447,9 @@ u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 to
 		add_file(path, xcalloc(1), 0, import_path, unit, name);
 	}
 	mods.v[unit].key = xstrdup(key);
-	mods.v[unit].real_key = real_key;
+	mods.v[unit].real_key = xstrdup(real_key);
+	mods.v[unit].real_key_next = first;
+	u32map_put(&real_keys, hash, unit);
 	return unit;
 }
 
@@ -392,7 +473,7 @@ int load_root(const char *file) {
 
 /* the prelude: std/str.pmr, array.pmr, map.pmr and string.pmr declare Str, Array, Map and String and
    their functions, std/core.pmr the free ones; all are in every program */
-void load_prelude(void) {
+static void load_prelude(void) {
 	static const struct { const char *file, *name; u32 *mod; } prelude[] = {
 		{"str", "std_str", &prelude_mod}, {"array", "std_array", &prelude_array_mod}, {"map", "std_map", &prelude_map_mod},
 		{"string", "std_string", &prelude_string_mod}, {"core", "std_core", &prelude_core_mod},
@@ -410,7 +491,7 @@ void load_prelude(void) {
    their _test files too, so a test reaches the helpers an imported module's tests declare whether it runs alone or
    with the whole project; std and vendor never do, and no imported module's tests run (Module.tests_run). */
 U32Map import_targets;
-void load_imports(const char *root_dir) {
+static void load_imports(const char *root_dir) {
 	int imported_tests = test_build || load_tests ? MODULE_TESTS_HELPERS : MODULE_TESTS_SKIP;
 	for (u32 mi = 0; mi < mods.n; mi++) {
 		u32 root = mods.v[mi].root;
@@ -460,6 +541,13 @@ void load_imports(const char *root_dir) {
 	module_tests = MODULE_TESTS_SKIP;
 }
 
+/* Skip tests in the prelude. load_imports decides which dependencies supply test helpers. */
+void load_program(const char *root_dir) {
+	module_tests = MODULE_TESTS_SKIP;
+	load_prelude();
+	load_imports(root_dir);
+}
+
 /* imports must not form a cycle */
 static int visit(u32 m, u8 *state, VecU32 *order) {
 	if (state[m] == 2) return 1;
@@ -497,11 +585,19 @@ int load_order(void) {
 
 void load_reset(void) {
 	folder_answers.n = 0;   /* the files may have changed since */
+	for (u32 i = 0; i < dir_infos.n; i++) {
+		DirInfo *di = dir_infos.v[i];
+		if (!di) continue;
+		for (u32 k = 0; k < di->pmrs.n; k++) free(di->pmrs.v[k]);
+		free(di->pmrs.v); free(di->real); free(di);
+	}
+	dir_infos.n = 0;
 	for (u32 i = 0; i < mods.n; i++) { free(mods.v[i].path); free(mods.v[i].src); free(mods.v[i].line_start); free(mods.v[i].key); free(mods.v[i].real_key); }
 	mods.n = 0;
 	for (u32 e = 0; e < embeds.n; e++) { free(embeds.v[e].path); free(embeds.v[e].bytes); }
 	embeds.n = 0;
 	module_init_order.n = 0;
+	u32map_clear(&real_keys);
 	u32map_clear(&import_targets);
 	module_tests = MODULE_TESTS_SKIP;
 }

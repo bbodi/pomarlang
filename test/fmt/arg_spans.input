@@ -1,0 +1,22 @@
+// named and positional arguments nest: each argument ends where the parser says, not where a name= looks like it does
+fn nested(ui: *mut int, n: int) {
+    label(ui,7,text=pair(a,1,size=2),size=12)
+    label(ui,100,text=pair(bb,22,size=3),size=9)
+    label(ui,-3,text=pair(c,3,size=4),size=100)
+    outer(inner(x=1,y=f(z=2)),w=3)
+    grid(ui,1,a=2,b=f(x=1,y=2))
+    grid(ui,22,a=33,b=f(x=11,y=22))
+    grid(ui,333,a=4,b=f(x=1))
+}
+
+// value cases keep their arms, and their == is not a binary operator, around calls with named arguments
+fn cases(n: int, k: int) {
+    if n == { 1 => put(k=1,v=pair(a=2,b=3)), 2 => put(k=22,v=pair(a=4,b=5)), else => put(k=333,v=6) }
+    if n==k {
+        put(k=1,v=n == k)
+    }
+    if n == { 1 => { put(n,v=1) } else => { put(k,v=2) } }
+}
+
+// a mutability mark in a slice or pointer type, and a qualified type that starts with the same name
+fn marks[T, m](a: []m   T, b: []m::Thing, c: *m   T, d: *m::Thing, e: []mut T, f: []T) -> *m T { return &m   a[0] }

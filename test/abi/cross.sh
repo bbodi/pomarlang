@@ -17,7 +17,7 @@ fi
 command -v cc >/dev/null 2>&1 || { echo "skipped: no cc"; echo "0 passed, 0 failed"; rm -rf "$tmp"; exit 0; }
 # The freestanding cases supply their own runtime and linker.
 mkdir -p "$tmp/pomar/build"; cp -r src "$tmp/pomar/src"
-sed 's/if (generate(&opt, &b)) return 1;/return generate(\&opt, \&b);/' src/main.c > "$tmp/pomar/src/main.c"
+sed 's/if (setup_toolchain(&opt, cross, &b)) return 1;/return generate(\&opt, \&b);/' src/main.c > "$tmp/pomar/src/main.c"
 if ! grep -Fq 'return generate(&opt, &b);' "$tmp/pomar/src/main.c"; then
 	echo "FAIL test/abi/cross.sh: cannot locate object generation in src/main.c"
 	echo "0 passed, 1 failed"; rm -rf "$tmp"; exit 1

@@ -160,6 +160,8 @@ static u32 xput(u32 v) { vpush(extra, v); return extra.n - 1; }
 static u32 parse_type(void);
 static u32 parse_type_arg(void);
 static int is_bit(StrId s);
+/* in a type, at a mutability parameter's name that is a mark, []m T or *m T, and not the start of a path m::T */
+static int type_bit_mark_at(u32 token) { return K(token) == T_IDENT && is_bit(TOKSTR(token)) && K(token + 1) != T_COLONCOLON; }
 /* at a mutability parameter's name: does what follows make it a mark, &m x or m x, rather than a value m? */
 static int bit_mark_follows(u32 token) { int k = K(token + 1); return k == T_IDENT || k == T_TIDENT || k == T_DIRECTIVE; }
 static u32 parse_expr(void);
@@ -366,7 +368,7 @@ NOINLINE static u32 parse_slice(u32 t) {
 	adv(); adv();
 	u32 bn = NONE;
 	if (accept(T_MUT)) bn = mkf(N_TY_BIT, t, NONE, 0, 0, BIT_MUT);
-	else if (at(T_IDENT) && is_bit(TOKSTR(P)) && K(P + 1) != T_COLONCOLON) { layout_role(P, LAYOUT_TYPE_PREFIX); bn = mkf(N_TY_BIT, t, TOKSTR(adv()), 0, 0, BIT_PARAM); }
+	else if (type_bit_mark_at(P)) { layout_role(P, LAYOUT_TYPE_PREFIX); bn = mkf(N_TY_BIT, t, TOKSTR(adv()), 0, 0, BIT_PARAM); }
 	u32 el = parse_type_one();
 	u32 start = extra.n;
 	xput(1); xput(intern("Slice", 5)); xput(bn == NONE ? 1 : 2); xput(el);
@@ -473,7 +475,7 @@ static u32 parse_type_one(void) {
 	if (accept(T_STAR)) {
 		int m = accept(T_MUT) ? F_MUT : 0;
 		u32 bit = 0;   /* *m T: as writable as the argument bound to m */
-		if (!m && at(T_IDENT) && is_bit(TOKSTR(P)) && K(P + 1) != T_COLONCOLON) { layout_role(P, LAYOUT_TYPE_PREFIX); bit = 1 + TOKSTR(adv()); }
+		if (!m && type_bit_mark_at(P)) { layout_role(P, LAYOUT_TYPE_PREFIX); bit = 1 + TOKSTR(adv()); }
 		if (at(T_DIRECTIVE)) { u32 fn = parse_marked_fn_type(t, m || bit); if (fn != NONE) return fn; }
 		if (at(T_FN)) return parse_fn_type(t, m || bit);
 		u32 in = type_operand();
@@ -539,7 +541,7 @@ static u32 parse_args(u32 *count) {
 	u32 mark = list_begin();
 	while (!at(T_RPAREN) && !at(T_EOF)) {
 		u32 a;
-		if (at(T_IDENT) && K(P + 1) == T_EQ) { u32 name = adv(); adv(); a = mk(N_NAMED, name, parse_expr(), 0); layout_end(name); }
+		if (at(T_IDENT) && K(P + 1) == T_EQ) { u32 name = adv(); adv(); a = mk(N_NAMED, name, parse_expr(), 0); layout_role(name, LAYOUT_NAMED_ARG); layout_end(name); }
 		else a = parse_expr();
 		vpush(scratch, a);
 		if (!accept(T_COMMA)) break;

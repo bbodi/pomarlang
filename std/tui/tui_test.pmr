@@ -21,6 +21,225 @@ fn test_filter_scores() {
     assert(selected_row(&mut memory, rows, &state) == some(1))
 }
 
+#alloc fn test_osc_color_reply_splits() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "OSC splits")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    for reply in [
+        "\x1b]11;rgb:0000/0001/0002\x07",
+        "\x1b]11;rgb:0000/0001/0002\x1b\\",
+        "\x1b]10;rgb:A/bC/123\x1b\\",
+        "\x1b]12;rgba:f/00/abc/DE01\x07",
+        "\x1b]4;255;#AbC\x1b\\",
+        "\x1b]4;0;#012345\x07",
+        "\x1b]4;00000255;rgba:ffff/ffff/ffff/ffff\x1b\\",
+        "\x1b]11;#abcdefabc\x07",
+        "\x1b]10;#123456abcdef\x1b\\",
+    ] {
+        for split in 1..reply.len() {
+            feed(&mut terminal, reply.slice(0, split))
+            let prefix = parse_next(&mut terminal, last = false)
+            assert(prefix.byte_count == 0 and prefix.event == none, "split at byte ${split}")
+            feed(&mut terminal, reply.slice(split, reply.len()))
+            feed(&mut terminal, "/")
+            expect_plain_key(&mut memory, &mut terminal, c'/')
+            assert(Event.next(&mut memory, &mut terminal, none) == none)
+        }
+        for last in [false, true] {
+            let parsed = parse(reply, last)
+            assert(parsed.byte_count == reply.len() and parsed.event == none)
+        }
+    }
+    close(own terminal)
+}
+
+fn expect_alt_bracket(input: Str, last: bool) {
+    let parsed = parse(input, last)
+    assert(parsed.byte_count == 2)
+    let event = parsed.event orelse panic("lost Alt+]")
+    assert(if event as Event.Key then event.code == c']' and event.mods == collections::BitSet.one(Mod.Alt) else false)
+}
+
+fn test_osc_color_reply_fallback() {
+    for prefix in ["\x1b]", "\x1b]1", "\x1b]11;", "\x1b]10;rgb", "\x1b]4;123;rgba"] {
+        expect_alt_bracket(prefix, last = true)
+    }
+    for invalid in [
+        "\x1b]a",
+        "\x1b]1a",
+        "\x1b]13;",
+        "\x1b]11;foo",
+        "\x1b]4;;#fff\x07",
+        "\x1b]4;1a;#fff\x07",
+        "\x1b]4;000000000",
+    ] {
+        expect_alt_bracket(invalid, last = false)
+        expect_alt_bracket(invalid, last = true)
+    }
+    let split   = "\x1b]4;000000000;rgba"
+    let pending = parse(split, last = false)
+    assert(pending.byte_count == 0 and pending.event == none)
+    expect_alt_bracket(split, last = true)
+}
+
+fn test_malformed_osc_color_reply_consumption() {
+    for last in [false, true] {
+        for reply in ["\x1b]10;#ffff\x07", "\x1b]11;rgb:a/b/\x07", "\x1b]11;rgba:a/b/c\x1b\\"] {
+            let parsed = parse(reply, last)
+            assert(parsed.byte_count == reply.len() and parsed.event == none)
+        }
+        assert(parse("\x1b]12;rgb:12345\x07", last).byte_count == "\x1b]12;rgb:1234".len())
+        assert(parse("\x1b]11;rgb:a//b\x07", last).byte_count == "\x1b]11;rgb:a/".len())
+        assert(parse("\x1b]11;rgb:a/b/c/d\x07", last).byte_count == "\x1b]11;rgb:a/b/c".len())
+        assert(parse("\x1b]11;rgb:a/b/g\x07", last).byte_count == "\x1b]11;rgb:a/b/".len())
+    }
+}
+
+fn test_osc_color_reply_timeout() {
+    for cut in ["\x1b]11;rgb:", "\x1b]11;rgb:0000/", "\x1b]10;rgba:f/0/b/", "\x1b]4;1;#", "\x1b]12;#aaa"] {
+        let parsed = parse(cut, last = true)
+        assert(parsed.byte_count == cut.len() and parsed.event == none)
+    }
+    for split in ["\x1b]11;rgb:0000/\x1b", "\x1b]11;rgb:0000/0001/0002\x1b"] {
+        let parsed = parse(split, last = true)
+        assert(parsed.byte_count == split.len() and parsed.event == none)
+    }
+}
+
+#alloc fn test_escape_before_osc_color_reply() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "Esc before OSC")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    feed(&mut terminal, "\x1b\x1b]11;rgb:0/0/0\x07")
+    expect_plain_key(&mut memory, &mut terminal, KEY_ESC)
+    assert(terminal.in_at == 1)
+    let reply = parse_next(&mut terminal, last = false)
+    assert(reply.byte_count == 15 and reply.event == none)
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+fn test_escape_before_truncated_osc_color_reply() {
+    let input = "\x1b\x1b]11;rgb:0/0/0\x1b"
+    let first = parse(input, last = false)
+    assert(first.byte_count == 1)
+    let event = first.event orelse panic("lost Esc")
+    assert(if event as Event.Key {
+        event.code == KEY_ESC and event.mods == collections::BitSet[Mod].empty()
+    } else {
+        false
+    })
+    let rest    = input.slice(first.byte_count, input.len())
+    let pending = parse(rest, last = false)
+    assert(pending.byte_count == 0 and pending.event == none)
+    let timed_out = parse(rest, last = true)
+    assert(timed_out.byte_count == rest.len() and timed_out.event == none)
+}
+
+fn test_alt_up_from_prefixed_csi() {
+    let input  = "\x1b\x1b[A"
+    let parsed = parse(input, last = false)
+    assert(parsed.byte_count == input.len())
+    let event = parsed.event orelse panic("lost Alt+Up")
+    assert(if event as Event.Key {
+        event.code == KEY_UP and event.mods == collections::BitSet.one(Mod.Alt)
+    } else {
+        false
+    })
+}
+
+fn test_split_overlong_osc_palette_reply() {
+    let pending = parse("\x1b]4;000000000;rgb:1", last = false)
+    assert(pending.byte_count == 0 and pending.event == none)
+    let reply  = "\x1b]4;000000000;rgb:1/2/3\x07"
+    let parsed = parse(reply, last = false)
+    assert(parsed.byte_count == reply.len() and parsed.event == none)
+}
+
+#alloc fn test_split_overlong_osc_palette_reply_before_paste() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "OSC before paste")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    let prefix = "\x1b]4;000000000;rgb:0/0/0"
+    feed(&mut terminal, prefix)
+    feed(&mut terminal, "\x1b")
+    let pending = parse_next(&mut terminal, last = false)
+    assert(pending.byte_count == 0 and pending.event == none)
+    feed(&mut terminal, "[200~/\x1b[201~")
+    let reply = parse_next(&mut terminal, last = false)
+    assert(reply.byte_count == prefix.len() and reply.event == none)
+    assert(next_paste(&mut memory, &mut terminal) == "/")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+#alloc fn test_osc_color_reply_limit() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "OSC limit")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    let digits = "0".repeat(&mut memory, 114)
+    let reply  = fmt(&mut memory, "\x1b]4;${digits};rgb:1/2/3\x07")
+    assert(reply.len() == 129)
+    feed(&mut terminal, fmt(&mut memory, "${reply}?"))
+    expect_plain_key(&mut memory, &mut terminal, c'?')
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+#alloc fn test_malformed_osc_color_replies_leave_real_keys() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "malformed OSC")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    for suffix in ["?", "zzzz?"] {
+        feed(&mut terminal, fmt(&mut memory, "\x1b]11;rgb:0000/${suffix}"))
+        for code in suffix.chars() { expect_plain_key(&mut memory, &mut terminal, code) }
+        assert(Event.next(&mut memory, &mut terminal, none) == none)
+    }
+    close(own terminal)
+}
+
+#alloc fn test_osc_color_replies_leave_only_real_keys_and_paste() {
+    let mut arena    = #alloc mem::Arena.create(16 * mem::MB, name = "OSC input")
+    let mut memory   = mut arena.allocator()
+    let own terminal = Terminal.headless(&mut memory, 20, 5)
+    let bel               = "\x1b]11;rgb:0000/0001/0002\x07"
+    let string_terminated = "\x1b]10;rgb:0000/0001/0002\x1b\\"
+    for first in [bel, string_terminated] {
+        for second in [bel, string_terminated] {
+            feed(&mut terminal, fmt(&mut memory, "${first}${second}/"))
+            expect_plain_key(&mut memory, &mut terminal, c'/')
+            assert(Event.next(&mut memory, &mut terminal, none) == none)
+        }
+    }
+    for suffix in ["", "a", "1a"] {
+        feed(&mut terminal, fmt(&mut memory, "\x1b]${suffix}"))
+        let alt = Event.next(&mut memory, &mut terminal, none) orelse panic("lost Alt+]")
+        assert(if alt as Event.Key then alt.code == c']' and alt.mods == collections::BitSet.one(Mod.Alt) else false)
+        for code in suffix.chars() { expect_plain_key(&mut memory, &mut terminal, code) }
+    }
+    feed(&mut terminal, "\x1b")
+    expect_plain_key(&mut memory, &mut terminal, KEY_ESC)
+    feed(&mut terminal, "\x1b]11;rgb:0000/")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    feed(&mut terminal, "\x1b]11;rgb:0000/0001/0002\x1b")
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    feed(&mut terminal, "/")
+    expect_plain_key(&mut memory, &mut terminal, c'/')
+    feed(&mut terminal, "\x1b]11;rgb:0000/0001/0002\x1b[A")
+    expect_plain_key(&mut memory, &mut terminal, KEY_UP)
+    feed(&mut terminal, "/0001/?é界")
+    for code in "/0001/?é界".chars() { expect_plain_key(&mut memory, &mut terminal, code) }
+    feed(&mut terminal, fmt(&mut memory, "\x1b[200~0001/${bel}${string_terminated}\x1b[201~"))
+    assert(next_paste(&mut memory, &mut terminal) == fmt(&mut memory, "0001/${bel}${string_terminated}"))
+    assert(Event.next(&mut memory, &mut terminal, none) == none)
+    close(own terminal)
+}
+
+fn expect_plain_key(allocator: *mut mem::Allocator, terminal: *mut Terminal, code: u32) {
+    let event = Event.next(mut allocator, mut terminal, none) orelse panic("lost key")
+    assert(if event as Event.Key then event.code == code and event.mods == collections::BitSet[Mod].empty() else false)
+}
+
 // the text of the next event, which must be a paste
 fn next_paste(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Str {
     let event = Event.next(mut allocator, mut terminal, none) orelse panic("no event")

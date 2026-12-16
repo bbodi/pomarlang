@@ -67,6 +67,7 @@ if [ "$os" = linux ] && command -v zig > /dev/null; then
         *) maps="$maps -ffile-prefix-map=$zig_lib=zig" ;;
     esac
     CC="zig cc -target $zig_arch-linux-gnu.2.28 -fno-sanitize=undefined $maps"
+    AR="zig ar"; export AR
     echo "== building with $CC"
     # zig keeps its C library's startup files in its cache, with the folder of the build that first made them:
     # a cache of this build's own, filled from /, so they name neither another build's folder nor this one's.
@@ -90,11 +91,11 @@ fi
 
 make -C "$stage" all
 
-cp "$stage/build/pomar" "$stage/build/rt.o" "$stage/build/pomar-lsp" "$stage/bin/"
+cp "$stage/build/pomar" "$stage/build/rt.o" "$stage/build/libbearssl.a" "$stage/build/gl_loader.o" "$stage/build/pomar-lsp" "$stage/bin/"
 rm -rf "$stage/build"
 
 # zig compiles its C library's startup files itself, and their debug info names its folder whatever CC says
-for f in pomar pomar-lsp rt.o; do
+for f in pomar pomar-lsp rt.o libbearssl.a gl_loader.o; do
     for dir in "${HOME:-}" "$root"; do
         if [ -n "$dir" ] && grep -aqF "$dir/" "$stage/bin/$f"; then
             echo "== note: bin/$f names folders under $dir in its debug info; the archives of a release come from release.yml" >&2

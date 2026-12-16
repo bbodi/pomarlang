@@ -1,77 +1,75 @@
-Why build pomarlang instead of using...
-=========================================
+How Pomar differs from other languages
+======================================
 
-Many languages nail one piece of this -- none of them provide all three of
-pomarlang's priorities at the same time:
+Many languages get one of these right. None of them combine all three:
 
-  01. Sub-second native compiles (with tens of megabytes of RAM, not gigabytes)
-  02. Call-site obviousness (&mut / mut, own, set, #alloc, context-free readability)
-  03. Zero implicit behavior and low cognitive load for humans and AI agents
+  1. Sub-second native builds, in tens of megabytes of RAM instead of gigabytes
+  2. Mutation and effects marked at the call site (&mut / mut, own, set,
+     #alloc), so code reads without jumping to definitions
+  3. No implicit behavior, in a surface small enough for people and AI agents
+     to learn quickly
 
 Notes on specific languages:
 
 
-C & C++ -- No guardrails vs. 40 years of weight
------------------------------------------------
-C gives you raw speed and simplicity, but zero safety nets -- null pointers,
-silent overflow, invisible mutations, manual header/build-system soup, and no
-real slices, tagged enums, or error sets. C++ adds 40 years of hidden
-destructors, implicit conversions, unreadable template errors, and multi-minute
-compiles that fight both humans and AI agents.
+C & C++
+-------
+C is fast and simple, but it has no safety net: null pointers, silent
+overflow, invisible mutation, header and build-system sprawl, and no real
+slices, tagged enums or error sets. C++ adds hidden destructors, implicit
+conversions, long template errors and slow compiles.
 
 
-Rust -- Heavy compiles & workspace footprint
---------------------------------------------
-Strong safety guarantees, but slower compile times, large target/ folders,
-and analyzer processes that can need gigabytes of RAM -- a real bottleneck
-when running several AI coding agents in parallel worktrees. Lifetimes,
-borrow-checker choreography, complex trait bounds, and proc macros also
-require holding more global context just to make straightforward edits.
+Rust
+----
+Strong safety guarantees, paid for with slower compiles, large target/ folders
+and analyzers that can use gigabytes of RAM. That hurts when several AI agents
+work in parallel worktrees. Lifetimes, trait bounds and proc macros also mean
+holding more context to make a simple edit.
 
 
-Go -- Fast, but missing systems primitives
-------------------------------------------
-Fast builds and great pragmatic tooling (pomar borrows its project layout,
-pomar test, and pomar fmt spirit). But a garbage collector, nil pointer traps,
-no tagged enums or exhaustive matching, no explicit arena/memory caps, no linear
-handles, and high-friction C FFI leave a wide gap for games, graphics, and
-predictable systems work.
+Go
+--
+Fast builds and good tooling. Pomar borrows its project layout and the spirit
+of go test and gofmt. But the garbage collector, nil pointers, no tagged enums
+or exhaustive matching, no memory caps, no linear handles and awkward C FFI
+leave gaps for games, graphics and predictable systems work.
 
 
-Zig -- Comptime & defer vs. plain simplicity
---------------------------------------------
-Shared instinct on explicit allocators, but a very different trade-off on
-language surface: Zig leans heavily on comptime metaprogramming and out-of-order
-defer/errdefer cleanup at scope exit. pomarlang opts for a smaller, fixed
-grammar, direct linear own cleanup, and call-site mutation marks.
+Zig
+---
+Shares the instinct for explicit allocators, but the language surface is very
+different. Zig leans on comptime and on defer / errdefer running at scope exit.
+Pomar has a smaller fixed grammar, direct own cleanup and call-site mutation
+marks.
 
 
-Odin -- LLVM-based compiles
----------------------------
-A clean, practical language, but its LLVM-based builds are noticeably slower
-than pomar's native tinygen (https://github.com/bbodi/tinygen) pipeline.
-Odin also relies on implicit context and defer, where pomarlang uses
-explicit #alloc boundaries and linear own handles.
+Odin
+----
+A clean, practical language. Odin compiles through LLVM, while Pomar's debug
+builds use its own native tinygen (https://github.com/bbodi/tinygen) pipeline,
+which is built for very short compile times. Odin also uses an implicit context
+and defer, where Pomar uses explicit #alloc boundaries and own handles.
 
 
-Jai -- Not public & rich metaprogramming
-----------------------------------------
-Not publicly released yet, and built around powerful metaprogramming (macros,
-compile-time AST rewriting, arbitrary code execution). That power has a cost
-for local readability, and it makes code harder for AI agents to analyze and
-edit reliably. pomarlang trades it for a smaller, fixed grammar.
+Jai
+---
+Not publicly released yet, and built around heavy compile-time metaprogramming.
+That power adds context that both people and AI agents must hold in mind to
+read or edit a piece of code. Pomar uses a smaller fixed grammar instead.
 
 
-V (Vlang) -- Implicit memory vs. explicit arenas
-------------------------------------------------
-Aims for fast C-like compilation and simplicity, but relies on automatic/GC
-memory strategies rather than explicit bounded allocators. pomarlang makes no
-hidden-memory promises: every arena, heap cap, and resource hand-over is
-explicit and verifiable straight in the compiler and runtime.
+V
+-
+Aims for C-like compile speed and simplicity. Its default memory management is
+autofree (the compiler inserts frees), with an optional GC, rather than
+explicit bounded allocators. In Pomar every arena, heap cap and resource
+hand-over is written in the source, and the compiler and runtime check it.
 
 
-Goose (https://github.com/aardappel/goose) -- Genuinely cool!
--------------------------------------------------------------
-Honestly no strong objection -- Goose is a really cool language. Beyond those
-three principles, pomarlang also aims for an easier out-of-the-box WebAssembly
-and WebGL2 workflow via --target web alongside explicit #alloc arenas.
+Goose
+-----
+No strong objection: Goose (https://github.com/aardappel/goose) is a really
+cool language. Beyond the three priorities, Pomar aims for an easier
+WebAssembly and WebGL2 workflow through --target web, alongside explicit
+#alloc arenas.

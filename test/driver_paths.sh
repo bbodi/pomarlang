@@ -137,6 +137,81 @@ for f in "$tmp"/window.*.c; do
 	if grep -q '\.Larray_' "$f" && ! grep -Eq '\.Larray_[0-9]+_0"' "$f"; then bad "literal numbering in $(basename "$f")"; fi
 done
 
+# A cold cc probe and its warm cache serve both small and large direct mold links.
+if [ "$(uname -s)" = Linux ]; then
+	mkdir -p "$tmp/link-bin"
+	cat > "$tmp/link-bin/cc" <<'EOF'
+#!/bin/sh
+[ "$1" = '-###' ] || exit 1
+echo probe >> "$link_probes"
+printf ' "%s/mold" "%s" --gc-sections pomar-probe-in.o -o pomar-probe-out\n' "$link_bin" "${3#-Wl,}" >&2
+EOF
+	cat > "$tmp/link-bin/mold" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$link_args"
+# the objects on disk beside the output (its last argument) while mold runs: what a correct link must name
+for out do :; done
+n=0
+while [ -f "$out.$n.o" ]; do echo "$out.$n.o"; n=$((n+1)); done > "$link_objs"
+EOF
+	chmod +x "$tmp/link-bin/cc" "$tmp/link-bin/mold"
+	dd if=/dev/zero of="$tmp/payload" bs=1048576 count=5 2> "$tmp/err"
+	cat > "$tmp/large.pmr" <<'EOF'
+fn main() {
+    println(Str.from_bytes(#embed("payload")))
+}
+EOF
+	# CPUs this process may run on, as the kernel lists them (what sched_getaffinity counts)
+	allowed_cpus() {
+		sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null | tr ',' '\n' |
+			awk -F- 'NF == 2 { for (i = $1; i <= $2; i++) print i } NF == 1 && $1 != "" { print $1 }'
+	}
+	# The first n allowed CPUs as a taskset list, empty when there are fewer
+	first_cpus() {
+		allowed_cpus | head -n "$1" | awk -v n="$1" '{ l = l (NR > 1 ? "," : "") $1 } END { if (NR == n) print l }'
+	}
+	# A mask wider than cpu_set_t (1024 CPUs) makes the driver's affinity query fail, so it keeps four threads
+	mask_fits=$([ "$(getconf _NPROCESSORS_CONF 2>/dev/null || echo 4096)" -le 1024 ] && echo 1 || echo 0)
+	# direct_threads N [pin] build-args...: the whole recorded linker argv, N threads; pin is a CPU list or empty
+	direct_threads() {
+		expected=$1 pin=$2
+		shift 2
+		rm -f "$tmp/link-args" "$tmp/link-objs"
+		(unset CC POMAR_NO_FAST_LD
+		 export link_bin="$tmp/link-bin" link_probes="$tmp/link-probes" link_args="$tmp/link-args" link_objs="$tmp/link-objs"
+		 PATH="$link_bin:$PATH" XDG_CACHE_HOME="$tmp/link-cache"
+		 if [ -n "$pin" ]; then taskset -c "$pin" "$POMAR" build "$@" --quiet -o "$tmp/direct"
+		 else "$POMAR" build "$@" --quiet -o "$tmp/direct"; fi) 2> "$tmp/err" || return 1
+		rt="$(dirname "$(readlink -f "$POMAR")")/rt.o"   # Linux finds the compiler through /proc/self/exe
+		[ -s "$tmp/link-objs" ] || { echo "no generated object beside the output when mold ran" >> "$tmp/err"; return 1; }
+		{ echo "--thread-count=$expected"; echo --gc-sections; cat "$tmp/link-objs"
+		  echo "$rt"; printf '%s\n' -lm -lpthread -o "$tmp/direct"; } > "$tmp/want-args"
+		cmp -s "$tmp/want-args" "$tmp/link-args" && return 0
+		echo "linker arguments differ (want <, got >):" >> "$tmp/err"
+		diff "$tmp/want-args" "$tmp/link-args" >> "$tmp/err" 2>&1
+		return 1
+	}
+	if direct_threads 4 "" examples/01_hello.pmr -j 8; then ok; else bad "four mold threads for Hello (cold)"; fi
+	ncpu=$(allowed_cpus | wc -l)
+	if [ "$ncpu" -ge 8 ] && [ "$mask_fits" = 1 ]; then
+		if direct_threads 8 "" "$tmp/large.pmr"; then ok; else bad "eight mold threads for a large debug link (warm)"; fi
+	fi
+	if direct_threads 4 "" examples/01_hello.pmr; then ok; else bad "four mold threads for Hello (warm)"; fi
+	if direct_threads 4 "" "$tmp/large.pmr" -j 2; then ok; else bad "four mold threads with -j 2 (warm)"; fi
+	# the affinity mask, not the machine's CPU count, decides
+	if command -v taskset > /dev/null 2>&1; then
+		pin4=$(first_cpus 4); pin8=$(first_cpus 8)
+		if [ -n "$pin4" ]; then
+			if direct_threads 4 "$pin4" "$tmp/large.pmr"; then ok; else bad "four mold threads for a large link pinned to four CPUs"; fi
+		fi
+		if [ -n "$pin8" ] && [ "$mask_fits" = 1 ]; then
+			if direct_threads 8 "$pin8" "$tmp/large.pmr"; then ok; else bad "eight mold threads for a large link pinned to eight CPUs"; fi
+			if direct_threads 4 "$pin8" examples/01_hello.pmr; then ok; else bad "four mold threads for Hello pinned to eight CPUs"; fi
+		fi
+	fi
+	if [ "$(cat "$tmp/link-probes")" = probe ]; then ok; else bad "one cc probe for all direct links"; fi
+fi
+
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

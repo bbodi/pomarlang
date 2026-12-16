@@ -3,6 +3,7 @@
 TINYGEN ?= $(firstword $(wildcard tinygen ../tinygen ../../tinygen) ../tinygen)
 VERSION := $(shell cat VERSION)
 CC ?= cc
+AR ?= ar
 # aligned functions, loops and jumps: without them small edits shift the lexer and parser loops and parse time moves by ~10%
 ALIGN := -falign-functions=64 -falign-loops=32 $(shell $(CC) -falign-jumps=32 -Werror -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-jumps=32)
 # the compiler links as a fixed-address executable where the toolchain can (Linux): no PIE relocations for the loader
@@ -20,7 +21,7 @@ RT = rt/rt.c rt/pow10.h rt/g10.h rt/memory.h rt/memory_debug.h rt/memory_contain
 finish = rm -rf build/$(1).dSYM; [ ! -d build/tmp/$(1).dSYM ] || mv build/tmp/$(1).dSYM build/$(1).dSYM; mv build/tmp/$(1) build/$(1)
 
 # the language server is part of every build: one left behind reports errors in code that compiles
-all: build/pomar build/rt.o build/pomar-lsp
+all: build/pomar build/rt.o build/libbearssl.a build/gl_loader.o build/pomar-lsp
 
 # listed first, so a missing checkout reports this and not "no rule to make target src/*.c"
 $(TINYGEN)/src/tinygen.c:
@@ -64,12 +65,32 @@ LIBSRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/load.c src
 build/libpomarc.a: $(LIBSRC) src/*.h $(PARTS)
 	@mkdir -p build/lib
 	cd build/lib && $(CC) $(CFLAGS) -c $(addprefix ../../,$(LIBSRC))
-	ar rcs $@ $(addprefix build/lib/,$(notdir $(LIBSRC:.c=.o)))
+	$(AR) rcs $@ $(addprefix build/lib/,$(notdir $(LIBSRC:.c=.o)))
 
 build/rt.o: $(RT)
 	@mkdir -p build
 	@echo "== compiling the runtime rt/rt.c"
 	$(CC) -std=c99 -O2 -g -fno-omit-frame-pointer -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
+
+# BearSSL and the GL loader, prebuilt for the host: pomar links these instead of compiling and hashing their C files
+# on every cold cache. A build with --cc, --target, wasm or MSVC still compiles them itself.
+BEARSSL_SRC := $(wildcard std/c/bearssl/src/*/*.c)
+BEARSSL_OBJ := $(patsubst std/c/bearssl/src/%.c,build/bearssl/%.o,$(BEARSSL_SRC))
+BEARSSL_HDR := $(wildcard std/c/bearssl/inc/*.h std/c/bearssl/src/*.h)
+
+# -D_DEFAULT_SOURCE: strict c99 hides getentropy, which sysrng.c uses (the on-demand build passes no -std)
+build/bearssl/%.o: std/c/bearssl/src/%.c $(BEARSSL_HDR)
+	@mkdir -p $(@D)
+	$(CC) -std=c99 -D_DEFAULT_SOURCE -O2 -w -fPIC -ffunction-sections -fdata-sections -Istd/c/bearssl/inc -Istd/c/bearssl/src -c $< -o $@.tmp && mv $@.tmp $@
+
+build/libbearssl.a: $(BEARSSL_OBJ)
+	@echo "== archiving BearSSL: $(words $(BEARSSL_OBJ)) objects"
+	@rm -f $@.tmp
+	$(AR) rcs $@.tmp $(BEARSSL_OBJ) && mv $@.tmp $@
+
+build/gl_loader.o: vendor/gl/loader.c
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -w -fPIC -ffunction-sections -fdata-sections -c vendor/gl/loader.c -o $@.tmp && mv $@.tmp $@
 
 asan: all build/pomar_asan
 

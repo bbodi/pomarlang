@@ -310,6 +310,9 @@ fn parse(b: Slice[u8], last: bool) -> Parsed {
             }
             let second = b[1]
             if second == c'[' { return csi(b, last) }
+            if second == c']' {
+                if let reply = osc_color_reply(b, last) then return reply
+            }
             // the start of a kitty graphics answer, which took_kitty_reply takes once its end is there; with nothing
             // more coming it was alt+_ and keys
             if (second == c'_') and (not last) and ((len(b) == 2) or (b[2] == c'G')) {
@@ -326,6 +329,9 @@ fn parse(b: Slice[u8], last: bool) -> Parsed {
                 let key_code = final_key(b[2])
                 if key_code == 0 then return Parsed.skip(3)
                 return Parsed.plain_key(3, key_code)
+            }
+            if (second == 0x1b) and (len(b) >= 3) and (b[2] == c']') {
+                if let _ = osc_color_reply(b.slice(1, len(b)), last) then return Parsed.plain_key(1, KEY_ESC)
             }
             // alt and a key: esc before it
             let inner = parse(b.slice(1, len(b)), last)
@@ -355,6 +361,95 @@ fn parse(b: Slice[u8], last: bool) -> Parsed {
     }
     let decoded = utf8::decode(Str.from_bytes(b.slice(0, need)), 0)
     return Parsed.plain_key(max(decoded.size, 1), decoded.code_point)
+}
+
+let OSC_COLOR_LIMIT         = 48
+let OSC_PALETTE_INDEX_LIMIT = 8
+
+// A terminal may answer another program's color query after we regain the tty.
+// Only wait for a possible reply. Returning none leaves Alt+] and its following keys intact.
+fn osc_color_reply(bytes: []u8, last: bool) -> ?Parsed {
+    let b                = bytes.slice(0, min(len(bytes), OSC_COLOR_LIMIT))
+    let pending: ?Parsed = if last or len(b) == OSC_COLOR_LIMIT then none else some(Parsed.skip(0))
+    let command          = Str.from_bytes(b.slice(2, len(b)))
+    let start            = if command.starts_with("4;") {
+        let mut cursor = 4
+        while cursor < len(b) and is_digit(b[cursor]) {
+            if cursor == 4 + OSC_PALETTE_INDEX_LIMIT then return discard_overlong_palette_reply(bytes, cursor, last)
+            set cursor += 1
+        }
+        if cursor == len(b) then return pending
+        if cursor == 4 or b[cursor] != c';' then return none
+        cursor + 1
+    } else if command.starts_with("10;") or command.starts_with("11;") or command.starts_with("12;") {
+        5
+    } else {
+        for prefix in ["4;", "10;", "11;", "12;"] {
+            if prefix.starts_with(command) then return pending
+        }
+        return none
+    }
+    return osc_color_spec(b, start, last)
+}
+
+// Recover a color reply once the separator after an oversized index is buffered.
+fn discard_overlong_palette_reply(bytes: []u8, ninth_digit: int, last: bool) -> ?Parsed {
+    let start = {
+        let mut cursor = ninth_digit + 1
+        while cursor < len(bytes) and is_digit(bytes[cursor]) { set cursor += 1 }
+        if cursor == len(bytes) or bytes[cursor] != c';' then return none
+        cursor + 1
+    }
+    let body  = bytes.slice(start, min(len(bytes), start + OSC_COLOR_LIMIT))
+    let reply = osc_color_spec(body, 0, last) orelse return none
+    if reply.byte_count == 0 then return Parsed.skip(0)
+    return Parsed.skip(start + reply.byte_count)
+}
+
+fn osc_color_spec(b: []u8, start: int, last: bool) -> ?Parsed {
+    let spec = Str.from_bytes(b.slice(start, len(b)))
+    if spec.starts_with("#") then return osc_color_fields(b, start + 1, 1, last)
+    if spec.starts_with("rgb:") then return osc_color_fields(b, start + 4, 3, last)
+    if spec.starts_with("rgba:") then return osc_color_fields(b, start + 5, 4, last)
+    if not last and len(b) < OSC_COLOR_LIMIT and ("rgb:".starts_with(spec) or "rgba:".starts_with(spec)) {
+        return Parsed.skip(0)
+    }
+    return none
+}
+
+// A hex key arriving within the 30 ms wait after a fragment like ESC ] 11;rgb:0000/
+// looks like the next fragment of the reply and is discarded on timeout.
+fn osc_color_fields(b: []u8, start: int, fields: int, last: bool) -> Parsed {
+    let width = if fields == 1 then 12 else 4
+    let mut field  = 1
+    let mut digits = 0
+    for cursor in start..len(b) {
+        let byte = b[cursor]
+        if byte == {
+            c'0'..=c'9', c'a'..=c'f', c'A'..=c'F' => {
+                if digits == width then return Parsed.skip(cursor)
+                set digits += 1
+            }
+            c'/' => {
+                if digits == 0 or field == fields then return Parsed.skip(cursor)
+                set field += 1
+                set digits = 0
+            }
+            0x07, 0x1b => {
+                if byte == 0x1b {
+                    if cursor + 1 == len(b) {
+                        return Parsed.skip(if last or len(b) == OSC_COLOR_LIMIT then len(b) else 0)
+                    }
+                    // A new escape sequence belongs to the next event.
+                    if b[cursor + 1] != c'\\' then return Parsed.skip(cursor)
+                }
+                // Consume an explicit terminator even when the fields are incomplete.
+                return Parsed.skip(cursor + (if byte == 0x07 then 1 else 2))
+            }
+            else => return Parsed.skip(cursor)
+        }
+    }
+    return Parsed.skip(if last or len(b) == OSC_COLOR_LIMIT then len(b) else 0)
 }
 
 // esc [ params final: keys, SGR mouse, paste

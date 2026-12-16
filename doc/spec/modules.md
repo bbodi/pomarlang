@@ -330,11 +330,12 @@ starts empty (`[]`, `none`, `""`) and is set in `main`. There is no init hook.
 
 ## 6. Compilation
 
-- Parsing a module needs nothing but its text, so every module parses in
-  parallel.
+- Parsing a module needs nothing but its text.
 - Checking a module needs the `pub` signatures of its imports. The
   compiler extracts signatures in a first pass over every module, then
-  checks all module bodies in parallel.
+  checks the module bodies.
+- The front end, parse to check, runs on one thread; code generation
+  runs on several (doc/architecture.md, section 1).
 - Each module is one unit for the backend. Nothing across modules is
   inlined by the frontend.
 - The name table is per module, so the lookup in section 3 is two hash

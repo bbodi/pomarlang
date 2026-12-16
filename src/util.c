@@ -31,7 +31,7 @@ struct XBlock {
 static u8 *xbase, *xend;
 static XBlock *xfree_bins[sizeof(size_t) * 8];
 static size_t xused, xpeak;
-static int xstarted;
+static int xstarted;   /* set by the first allocation, before any thread starts; later ones only read it */
 static unsigned xclass(size_t n) { unsigned k = 0; while (n >>= 1) k++; return k; }
 static void xlink(XBlock *b) {
 	unsigned k = xclass(b->size);
@@ -134,7 +134,7 @@ void *xrealloc(void *p, size_t n) {
 }
 void *xcalloc(size_t n) {
 	if (!xbase) {   /* the C library's zeroed memory: a large table costs only the pages that are written */
-		xstarted = 1;
+		if (!xstarted) xstarted = 1;
 		void *z = calloc(1, n ? n : 1);
 		if (!z) xoom();
 		return z;
@@ -246,11 +246,19 @@ void pmr_mutex_lock(pmr_mutex *m) { AcquireSRWLockExclusive((PSRWLOCK)m); }
 void pmr_mutex_unlock(pmr_mutex *m) { ReleaseSRWLockExclusive((PSRWLOCK)m); }
 typedef struct { void *(*fn)(void *); void *arg; } ThreadStart;
 static unsigned __stdcall thread_main(void *p) { ThreadStart s = *(ThreadStart *)p; free(p); s.fn(s.arg); return 0; }
-pmr_thread pmr_thread_start(void *(*fn)(void *), void *arg) {
+int pmr_thread_start(pmr_thread *t, void *(*fn)(void *), void *arg) {
 	ThreadStart *s = xcalloc(sizeof *s); s->fn = fn; s->arg = arg;
-	return (pmr_thread)_beginthreadex(NULL, 0, thread_main, s, 0, NULL);
+	errno = 0;
+	uintptr_t h = _beginthreadex(NULL, 0, thread_main, s, 0, NULL);
+	if (!h) { int err = errno ? errno : EAGAIN; free(s); return err; }
+	*t = (pmr_thread)h;
+	return 0;
 }
-void pmr_thread_join(pmr_thread t) { WaitForSingleObject((HANDLE)t, INFINITE); CloseHandle((HANDLE)t); }
+int pmr_thread_join(pmr_thread t) {
+	if (WaitForSingleObject((HANDLE)t, INFINITE) != WAIT_OBJECT_0) return -1;
+	CloseHandle((HANDLE)t);
+	return 0;
+}
 struct DIR { HANDLE h; WIN32_FIND_DATAA fd; int first; struct dirent ent; };
 DIR *opendir(const char *path) {
 	char pattern[4096]; snprintf(pattern, sizeof pattern, "%s/*", path);
@@ -270,8 +278,8 @@ int closedir(DIR *d) { FindClose(d->h); free(d); return 0; }
 #else
 void pmr_mutex_lock(pmr_mutex *m) { pthread_mutex_lock(m); }
 void pmr_mutex_unlock(pmr_mutex *m) { pthread_mutex_unlock(m); }
-pmr_thread pmr_thread_start(void *(*fn)(void *), void *arg) { pthread_t t; pthread_create(&t, NULL, fn, arg); return t; }
-void pmr_thread_join(pmr_thread t) { pthread_join(t, NULL); }
+int pmr_thread_start(pmr_thread *t, void *(*fn)(void *), void *arg) { return pthread_create(t, NULL, fn, arg); }
+int pmr_thread_join(pmr_thread t) { return pthread_join(t, NULL); }
 #endif
 #if defined(_WIN32) && !defined(_MSC_VER)
 #define WIN32_LEAN_AND_MEAN
@@ -783,5 +791,5 @@ void zones_start(const char *path) {
 	zones_path = path;
 	zones_t0 = zone_now();
 	zones_on = 1;
-	atexit(zones_finish);   /* every way out writes the trace, an error's exit too */
+	atexit(zones_finish);   /* every exit writes the trace, an error's too; a failed codegen join _Exits with none */
 }

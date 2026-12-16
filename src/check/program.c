@@ -674,18 +674,32 @@ void prune_fns(void) {
 	VecU32 work = {0};
 	/* the arms a build constant rules out reach nothing */
 	u8 *dead = dead_nodes.n ? dead_mask(nn, nd) : NULL;
-	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
+	/* gl: the globals that stay. A live function or a node outside any function marks the globals it names
+	   in the same walk that finds its callees; an initializer's names wait until it is known to stay (below). */
+	u8 *gl = xcalloc(nd + 1);
+	VecU32 gw = {0};
+	#define REACH(k_, mark_) do { u32 r_ = node_ref[k_]; u32 cfl_ = node_cfl[k_]; \
 		if (UNLIKELY(NF(k_) & F_DUMP) && !(dead && dead[k_])) reach_dumped(k_, live, &work); \
-		if (node_cfl[k_] & C_BUILTIN) { if ((NK(k_) == N_CALL || NK(k_) == N_DOTCALL) && !(dead && dead[k_])) reach_print(k_, r_, live, &work); } \
-		else if (r_ < nd && !live[r_] && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
-	/* the initializers: a function one names (its address, or a call laid out as data) stays */
+		if (cfl_ & C_BUILTIN) { if ((NK(k_) == N_CALL || NK(k_) == N_DOTCALL) && !(dead && dead[k_])) reach_print(k_, r_, live, &work); } \
+		else if (r_ < nd) { \
+			u8 kd_ = decls.v[r_].kind; \
+			if (kd_ == D_FN) { if (!live[r_] && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } \
+			else if ((mark_) && kd_ == D_STATIC && !gl[r_]) { gl[r_] = 1; vpush(gw, r_); } } } while (0)
+	/* the initializers: a function one names (its address, or a call laid out as data) stays, and so does
+	   the global: std globals nothing live reads (unicode's tables in a program that never asks) are not
+	   emitted, but one whose initializer calls a function stays, its callee made live here */
 	for (u32 i = 0; i < static_order.n; i++) {
-		u32 d = static_order.v[i];
+		u32 d = static_order.v[i], keep = !mods.v[decls.v[d].mod].is_std || (NF(decls.v[d].node) & F_DISCARD);
 		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
-			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k);
+			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
+				u32 r = node_ref[k];
+				if (!keep && r < nd && !(node_cfl[k] & C_BUILTIN) && decls.v[r].kind == D_FN) keep = 1;
+				REACH(k, 0);
+			}
+		if (keep && !gl[d]) { gl[d] = 1; vpush(gw, d); }
 	}
 	/* then the rest: nodes outside any function or initializer, main and the tests */
-	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
+	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k, 1);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
 	if (main_err_op != NONE) reach_op(main_err_op, live, &work);   /* the entry prints main's error */
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
@@ -697,8 +711,9 @@ void prune_fns(void) {
 	for (u32 i = 1; i < key_ops.n; i++) { u32 d = key_ops.v[i]; if (i % 3 && !live[d]) { live[d] = 1; vpush(work, d); } }
 	while (work.n) {
 		u32 d = work.v[--work.n];
+		int mark = decls.v[d].kind == D_FN;   /* a function marks the globals it names */
 		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
-			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k);
+			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k, mark);
 	}
 	#undef REACH
 	for (u32 d = 0; d < nd && d < fn_used_n; d++)
@@ -708,39 +723,20 @@ void prune_fns(void) {
 	u32 o = 0;
 	for (u32 i = 0; i < fn_order.n; i++) if (live[fn_order.v[i]]) fn_order.v[o++] = fn_order.v[i];
 	fn_order.n = o;
-	/* std globals nothing live reads (unicode's tables in a program that never asks) are not emitted. One whose
-	   initializer calls a function stays: that call already made its callee live above. */
+	/* the globals a kept global's initializer names stay too */
 	free(static_dead); static_dead = xcalloc(nd + 1);
-	{
-		u8 *gl = xcalloc(nd + 1);
-		VecU32 gw = {0};
-		for (u32 i = 0; i < static_order.n; i++) {
-			u32 d = static_order.v[i], keep = !mods.v[decls.v[d].mod].is_std || (NF(decls.v[d].node) & F_DISCARD);
-			for (u32 j = iv_head[d]; j && !keep; j = ivs.v[j - 1].next)
-				for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
+	while (gw.n) {
+		u32 d = gw.v[--gw.n];
+		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
+			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
 				u32 r = node_ref[k];
-				if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_FN) { keep = 1; break; }
+				if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && !gl[r]) { gl[r] = 1; vpush(gw, r); }
 			}
-			if (keep && !gl[d]) { gl[d] = 1; vpush(gw, d); }
-		}
-		for (u32 d = 0; d < nd; d++) if (live[d] && decls.v[d].kind == D_FN && !gl[d]) { gl[d] = 1; vpush(gw, d); }
-		for (u32 k = 0; k < nn; k++) if (!owned[k]) {
-		u32 r = node_ref[k];
-		if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && !gl[r]) { gl[r] = 1; vpush(gw, r); }
 	}
-		while (gw.n) {
-			u32 d = gw.v[--gw.n];
-			for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
-				for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
-					u32 r = node_ref[k];
-					if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && !gl[r]) { gl[r] = 1; vpush(gw, r); }
-				}
-		}
-		u32 so = 0;
-		for (u32 i = 0; i < static_order.n; i++) { u32 d = static_order.v[i]; if (gl[d]) static_order.v[so++] = d; else static_dead[d] = 1; }
-		static_order.n = so;
-		free(gl); free(gw.v);
-	}
+	u32 so = 0;
+	for (u32 i = 0; i < static_order.n; i++) { u32 d = static_order.v[i]; if (gl[d]) static_order.v[so++] = d; else static_dead[d] = 1; }
+	static_order.n = so;
+	free(gl); free(gw.v);
 	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v); free(dead);
 }
 
@@ -935,7 +931,7 @@ void check_program(void) {
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_NoCopy = intern_c("NoCopy");
 	S_value = intern_c("value"); S_main = intern_c("main"); S_blank = intern_c("_"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
-	S_str = intern_c("str"); S_array = intern_c("array"); S_map = intern_c("map"); S_string = intern_c("string"); S_core = intern_c("core");
+	for (u32 i = 0; i < PRE_COUNT; i++) prelude_modules[i].qualifier = intern_c(prelude_modules[i].name);
 
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
 	bi_mem_ns = intern_c("mem"); bi_op_ns = intern_c("op");
@@ -1113,7 +1109,7 @@ void check_reset(void) {
 	u32map_clear(&conv_map);
 	tmp_chunk = tmp_used = 0;
 	main_decl = NONE; main_err_op = NONE; test_decls.n = 0; test_err_ops.n = 0; export_decls.n = 0;
-	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
+	for (u32 i = 0; i < PRE_COUNT; i++) prelude_modules[i].mod = NONE;
 	pr_writer_type = NONE; allocator_decl = NONE;
 	json_mod = NONE; json_defaults.n = 0;
 	deffmt_types.n = deffmt_first.n = deffmt_ops.n = 0; free(deffmt_live); deffmt_live = NULL; free(fn_nodes); fn_nodes = NULL;

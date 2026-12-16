@@ -32,9 +32,9 @@ typedef pthread_t pmr_thread;
 #endif
 void pmr_mutex_lock(pmr_mutex *m);
 void pmr_mutex_unlock(pmr_mutex *m);
-/* starts fn(arg) on a thread of its own; join waits for it */
-pmr_thread pmr_thread_start(void *(*fn)(void *), void *arg);
-void pmr_thread_join(pmr_thread t);
+/* starts fn(arg) on a thread of its own: 0, or an errno value and no thread. join waits for it: 0 once it ended */
+int pmr_thread_start(pmr_thread *t, void *(*fn)(void *), void *arg);
+int pmr_thread_join(pmr_thread t);
 /* from takes to's place, also where rename does not replace a file (Windows); 0 when it did */
 int pmr_replace_file(const char *from, const char *to);
 int pmr_pid(void);

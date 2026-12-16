@@ -206,16 +206,6 @@ static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
 
 /* Camel path, maybe qualified: a type, or a variant of an enum. */
 static TypeId resolve_type_name(u32 n, int allow_variant);
-/* The prelude's public types can be used without a module qualifier. */
-u32 prelude_type_decl(StrId name) {
-	u32 pre[] = {prelude_string_mod, prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod};
-	for (u32 i = 0; i < sizeof pre / sizeof *pre; i++) {
-		if (pre[i] >= mods.n) continue;
-		u32 d = module_lookup(pre[i], name);
-		if (d != NONE && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_PUB)) return d;
-	}
-	return NONE;
-}
 /* a type name module mod lacks: a use's, else an error. A use's makes the node qualified, as if written so */
 static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 	StrId first = extra.v[NB(n) + 1];

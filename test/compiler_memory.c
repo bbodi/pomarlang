@@ -11,8 +11,44 @@ extern size_t xmemory_used(void),xmemory_peak(void);
 #include "../src/pomarc.h"
 static unsigned char memory[8*1024*1024];
 static unsigned char syntax[4*1024*1024];
+static void put(const char *dir, const char *name, const char *text) {
+ char p[4096]; snprintf(p,sizeof p,"%s/%s",dir,name);
+ FILE *f=fopen(p,"wb"); assert(f); fputs(text,f); fclose(f);
+}
+static long check_file(const char *dir, const char *name) {
+ char p[4096]; snprintf(p,sizeof p,"%s/%s",dir,name);
+ assert(pc_load((const unsigned char *)p,strlen(p))==0);
+ pc_check(); assert(!pc_out_of_memory());
+ return (long)pc_diag_count();
+}
+/* the unused import and unused declaration lints hold a buffer as long as the unit, here past 16,384 words:
+   a recheck at each larger size leaves the memory where the first one did */
+static int lint_buffers(const char *std, const char *dir) {
+ size_t bytes=64*1024*1024;
+ assert(xset_memory(malloc(bytes),bytes));
+ pc_set_std_dir((const unsigned char *)std,strlen(std));
+ put(dir,"lib.pmr","pub fn one() -> int { return 1 }\n");
+ put(dir,"small.pmr","fn main() { println(\"ok\") }\n");
+ char *text=malloc(1024*1024);
+ for(int priv=0;priv<2;priv++) {
+  size_t steady=0;
+  for(int step=0;step<4;step++) {
+   int n=16385+33*step; size_t o=(size_t)sprintf(text,"import \"lib\"\nfn main() {}\n");
+   for(int i=0;i<n;i++) o+=(size_t)sprintf(text+o,priv?"fn helper_%d() {}\n":"pub fn helper_%d() {}\n",i);
+   put(dir,"big.pmr",text);
+   assert(check_file(dir,"big.pmr")==(priv?n+1:1));
+   assert(check_file(dir,"small.pmr")==0);
+   if(!step) steady=xmemory_used();
+   else if(xmemory_used()!=steady) { fprintf(stderr,"compiler memory: %zu bytes stayed after a lint of %d declarations\n",xmemory_used()-steady,n); return 1; }
+  }
+ }
+ free(text);
+ printf("compiler memory: lint buffers past one scratch chunk leave nothing behind\n");
+ return 0;
+}
 int main(int argc, char **argv) {
  assert(argc >= 2);
+ if (argc == 4 && !strcmp(argv[2], "lint")) return lint_buffers(argv[1], argv[3]);
  int cycles = argc > 2 ? atoi(argv[2]) : 100;
  assert(xset_memory(memory,sizeof memory));
  assert(!xset_memory(memory,sizeof memory));

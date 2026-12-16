@@ -61,7 +61,7 @@ record layout, so a script can read it.
 - A full fixed container still panics. Use its `try_` operation when failure is expected.
 
 - `thread::spawn` is `#alloc`. A channel's make function takes an allocator, while send, recv and join only
-  copy bits.
+  copy bits. `thread::detach` lets a thread nobody joins run on; its slot and record go back when it ends.
 - HTTP handlers receive a request allocator.
 - `web::run` takes the frame arena (`*mut mem::Arena`), passes its Allocator to the frame callback and frees
   the arena after each frame.

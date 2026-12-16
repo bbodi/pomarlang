@@ -28,6 +28,10 @@ static const char *extra_words[] = {
 	"#enum_count", "#export", "#framework", "#js_source", "#library", "#link", "#packed", "#sizeof", "#tag", "#text", "#typeid", "#uint_for_bits", "#unsafe",
 };
 #define N_KEYWORDS (T_COUNT - T_KW_FIRST)
+/* tok_name and word_name index these by token number: a missing or extra spelling is a compile error. The array
+   size goes negative on a mismatch, which every C99 compiler, MSVC included, rejects. */
+typedef char kw_names_cover_keywords[(int)(sizeof kw_names / sizeof kw_names[0]) == N_KEYWORDS ? 1 : -1];
+typedef char punct_names_cover_punctuation[(int)(sizeof punct_names / sizeof punct_names[0]) == T_KW_FIRST ? 1 : -1];
 #define N_EXTRA ((int)(sizeof extra_words / sizeof extra_words[0]))
 int word_count(void) { return N_KEYWORDS + N_EXTRA; }
 const char *word_name(int i) { return i < N_KEYWORDS ? kw_names[i] : extra_words[i - N_KEYWORDS]; }

@@ -26,7 +26,7 @@ set p.x = 5             // p is let mut
 set arr[i] = 5          // arr is let mut
 
 let r = &mut nodes[0]            // r: *mut Node, but a plain let: read-only
-set r.value = 5                 // error: r is not let mut
+set r.value = 5                 // error: read-only: r needs mut to write through it
 ```
 
 `set` is the only assignment form. `=` outside `let`, `set`, named arguments,
@@ -360,12 +360,12 @@ none, such as what a C callback without a user pointer reaches.
 
 | Message                                        | Section |
 |------------------------------------------------|---------|
-| `assignment outside set`                       | 1       |
-| `read-only, reached through *T`                | 5       |
-| `read-only, s is a by-value parameter`        | 2       |
+| `assignment needs set: write set x = 5`        | 1       |
+| `read-only, reached through a read-only value` | 5       |
+| `s is a parameter; parameters are read-only: copy it into a let mut, or take s: *mut S to write the caller's` | 2 |
 | `f takes b by own, write f(own b)`             | 2       |
-| `read-only value cannot be passed by own`      | 2       |
-| `r is not let mut`                             | 1       |
+| `B is plain, nothing changes hands: write f(b)` | 2      |
+| `count is not let mut: declare it let mut`     | 1       |
 | `for mut needs &mut a: a copy of T holds no *mut to write through` | 2 |
 | `rows is read-only here, and so is what its elements point at: for mut has nothing to write through` | 2 |
 | `row is the loop's copy of an element: this set is lost` | 2 |

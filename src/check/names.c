@@ -22,7 +22,6 @@ int lib_build;
 VecU32 export_decls;
 VecU32 test_decls;   /* the test_ fns of the _test files, in source order */
 VecU32 test_err_ops;
-u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE, prelude_core_mod = NONE;
 VecU32 fn_order;
 VecU32 spawn_types;
 VecU32 static_order;
@@ -188,7 +187,7 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 
 /* ---- names ---- */
 static StrId S_Maybe, S_Str, S_String, S_Array, S_Slice, S_Map, S_Result, S_Nothing, S_Never, S_NoCopy, S_value,
-	S_main, S_ptr, S_len, S_cap, S_file, S_line, S_str, S_array, S_map, S_string, S_core, S_blank;   /* the prelude's qualifiers */
+	S_main, S_ptr, S_len, S_cap, S_file, S_line, S_blank;
 static u32 cur_mod;
 static u32 cur_fn = NONE;   /* the function check_fn is in */
 static TypeId ctor_fields_of = NONE;   /* the struct whose constructor call check_args is checking: a field named where a parameter goes gets a hint */
@@ -210,8 +209,47 @@ static COLD u32 use_lookup(u32 mod, StrId name, u32 tok);
 enum { NEAR_VALUE, NEAR_FN, NEAR_TYPE, NEAR_MODULE, NEAR_CTOR /* Type.f: a fn of the type's module only */ };
 static COLD const char *did_you_mean(StrId name, int kind, u32 mod);
 
-/* the module a qualifier names: an import alias of this module, else str, array, map, string
-   or core, the prelude, which needs no import; NONE for neither */
+/* ---- prelude and module qualifiers ---- */
+PreludeModule prelude_modules[PRE_COUNT] = {
+	[PRE_STR]    = {"str",    NONE, NONE},
+	[PRE_ARRAY]  = {"array",  NONE, NONE},
+	[PRE_MAP]    = {"map",    NONE, NONE},
+	[PRE_STRING] = {"string", NONE, NONE},
+	[PRE_CORE]   = {"core",   NONE, NONE},
+};
+
+/* Lookup priorities are permutations of the same slots. A diagnostic may swap its first
+   choice with the receiver's module, so only it works on a local copy. */
+static const u8 prelude_type_order[] = {PRE_STRING, PRE_STR, PRE_CORE, PRE_ARRAY, PRE_MAP};
+static const u8 prelude_fn_order[] = {PRE_STR, PRE_CORE, PRE_ARRAY, PRE_MAP, PRE_STRING};
+static const u8 prelude_hint_order[] = {PRE_ARRAY, PRE_MAP, PRE_STR, PRE_STRING, PRE_CORE};
+typedef char prelude_orders_complete[sizeof prelude_type_order == PRE_COUNT && sizeof prelude_fn_order == PRE_COUNT &&
+	sizeof prelude_hint_order == PRE_COUNT ? 1 : -1];
+
+int is_prelude_mod(u32 m) {
+	if (m == NONE) return 0;
+	for (u32 i = 0; i < PRE_COUNT; i++) if (prelude_modules[i].mod == m) return 1;
+	return 0;
+}
+
+static int is_prelude_name(const char *name) {
+	for (u32 i = 0; i < PRE_COUNT; i++) if (!strcmp(prelude_modules[i].name, name)) return 1;
+	return 0;
+}
+
+/* Constructor lookup has already tried the current module. */
+static u32 prelude_type_except(StrId name, u32 skip) {
+	for (u32 i = 0; i < PRE_COUNT; i++) {
+		u32 m = prelude_modules[prelude_type_order[i]].mod;
+		if (m >= mods.n || m == skip) continue;
+		u32 d = module_lookup(m, name);
+		if (d != NONE && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_PUB)) return d;
+	}
+	return NONE;
+}
+u32 prelude_type_decl(StrId name) { return prelude_type_except(name, NONE); }
+
+/* A qualifier names an import first, then a prelude module, then the current module. */
 u32 qual_module(u32 mod, StrId name) {
 	u32 d = module_lookup(mod, name);
 	if (d != NONE) {
@@ -219,11 +257,8 @@ u32 qual_module(u32 mod, StrId name) {
 		decls.v[d].aux2 |= IMPORT_NAMED;
 		return decls.v[d].aux;
 	}
-	if (name == S_str) return prelude_mod;
-	if (name == S_array) return prelude_array_mod;
-	if (name == S_map) return prelude_map_mod;
-	if (name == S_string) return prelude_string_mod;
-	if (name == S_core) return prelude_core_mod;
+	for (u32 i = 0; i < PRE_COUNT; i++)
+		if (name == prelude_modules[i].qualifier) return prelude_modules[i].mod;
 	if (name == bi_mem_ns) return prelude_mem_mod;
 	if (name == bi_op_ns) return prelude_op_mod;
 	if (mod < mods.n && mods.v[mod].name == name) return mod;
@@ -259,11 +294,8 @@ static const char *mod_shown(u32 m) {
 		for (u32 i = 0; i < imports->n; i++)
 			if (decls.v[imports->v[i]].aux == m) return str_of(decls.v[imports->v[i]].name);
 	}
-	if (m == prelude_mod) return "str";
-	if (m == prelude_array_mod) return "array";
-	if (m == prelude_map_mod) return "map";
-	if (m == prelude_string_mod) return "string";
-	if (m == prelude_core_mod) return "core";
+	for (u32 i = 0; i < PRE_COUNT; i++)
+		if (m == prelude_modules[i].mod) return prelude_modules[i].name;
 	if (m == prelude_mem_mod) return "mem";
 	if (m == prelude_op_mod) return "op";
 	return str_of(mods.v[m].name);
@@ -320,14 +352,7 @@ static COLD int source_has_public_fn(const char *s, const char *name, TypeId rec
 	return 0;
 }
 
-static u32 prelude_fn(StrId name);
-static COLD u32 prelude_or_own(u32 first_arg, StrId name, u32 own, u32 tok);
-static int is_prelude_mod(u32 m) {
-	return m == prelude_mod || m == prelude_array_mod || m == prelude_map_mod || m == prelude_string_mod || m == prelude_core_mod;
-}
-static u32 prelude_by_arg(u32 first_arg, StrId name, u32 d);
 static COLD int shared_value(u32 n, u32 d);
-static COLD u32 prelude_or_use(u32 first_arg, StrId name, u32 d);
 
 /* Cold path, imported names first, then at most three std alternatives in stable
    alphabetical order; imported_only stops before those. No persistent cache: library clients can change std/overlays. */
@@ -365,7 +390,7 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver, int im
 		u32 sl; char *src = read_file(path, &sl); if (!src) continue;
 		int has = source_has_public_fn(src, nm, receiver); free(src); if (!has) continue;
 		/* the prelude's functions need no import: reaching here, the name is one called on a value */
-		if (!strcmp(module, "str") || !strcmp(module, "core") || !strcmp(module, "array") || !strcmp(module, "map") || !strcmp(module, "string")) {
+		if (is_prelude_name(module)) {
 			prelude = 1; continue;
 		}
 		int pos = 0; while (pos < nf && strcmp(found[pos], module) < 0) pos++;

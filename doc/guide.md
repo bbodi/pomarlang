@@ -349,7 +349,7 @@ let old = mem::replace(&mut p.name, own new)     // take an own field out throug
 
 ## Memory
 
-An allocator is an explicit argument. Setup makes the arenas and heaps; ordinary functions allocate inside them and cannot ask the OS for more memory. Both are pomar code, in std/mem.pmr and std/heap.pmr.
+An allocator is an explicit argument. Setup makes the arenas and heaps; ordinary functions allocate inside them and cannot ask the OS for more memory. A few C calls in std still malloc; doc/spec/memory.md lists them. Both are pomar code, in std/mem.pmr and std/heap.pmr.
 
 ```
 #alloc fn main() {
@@ -735,7 +735,7 @@ walks each module with its idioms, the part the signatures cannot show.
 | `std/iterator` | `Iter[S, T]` over a cursor, with Rust-style adapters and terminals; `xs.iter()`, `m.values()` give one |
 | `std/collections` | `Set`, `Deque`, `BinaryHeap` and `BitSet[E]`, a set of enum flags in one unsigned integer |
 | `std/utf8`, `std/unicode` | the encoding, strict as Go's; categories, simple case mapping, grapheme clusters |
-| `std/regex` | RE2 syntax, leftmost-first, byte offsets; a backtracker with a step limit, no lookbehind |
+| `std/regex` | RE2 syntax plus lookahead and back-references, leftmost-first, byte offsets; a backtracker: past `regex::MAX_STEPS` it counts as no match |
 | `std/json` | strict RFC 8259: a `Value` tree, a `Writer` that nests with blocks, `encode`/`decode` through `json::to_json`/`json::from_json` |
 | `std/base64` | RFC 4648 with padding, strict when decoding |
 | `std/gzip` | gzip, zlib and raw DEFLATE streams, CRC32 and Adler32, after Go's; pure pomar |

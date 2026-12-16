@@ -1,10 +1,15 @@
 // The front end as a library starts over between checks. Every test file, example and project is
-// checked, reset, and checked again in this one process; the second run must leave the tables and
-// the diagnostics exactly as the first did. A list of files as arguments checks just those.
-// test/same_process_recheck_twice.sh builds and runs it. Prints failures, then "N passed, M failed".
+// checked, reset, and checked again in this one process; the second run must match the first on the
+// sizes and content hashes of the tables and on the diagnostics. A dedicated A/B/A fixture checks the
+// test declaration and build flag tables. A list of files as arguments replaces the swept ones; the
+// fixture always runs. test/same_process_recheck_twice.sh builds and runs it. Prints failures, then
+// "N passed, M failed".
 import "std/os"
 import "std/build"
 import "../tools/pomarc/pomarc"
+
+#c_source("same_process_recheck_roots.c")
+extern fn recheck_fixture_roots() -> int
 
 fn listed(allocator: *mut mem::Allocator, dir: Str, suffix: Str) -> Array[Str] {
     let entries = os::read_dir(mut allocator, dir) orelse return Array[Str].with_cap(mut allocator, 0)
@@ -94,6 +99,11 @@ fn program_of(allocator: *mut mem::Allocator, dir: Str) -> Str {
             set pass += 1
         }
     }
+    pomarc::set_test(true)
+    let fixture_failures = #unsafe recheck_fixture_roots()
+    pomarc::set_test(false)
+    set fail += fixture_failures
+    set pass += 3 - fixture_failures
     println(pass, " passed, ", fail, " failed")
     if fail > 0 then os::exit(1)
 }

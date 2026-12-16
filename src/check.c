@@ -5,7 +5,7 @@
  * the C compiler inlines across all of it. The source is in parts, the files of check/, included
  * below in this order; each part has ---- headings inside it:
  *
- *   names.c      side tables, builtin names, module scope, name lookup
+ *   names.c      side tables, builtin names, module scope, prelude modules and name lookup
  *   generics.c   the type environment, instances, written types, build constants
  *   decls.c      collection, type declarations, signatures, what may cross to C
  *   hooks.c      open declarations, signature matching and per-type implementation lookup
@@ -14,14 +14,13 @@
  *                constant folding, narrowing, identifiers and fields, user-type indexing,
  *                argument marks
  *   lint.c       warnings for C shapes that have a pomar form: if chains, bare bools, plain calls
- *   calls.c      arguments, check_args, finding the function, inference of type arguments,
+ *   calls.c      arguments, check_args, dot and bare lookup, prelude dispatch, inference of type arguments,
  *                finishing a call, calls on a type and through a *fn, JSON defaults,
  *                check_call, constructors
  *   builtins.c   operands, printing, power assert, #dump, check_builtin
  *   expr.c       expressions: joins, if, match and the variant tests, orelse, literals and
  *                casts, operators, check_expr
- *   stmt.c       blocks, let and set, jumps and loops, prelude functions, for and its lints,
- *                check_stmt
+ *   stmt.c       blocks, let and set, jumps and loops, for and its lints, check_stmt
  *   program.c    check_fn, statics, builtin declarations, reachability, check_program */
 #include "sema.h"
 #include "load.h"

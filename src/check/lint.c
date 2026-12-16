@@ -427,14 +427,21 @@ static COLD void lint_param_import(u32 fn, u32 param) {
 }
 /* a module with a #library, #framework, #c_source or #js_source: importing it links something, named or not.
    Not a std module: its OS file's library serves only its own functions (std/rand links bcrypt on windows) */
-static int lint_links(u32 unit) {
-	for (u32 fi = unit; fi < mods.n; fi++) {
-		if (mods.v[fi].unit != unit) continue;
+enum { LINT_IMPORT_TOKENS = 1, LINT_LINKS_CHECKED = 2, LINT_LINKS = 4 };
+static int lint_unit_links(u32 unit) {
+	for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) {
 		if (mods.v[fi].is_std) return 0;
 		u32 root = mods.v[fi].root;
 		for (u32 i = 0; i < NB(root); i++) if (NK(extra.v[NA(root) + i]) == N_LIBRARY) return 1;
 	}
 	return 0;
+}
+static int lint_links(u32 unit, u8 *state) {
+	if (!(state[unit] & LINT_LINKS_CHECKED)) {
+		state[unit] |= LINT_LINKS_CHECKED;
+		if (lint_unit_links(unit)) state[unit] |= LINT_LINKS;
+	}
+	return state[unit] & LINT_LINKS;
 }
 static void lint_import_named(u32 unit, StrId name) {
 	u32 d = module_lookup(unit, name);
@@ -445,9 +452,8 @@ static void lint_import_named(u32 unit, StrId name) {
 static COLD void lint_imports_in_tokens(u32 unit) {
 	static StrId s_use;
 	if (!s_use) s_use = intern_c("use");
-	for (u32 fi = unit; fi < mods.n; fi++) {
+	for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) {
 		Module *file = &mods.v[fi];
-		if (file->unit != unit) continue;
 		StrId seen[64];   /* the names looked up last: a file names few modules, many times */
 		memset(seen, 0xff, sizeof seen);
 		for (u32 t = file->tok_first; t + 1 < file->tok_end; t++) {
@@ -494,13 +500,17 @@ static const char *lint_base_name(const char *path) {
 	for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') path = c + 1;
 	return path;
 }
-/* a file of the unit left out of this load names the import or the declaration: a _test file (pomar check file.pmr,
-   the language server), or with os_files another OS's file (x_windows.pmr on Linux). A _test file shares its module's
-   imports, so the import is used. Its text is an editor's buffer, else the disk's */
-static COLD int lint_test_names(u32 unit, const char *name, int (*names)(const char *src, const char *name), int os_files) {
-	if (!os_files) for (u32 fi = unit; fi < mods.n; fi++) if (mods.v[fi].unit == unit && mods.v[fi].is_test) return 0;
+/* Read each omitted file once for the unit's pending warnings. A _test file shares its module's imports;
+   private declarations may also be used in another OS's file. The editor's buffer takes precedence over disk.
+   Clear the names these files mention; NONE means there is no warning to check at that slot. */
+static COLD void lint_test_names(u32 unit, StrId *pending, u32 count,
+	int (*names)(const char *src, const char *name), int os_files) {
+	u32 remaining = 0;
+	for (u32 i = 0; i < count; i++) remaining += pending[i] != NONE;
+	if (!remaining) return;
+	if (!os_files) for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) if (mods.v[fi].is_test) return;
 	const char *key = mods.v[unit].key;
-	if (!key) return 0;
+	if (!key) return;
 	const char *slash = strrchr(key, '/'), *base = slash ? slash + 1 : key;
 	char dir[4096], own[512];
 	snprintf(own, sizeof own, "%s.pmr", base);
@@ -513,10 +523,9 @@ static COLD int lint_test_names(u32 unit, const char *name, int (*names)(const c
 	}
 	if (folder) snprintf(dir, sizeof dir, "%s", key);
 	else snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - key) : 1, slash ? key : ".");
-	if (!(d = opendir(dir))) return 0;
-	int named = 0;
+	if (!(d = opendir(dir))) return;
 	size_t bl = strlen(base);
-	for (struct dirent *e; !named && (e = readdir(d));) {
+	for (struct dirent *e; remaining && (e = readdir(d));) {
 		size_t l = strlen(e->d_name);
 		if (os_files) {
 			/* x_windows.pmr, or any OS's file in a folder module, that this load did not read */
@@ -524,7 +533,8 @@ static COLD int lint_test_names(u32 unit, const char *name, int (*names)(const c
 			if (l < 4 || strcmp(e->d_name + l - 4, ".pmr") || (l >= 9 && !strcmp(e->d_name + l - 9, "_test.pmr"))) continue;
 			if (!os_suffix(e->d_name, l - 4, &base_len) || (!folder && (base_len != bl || memcmp(e->d_name, base, bl)))) continue;
 			int loaded = 0;
-			for (u32 fi = unit; fi < mods.n && !loaded; fi++) loaded = mods.v[fi].unit == unit && !strcmp(lint_base_name(mods.v[fi].path), e->d_name);
+			for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit && !loaded; fi++)
+				loaded = !strcmp(lint_base_name(mods.v[fi].path), e->d_name);
 			if (loaded) continue;
 		} else if (l < 9 || strcmp(e->d_name + l - 9, "_test.pmr")) continue;
 		else if (!folder) {
@@ -540,32 +550,84 @@ static COLD int lint_test_names(u32 unit, const char *name, int (*names)(const c
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
 		u32 len;
 		char *src = read_file(path, &len);
-		if (src) { named = names(src, name); free(src); }
+		if (!src) continue;
+		for (u32 i = 0; i < count; i++) if (pending[i] != NONE && names(src, str_of(pending[i]))) {
+			pending[i] = NONE;
+			remaining--;
+		}
+		free(src);
 	}
 	closedir(d);
-	return named;
+}
+static int lint_prelude_import(const Decl *dd) {
+	return (dd->aux == prelude_mem_mod || dd->aux == prelude_op_mod) && NB(dd->node) == NONE;
+}
+/* The lint passes' scratch. vgrow stores the new block only once the allocation returned, so a jump out of a full
+   memory leaves each vector whole; the next pass reuses it, and a pass that finishes frees it */
+static VEC(u8) lint_unit_state;
+static VecU32 lint_pending;
+static StrId *lint_pending_take(u32 count) {
+	lint_pending.n = 0;
+	vgrow(lint_pending, count);
+	lint_pending.n = count;
+	return lint_pending.v;
+}
+static void lint_scratch_free(void) {
+	free(lint_unit_state.v); memset(&lint_unit_state, 0, sizeof lint_unit_state);
+	free(lint_pending.v); memset(&lint_pending, 0, sizeof lint_pending);
+}
+/* a lazily parsed std module skips bodies, so an import they name has no token: look in its source text */
+static void lint_import_in_std_text(Decl *dd) {
+	if (dd->aux2 || !parse_lazy_std) return;
+	for (u32 fi = dd->mod; fi < mods.n && mods.v[fi].unit == dd->mod; fi++) {
+		Module *file = &mods.v[fi];
+		if (file->is_std && lint_text_names(file->src, str_of(dd->name))) {
+			dd->aux2 |= IMPORT_NAMED;
+			return;
+		}
+	}
 }
 /* An import nothing names (qual_module marks the ones it resolves), and a parameter named like an import */
 static COLD void lint_imports(void) {
-	u8 *read = xcalloc(mods.n + 1);   /* per module: its tokens were read */
+	lint_unit_state.n = 0;
+	vgrow(lint_unit_state, mods.n + 1);
+	u8 *state = lint_unit_state.v;
+	memset(state, 0, mods.n + 1);
+	u32 test_unit = NONE, first = 0;
+	StrId *pending = NULL;
 	u8 import_names[256] = {0};       /* the low byte of each import's name: most parameters are looked up no further */
 	for (u32 d = 0; d < decls.n; d++) if (decls.v[d].kind == D_IMPORT) import_names[decls.v[d].name & 255] = 1;
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
-		if (dd->kind == D_IMPORT && dd->node != NONE && (dd->aux == prelude_mem_mod || dd->aux == prelude_op_mod) && NB(dd->node) == NONE) {
+		if (dd->kind == D_IMPORT && dd->node != NONE && lint_prelude_import(dd)) {
 			if (!lint_off(dd->tok)) warn_at(dd->tok, "std/%s is in every program: %s:: works with no import, remove it", str_of(mods.v[dd->aux].std_name), str_of(mods.v[dd->aux].std_name));
-		} else if (dd->kind == D_IMPORT && dd->node != NONE && !dd->aux2 && !lint_off(dd->tok) && !lint_links(dd->aux)) {
-			if (!read[dd->mod]) { read[dd->mod] = 1; lint_imports_in_tokens(dd->mod); }
-			if (!decls.v[d].aux2 && parse_lazy_std) {
-				for (u32 fi = dd->mod; fi < mods.n; fi++) {
-					Module *file = &mods.v[fi];
-					if (file->unit == dd->mod && file->is_std && lint_text_names(file->src, str_of(dd->name))) {
-						dd->aux2 |= IMPORT_NAMED;
-						break;
-					}
-				}
+		} else if (dd->kind == D_IMPORT && dd->node != NONE && !dd->aux2 && !lint_off(dd->tok) && !lint_links(dd->aux, state)) {
+			u32 unit = dd->mod;
+			if (!(state[unit] & LINT_IMPORT_TOKENS)) {
+				state[unit] |= LINT_IMPORT_TOKENS;
+				lint_imports_in_tokens(unit);
 			}
-			if (!decls.v[d].aux2 && !lint_test_names(mods.v[dd->mod].unit, str_of(dd->name), lint_text_names, 0)) warn_at(dd->tok, "%s is imported and never named: remove the import", str_of(dd->name));
+			lint_import_in_std_text(dd);
+			if (!dd->aux2) {
+				if (test_unit != unit) {
+					/* collect_module emits the source imports with their unit's declarations, in file order. */
+					u32 end = d + 1;
+					while (end < decls.n && decls.v[end].mod == unit) end++;
+					pending = lint_pending_take(end - d);
+					first = d;
+					test_unit = unit;
+					for (u32 i = d; i < end; i++) {
+						Decl *p = &decls.v[i];
+						int unnamed = p->kind == D_IMPORT && p->node != NONE && !p->aux2 &&
+							!lint_prelude_import(p) && !lint_off(p->tok) && !lint_links(p->aux, state);
+						/* a later import found in the std text costs no read of the omitted files */
+						if (unnamed && i > d) lint_import_in_std_text(p);
+						pending[i - d] = unnamed && !p->aux2 ? p->name : NONE;
+					}
+					lint_test_names(unit, pending, end - d, lint_text_names, 0);
+				}
+				if (pending[d - first] != NONE) warn_at(dd->tok, "%s is imported and never named: remove the import", str_of(dd->name));
+			}
 		}
 		if (dd->kind != D_FN || (dd->flags & DF_INSTANCE) || dd->node == NONE || NK(dd->node) != N_FN || lint_off(dd->tok)) continue;
 		u32 params = extra.v[NA(dd->node)], count = extra.v[NA(dd->node) + 1];
@@ -575,7 +637,7 @@ static COLD void lint_imports(void) {
 			if (m != NONE && decls.v[m].kind == D_IMPORT) lint_param_import(dd->node, extra.v[params + i]);
 		}
 	}
-	free(read);
+	lint_scratch_free();
 }
 
 /* A private declaration nothing names: a function, an extern, a global, a type or an error. What checking named is
@@ -630,8 +692,7 @@ static COLD void lint_unused_decls(void) {
 			u32map_put(&decl_toks, NT(node), 1);
 			want[name >> 3] |= (u8)(1u << (name & 7));
 		}
-		for (u32 fi = unit; fi < mods.n; fi++) {
-			if (mods.v[fi].unit != unit) continue;
+		for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) {
 			for (u32 t = mods.v[fi].tok_first; t < mods.v[fi].tok_end; t++) {
 				StrId name = TOKSTR(t);
 				if (name > top || !(want[name >> 3] & (1u << (name & 7)))) continue;
@@ -642,14 +703,22 @@ static COLD void lint_unused_decls(void) {
 			}
 		}
 		for (u32 c = lo; c < hi; c++) { StrId name = TOKSTR(NT(decls.v[cands.v[c]].node)); want[name >> 3] = 0; }
+		StrId *pending = lint_pending_take(hi - lo);
+		for (u32 c = lo; c < hi; c++) {
+			StrId name = TOKSTR(NT(decls.v[cands.v[c]].node));
+			pending[c - lo] = u32map_get(&uses, name) ? NONE : name;
+		}
+		lint_test_names(unit, pending, hi - lo, lint_text_word, 0);
+		lint_test_names(unit, pending, hi - lo, lint_text_word, 1);
 		for (u32 c = lo; c < hi; c++) {
 			u32 node = decls.v[cands.v[c]].node;
-			StrId name = TOKSTR(NT(node));
-			if (u32map_get(&uses, name) || lint_test_names(unit, str_of(name), lint_text_word, 0) || lint_test_names(unit, str_of(name), lint_text_word, 1)) continue;
+			StrId name = pending[c - lo];
+			if (name == NONE || u32map_get(&uses, name)) continue;
 			u32map_put(&uses, name, 1);   /* one warning per name: overloads share it */
 			warn_at(NT(node), "%s is private and nothing names it: delete it", str_of(decl_node_name(node)));
 		}
 	}
+	lint_scratch_free();
 	free(uses.slots);
 	free(decl_toks.slots);
 	free(want);

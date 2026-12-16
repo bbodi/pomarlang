@@ -99,10 +99,26 @@ for mode in release debug; do
 			exit bad
 		}' "$tmp/noalias-$mode".*.c; then pass=$((pass+1)); else fail=$((fail+1)); fi
 done
-if "$tmp/noalias-release" > "$tmp/noalias.out" && diff -u test/release/noalias.out "$tmp/noalias.out"; then
+if $RUN "$tmp/noalias-release" > "$tmp/noalias.out" && diff -u test/release/noalias.out "$tmp/noalias.out"; then
 	pass=$((pass+1))
 else
 	fail=$((fail+1))
 fi
+# Debug builds normally leave a module for process exit. With more files than
+# threads, even a debug build must start each file with fresh symbol caches.
+check_reuse() {
+	jobs=$1
+	base="$tmp/reuse-$jobs"
+	"$pomar" build test/ok/tui_status.pmr --emit-c --quiet $FLAGS -j "$jobs" -o "$base" || return 1
+	set -- "$base".*.c
+	if [ "$#" -le "$jobs" ]; then
+		echo "expected more than $jobs C files for -j $jobs, got $#"
+		return 1
+	fi
+	$RUN "$base" > "$base.out" && diff -u test/ok/tui_status.out "$base.out"
+}
+for jobs in 1 2; do
+	if check_reuse "$jobs"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+done
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

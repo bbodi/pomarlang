@@ -19,6 +19,9 @@
  *   the command line                       pomar doctor, usage, the options
  *   the stages of a build                  what main runs, in its order
  *   main */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   /* sched_getaffinity */
+#endif
 #include "load.h"
 #include "gen.h"
 #include "fmt.h"
@@ -57,15 +60,16 @@ typedef HANDLE Proc;
 #else
 #include <sys/wait.h>
 #include <glob.h>
-#ifdef __linux__
 #include <spawn.h>
 extern char **environ;
-#endif
 typedef pid_t Proc;
 #define NO_PROC ((pid_t)-1)
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#endif
+#ifdef __linux__
+#include <sched.h>
 #endif
 
 /* ---- paths, files and small helpers ---- */
@@ -152,7 +156,34 @@ static const char *tmp_dir(void) {
 	}
 	return dir;
 #else
-	return "/tmp";
+	static char dir[PATH_MAX];
+	if (!dir[0]) {
+		const char *env = getenv("TMPDIR");
+		if (!env || !env[0]) {
+			snprintf(dir, sizeof dir, "/tmp");
+		} else {
+			if (!FITS(dir, sizeof dir, "%s", env)) {
+				fprintf(stderr, "pomar: TMPDIR path too long: %.200s...\n", env);
+				exit(1);
+			}
+			size_t l = strlen(dir);
+			while (l > 1 && dir[l - 1] == '/') dir[--l] = 0;
+			struct stat sb;
+			if (stat(dir, &sb) != 0) {
+				fprintf(stderr, "pomar: TMPDIR '%s' is not a writable directory: %s\n", dir, strerror(errno));
+				exit(1);
+			}
+			if (!S_ISDIR(sb.st_mode)) {
+				fprintf(stderr, "pomar: TMPDIR '%s' is not a writable directory: not a directory\n", dir);
+				exit(1);
+			}
+			if (access(dir, W_OK | X_OK) != 0) {
+				fprintf(stderr, "pomar: TMPDIR '%s' is not a writable directory: %s\n", dir, strerror(errno));
+				exit(1);
+			}
+		}
+	}
+	return dir;
 #endif
 }
 
@@ -190,11 +221,12 @@ static void repeat_line_directives(const char *path) {
 	if (!f) return;
 	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
 	char *in = xcalloc((size_t)n + 1);
-	if (fread(in, 1, (size_t)n, f) != (size_t)n) { fclose(f); return; }
+	if (fread(in, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(in); return; }
 	fclose(f);
-	char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	char tmp[PATH_MAX + 32];
+	if (!FITS(tmp, sizeof tmp, "%s.tmp", path)) { free(in); return; }
 	FILE *o = fopen(tmp, "wb");
-	if (!o) return;
+	if (!o) { free(in); return; }
 	const char *dir = NULL; size_t dlen = 0; int since = 0;
 	for (const char *p = in, *end = in + n; p < end;) {
 		const char *nl = memchr(p, '\n', (size_t)(end - p));
@@ -208,8 +240,8 @@ static void repeat_line_directives(const char *path) {
 		fwrite(p, 1, len, o);
 		p += len;
 	}
-	fclose(o);
-	pmr_replace_file(tmp, path);
+	if (fclose(o) != 0 || pmr_replace_file(tmp, path) != 0) remove(tmp);
+	free(in);
 }
 
 /* ---- the toolchain and the targets ---- */
@@ -236,7 +268,8 @@ static void remove_exe(const char *exe, int dsym) {
 
 #ifndef _WIN32
 /* mold's flags for cc: the direct link learns what cc makes of exactly these */
-static const char mold_flags[] = " -fuse-ld=mold -Wl,--thread-count=4";
+#define MOLD_THREADS_4 "--thread-count=4"
+static const char mold_flags[] = " -fuse-ld=mold -Wl," MOLD_THREADS_4;
 #endif
 
 /* The C compiler and linker, and how it spells things. brew: Homebrew's prefix, for a native macOS build */
@@ -286,7 +319,8 @@ static Toolchain toolchain(const char *name) {
 #ifndef _WIN32
 	/* the fastest linker on PATH; mold, then lld, else the compiler's default.
 	   Both link ELF only, so a macOS program keeps the system ld64.
-	   mold on four threads: one per core costs more to start than these links take */
+	   mold's cc flags ask for four threads: one per core costs more to start than these links take.
+	   Only a direct link of large debug objects on eight or more CPUs swaps in eight, when it launches */
 	/* zig cc links with its own lld and rejects mold's flags */
 	size_t first = strcspn(name, " \t");
 	int zig = first >= 3 && !strncmp(name + first - 3, "zig", 3) && (first == 3 || name[first - 4] == '/');
@@ -627,15 +661,18 @@ static int mkdirs(const char *path);
 static void cache_dir(const char *sub, char *cache, size_t cap) {
 #ifdef _WIN32
 	const char *local = getenv("LOCALAPPDATA");
-	snprintf(cache, cap, "%s/pomar", local && *local ? local : tmp_dir());
+	if (!FITS(cache, cap, "%s/pomar/%s", local && *local ? local : tmp_dir(), sub)) {
+		fprintf(stderr, "pomar: cache path too long\n");
+		exit(1);
+	}
 	slashes(cache);
 #else
 	const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-	if (xdg && *xdg) snprintf(cache, cap, "%s/pomar", xdg);
-	else snprintf(cache, cap, "%s/.cache/pomar", home ? home : "/tmp");
+	int ok;
+	if (xdg && *xdg) ok = FITS(cache, cap, "%s/pomar/%s", xdg, sub);
+	else ok = FITS(cache, cap, "%s/.cache/pomar/%s", home && *home ? home : tmp_dir(), sub);
+	if (!ok) { fprintf(stderr, "pomar: cache path too long\n"); exit(1); }
 #endif
-	strncat(cache, "/", cap - strlen(cache) - 1);
-	strncat(cache, sub, cap - strlen(cache) - 1);
 	mkdirs(cache);   /* a fresh machine may have no ~/.cache yet */
 }
 
@@ -672,7 +709,7 @@ static int runtime_obj(const char *cc, int msvc, const char *flags, char *obj, s
 	phase_begin("runtime");
 	int rc = run_command(cmd) || move_file(tmp, obj);
 	phase_end("");
-	if (rc) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
+	if (rc) { remove(tmp); fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
 	return 0;
 }
 
@@ -701,8 +738,9 @@ static int wasm_runtime(char *obj, size_t cap) {
 
 /* The headers a C file includes with "...", found beside the file or in its include folders, hashed
    into h with the ones they include: a cached object is stale when a header changes. Each header's
-   hash is kept for the build, so a library of many files reads its headers once. */
-typedef struct { char *path; u64 h; } HeaderHash;
+   hash is kept for the build, so a library of many files reads its headers once. A path with no file is
+   kept too (found = 0): every file of a library probes the same folders for the same inner.h. */
+typedef struct { char *path; u64 h; int found; } HeaderHash;
 static VEC(HeaderHash) header_hashes;
 static u64 hash_includes(const char *src, u32 len, const char *fdir, char **idirs, int nid, u64 h, int depth) {
 	if (depth > 16) return h;
@@ -726,11 +764,12 @@ static u64 hash_includes(const char *src, u32 len, const char *fdir, char **idir
 						norm_path(path);
 						u32 j = 0;
 						while (j < header_hashes.n && strcmp(header_hashes.v[j].path, path)) j++;
+						if (j < header_hashes.n && !header_hashes.v[j].found) continue;
 						if (j < header_hashes.n) { h = fnv64(&header_hashes.v[j].h, 8, h); break; }
 						u32 n; char *t = read_file(path, &n);
-						if (!t) continue;
-						HeaderHash hh = {xstrdup(path), 0};
+						HeaderHash hh = {xstrdup(path), 0, t != NULL};
 						vpush(header_hashes, hh);   /* a header that includes itself stops here */
+						if (!t) continue;
 						char *d = dir_of(path);
 						u64 x = hash_includes(t, n, d, idirs, nid, fnv64(t, n, 1469598103934665603ull), depth + 1);
 						free(d); free(t);
@@ -896,6 +935,32 @@ static int run_command(const char *cmd) {
 #endif
 }
 
+#ifndef _WIN32
+/* a word list as quoted() writes it, back into its words; 0 when it holds something else */
+static int unquote_words(const char *s, StrList *out) {
+	Text w = {0};
+	while (*s) {
+		while (*s == ' ') s++;
+		if (!*s) break;
+		w.n = 0; if (w.s) w.s[0] = 0;
+		for (; *s && *s != ' '; s++) {
+			if (*s == '\'') {
+				const char *e = strchr(s + 1, '\'');
+				if (!e) { free(w.s); return 0; }
+				text_add(&w, "%.*s", (int)(e - s - 1), s + 1);
+				s = e;
+			} else if (*s == '\\') {
+				if (!s[1]) { free(w.s); return 0; }
+				text_add(&w, "%c", *++s);
+			} else text_add(&w, "%c", *s);
+		}
+		list_push(out, text_str(&w));
+	}
+	free(w.s);
+	return 1;
+}
+#endif
+
 #ifdef __linux__
 /* ---- the direct link: a Linux debug build starts ld.mold with what cc would hand it, without sh, cc and collect2 ---- */
 
@@ -935,13 +1000,28 @@ static char *driver_arg(const char **p) {
 	return a;
 }
 
+/* an unlinked temporary stream inside tmp_dir() */
+static FILE *open_tmpfile(void) {
+	char tmpl[PATH_MAX];
+	if (!FITS(tmpl, sizeof tmpl, "%s/pomar-tmp-XXXXXX", tmp_dir())) {
+		too_long(tmp_dir());
+		return NULL;
+	}
+	int fd = mkstemp(tmpl);
+	if (fd < 0) { perror("pomar: mkstemp"); return NULL; }
+	unlink(tmpl);
+	FILE *f = fdopen(fd, "w+b");
+	if (!f) { close(fd); return NULL; }
+	return f;
+}
+
 /* the linker's arguments for a link with mold_flags and --gc-sections, from cc -###: argv[0] is the linker, "@in"
    is where the inputs go and "@out" the output. 0 when cc could not be asked; args left empty when its line is
    not one this understands (then the link stays with cc) */
 static int probe_linker(const char *cc, const char *mold, StrList *args) {
-	FILE *out = tmpfile();
+	FILE *out = open_tmpfile();
 	if (!out) return 0;
-	char *argv[] = {(char *)cc, "-###", "-fuse-ld=mold", "-Wl,--thread-count=4", "-Wl,--gc-sections", "pomar-probe-in.o", "-o", "pomar-probe-out", NULL};
+	char *argv[] = {(char *)cc, "-###", "-fuse-ld=mold", "-Wl," MOLD_THREADS_4, "-Wl,--gc-sections", "pomar-probe-in.o", "-o", "pomar-probe-out", NULL};
 	Ended e;
 	int asked = wait_proc(spawn_to(cc, argv, out), &e);
 	char *text = read_back(out);
@@ -1038,28 +1118,6 @@ static StrList *linker_args(void) {
 	return args.n ? &args : NULL;
 }
 
-/* a word list as quoted() writes it, back into its words; 0 when it holds something else */
-static int unquote_words(const char *s, StrList *out) {
-	Text w = {0};
-	while (*s) {
-		while (*s == ' ') s++;
-		if (!*s) break;
-		w.n = 0; if (w.s) w.s[0] = 0;
-		for (; *s && *s != ' '; s++) {
-			if (*s == '\'') {
-				const char *e = strchr(s + 1, '\'');
-				if (!e) { free(w.s); return 0; }
-				text_add(&w, "%.*s", (int)(e - s - 1), s + 1);
-				s = e;
-			} else if (*s == '\\' && s[1]) text_add(&w, "%c", *++s);
-			else text_add(&w, "%c", *s);
-		}
-		list_push(out, text_str(&w));
-	}
-	free(w.s);
-	return 1;
-}
-
 /* a library argument cc hands its linker as it is: -lname, or the path of an object or a library */
 static int plain_link_input(const char *a) {
 	if (!strncmp(a, "-l", 2)) return a[2] != 0;
@@ -1070,24 +1128,26 @@ static int plain_link_input(const char *a) {
 	return so && so[4] && strspn(so + 4, "0123456789.") == strlen(so + 4);
 }
 
-/* links inputs (objects, then libs in quoted() form) into exe with ld.mold, given what cc -### says it would run.
+/* links inputs (objects, then libs in quoted() form) into exe with ld.mold, given what cc -### says it would run
+   (more_threads swaps the template's four threads for eight, see more_mold_threads).
    The command line when it linked; NULL when it did not, and then nothing was shown: cc links and reports */
-static char *link_directly(const StrList *inputs, const char *libs, const char *exe) {
+static char *link_directly(const StrList *inputs, const char *libs, const char *exe, int more_threads) {
 	StrList *tmpl = linker_args();
 	if (!tmpl) return NULL;
 	StrList extra = {0};
 	if (!unquote_words(libs, &extra)) return NULL;
 	for (u32 i = 0; i < extra.n; i++) if (!plain_link_input(extra.v[i])) return NULL;
 	VEC(char *) av = {0};
+	/* Substitute on launch so the cached cc argv still serves both workloads and older drivers. */
 	for (u32 i = 0; i < tmpl->n; i++) {
 		if (!strcmp(tmpl->v[i], "@out")) vpush(av, (char *)exe);
 		else if (!strcmp(tmpl->v[i], "@in")) {
 			for (u32 k = 0; k < inputs->n; k++) vpush(av, inputs->v[k]);
 			for (u32 k = 0; k < extra.n; k++) vpush(av, extra.v[k]);
-		} else vpush(av, tmpl->v[i]);
+		} else vpush(av, more_threads && !strcmp(tmpl->v[i], MOLD_THREADS_4) ? "--thread-count=8" : tmpl->v[i]);
 	}
 	vpush(av, (char *)NULL);
-	FILE *out = tmpfile();
+	FILE *out = open_tmpfile();
 	if (!out) return NULL;
 	Ended e;
 	int ok = wait_proc(spawn_to(av.v[0], av.v, out), &e) && ended_ok(&e);
@@ -1176,10 +1236,72 @@ static u32 glob_files(const char *folder, const char *pattern, StrList *out) {
 /* one C file to compile: the command, and the temp name its object has until it is whole */
 typedef struct { char *cmd, *tmp, *obj; Proc proc; } CJob;
 
-/* compile every #c_source in parallel; appends the objects to objs */
-static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
+/* the compiles of a build: jobs[ended..started) are running, at most cap at once */
+typedef struct { VEC(CJob) jobs; u32 started, ended, cap; const char *cc; } CSources;   /* cc: the compiler's command, as the jobs start it */
+
+/* Starts a compile without sh and without forking this process, which is large by now: cc and its words go to
+   posix_spawnp as they are. A CC with shell syntax in it, or a spawn that fails, goes through spawn_command,
+   so the errors stay sh's. cmd is words as quoted() writes them. */
+static Proc spawn_cc(const char *cmd, const char *cc) {
+#ifdef _WIN32
+	(void)cc;
+	return spawn_command(cmd);
+#else
+	StrList words = {0};
+	pid_t pid = NO_PROC;
+	if (!strpbrk(cc, "$`;&|<>()*?~#!\"\t\n") && unquote_words(cmd, &words) && words.n) {
+		char **argv = xcalloc(sizeof *argv * (words.n + 1));
+		memcpy(argv, words.v, sizeof *argv * words.n);
+		if (posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ) != 0) pid = NO_PROC;
+		free(argv);
+	}
+	for (u32 i = 0; i < words.n; i++) free(words.v[i]);
+	free(words.v);
+	return pid != NO_PROC ? pid : spawn_command(cmd);
+#endif
+}
+
+/* starts compiles until cap are running or none is left */
+static void pump_c_sources(Toolchain *tc, CSources *cs) {
+	while (cs->started < cs->jobs.n && cs->started - cs->ended < cs->cap) {
+		CJob *job = &cs->jobs.v[cs->started++];
+		job->proc = tc->msvc ? spawn_cl(job->cmd, xfmt("%s.log", job->tmp)) : spawn_cc(job->cmd, cs->cc);
+	}
+}
+
+/* The host's BearSSL and GL loader, built by make beside this pomar: linked as they are, not hashed and compiled
+   from the std and vendor C files. Only for the build make's flags fit: the host C compiler, not a library archive
+   (ar would take the .a as a member). NULL when the directive is not one of those or the file is missing. */
+static const char *prebuilt_c_source(const char *mdir, const char *pattern) {
+	static const struct { const char *folder, *pattern, *file; } known[] = {
+		{"std", "c/bearssl/src/*/*.c", "libbearssl.a"}, {"vendor", "gl/loader.c", "gl_loader.o"} };
+	for (size_t i = 0; i < sizeof known / sizeof *known; i++) {
+		if (strcmp(pattern, known[i].pattern)) continue;
+		char home[PATH_MAX], file[PATH_MAX];
+		if (!FITS(home, sizeof home, "%s/../%s", exe_dir, known[i].folder) || !FITS(file, sizeof file, "%s/%s", exe_dir, known[i].file)) return NULL;
+		norm_path(home);
+		struct stat pb;
+		if (strcmp(mdir, home) || stat(file, &pb) != 0) return NULL;
+		/* the sources it was built from, newer than it: make has not rebuilt it yet */
+		const char *deps[2] = {NULL, NULL};
+		if (!strcmp(known[i].file, "gl_loader.o")) deps[0] = "gl/loader.c";
+		else { deps[0] = "c/bearssl/inc/bearssl.h"; deps[1] = "c/bearssl/src/inner.h"; }
+		for (int k = 0; k < 2 && deps[k]; k++) {
+			char src[PATH_MAX]; struct stat sb;
+			if (!FITS(src, sizeof src, "%s/%s", mdir, deps[k]) || stat(src, &sb) != 0 || sb.st_mtime > pb.st_mtime) return NULL;
+		}
+		return xstrdup(file);
+	}
+	return NULL;
+}
+
+/* Hashes every #c_source file, appends its object to objs and starts compiling what the cache lacks, up to cs->cap at
+   a time. This runs before code generation so the C compiles overlap it; wait_c_sources ends them. prebuilt: the
+   host objects make built may stand in for the std and vendor C files. 0, or 1 after an error */
+static int start_c_sources(Toolchain *tc, int wasm, int release, int prebuilt, Text *objs, CSources *cs) {
 	char cache[PATH_MAX]; cache_dir("c", cache, sizeof cache);
-	VEC(CJob) jobs = {0};
+	prebuilt = prebuilt && !tc->msvc && !build_archive && !getenv("POMAR_NO_PREBUILT");
+	cs->cc = wasm ? wasm_cc : tc->cc;
 	for (u32 mi = 0; mi < mods.n; mi++) {
 		u32 root = mods.v[mi].root;
 		char *mdir = dir_of(mods.v[mi].path);
@@ -1189,6 +1311,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
 			const char *only = NULL;
 			Text flag_text = {0};
 			StrList idirs = {0};
+			int has_define = 0;
 			u32 rec = NB(d), n = extra.v[rec];
 			for (u32 k = 0; k < n; k++) {
 				const char *key = str_of(extra.v[rec + 1 + 2 * k]), *val = str_of(extra.v[rec + 2 + 2 * k]);
@@ -1197,7 +1320,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
 					text_add(&flag_text, " %s", quoted(tc->msvc ? "/I%s/%s" : "-I%s/%s", mdir, val));
 					vpush(idirs, xfmt("%s/%s", mdir, val));
 				}
-				else if (!strcmp(key, "define")) text_add(&flag_text, " %s", quoted(tc->msvc ? "/D%s" : "-D%s", val));
+				else if (!strcmp(key, "define")) { has_define = 1; text_add(&flag_text, " %s", quoted(tc->msvc ? "/D%s" : "-D%s", val)); }
 			}
 			if (!only_matches(only)) continue;
 			/* a section per function, so the link drops what the program never calls */
@@ -1207,6 +1330,13 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
 			if ((build_shared || build_archive) && !tc->msvc && !wasm) text_add(&flag_text, " -fPIC");
 			const char *flags = text_str(&flag_text);
 			const char *pattern = str_of(NA(d));
+			const char *ready = prebuilt && !has_define ? prebuilt_c_source(mdir, pattern) : NULL;
+			if (ready) {
+				/* in directive order, so tls.o still comes before libbearssl.a: GNU ld takes an archive's members for what is undefined so far */
+				text_add(objs, " %s", quoted("%s", ready));
+				free((char *)ready);
+				continue;
+			}
 			StrList files = {0};
 			if (!glob_files(mdir, pattern, &files)) { error_at(NT(d), "no C file matches %s/%s", mdir, pattern); continue; }
 			for (u32 f = 0; f < files.n; f++) {
@@ -1241,7 +1371,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
 				else
 					job.cmd = xfmt("%s -c %s -w%s%s %s -o %s",
 						tc->cc, release ? "-O2" : "-O0 -g", cxx ? " -std=gnu++17" : "", flags, qfile, qtmp);
-				vpush(jobs, job);
+				vpush(cs->jobs, job);
 			}
 			for (u32 f = 0; f < files.n; f++) free(files.v[f]);
 			free(files.v);
@@ -1251,23 +1381,31 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, Text *objs) {
 		free(mdir);
 	}
 	if (n_errors) return 1;
-	if (!jobs.n) return 0;   /* every object cached */
-	/* one process per file, 256 at a time: the oldest is waited for before the next starts */
-	phase_begin("C sources");
+	pump_c_sources(tc, cs);
+	return 0;
+}
+
+/* Waits for the compiles to end and moves each object into place; 1 when one failed. abandon: the build stopped
+   (code generation failed): no new compile starts, and no temp file is left behind. */
+static int wait_c_sources(Toolchain *tc, CSources *cs, int abandon) {
+	if (abandon) cs->jobs.n = cs->started;
+	if (!cs->jobs.n) return 0;
+	if (!abandon) phase_begin("C sources");
 	int failed = 0;
-	for (u32 started = 0, ended = 0; ended < jobs.n; ) {
-		if (started < jobs.n && started - ended < 256) {
-			CJob *job = &jobs.v[started++];
-			job->proc = tc->msvc ? spawn_cl(job->cmd, xfmt("%s.log", job->tmp)) : spawn_command(job->cmd);
-			continue;
-		}
-		CJob *job = &jobs.v[ended++];
+	while (cs->ended < cs->jobs.n) {
+		pump_c_sources(tc, cs);
+		CJob *job = &cs->jobs.v[cs->ended++];   /* the oldest: pump started at least this one */
 		Ended e;
 		wait_proc(job->proc, &e);
 		if (tc->msvc) show_cl_output(xfmt("%s.log", job->tmp));
-		if (!ended_ok(&e) || move_file(job->tmp, job->obj)) { phase_break(); fprintf(stderr, "pomar: compiling C failed:\n  %s\n", job->cmd); failed = 1; }
+		if (ended_ok(&e) && !move_file(job->tmp, job->obj)) continue;
+		remove(job->tmp);
+		if (abandon) continue;
+		phase_break();
+		fprintf(stderr, "pomar: compiling C failed:\n  %s\n", job->cmd);
+		failed = 1;
 	}
-	phase_end("");
+	if (!abandon) phase_end("");
 	return failed;
 }
 
@@ -1564,7 +1702,7 @@ static Proc spawn_program(char **av, int wasm, const Target *cross, const char *
 	if (pid == 0) {
 		if (out_file) {
 			int nul = open("/dev/null", O_RDONLY), fd = open(out_file, O_WRONLY | O_TRUNC);
-			if (nul >= 0) dup2(nul, 0);
+			if (nul >= 0) { dup2(nul, 0); if (nul > 2) close(nul); }
 			if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
 		}
 		if (runner) execvp(runner, nav); else execv(nav[0], nav);
@@ -1687,9 +1825,9 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 		/* the test's output, read back once it has ended */
 		char tmpl[PATH_MAX];
 #ifdef _WIN32
-		snprintf(tmpl, sizeof tmpl, "%s/pomar-testout-%d-%u", tmp_dir(), (int)getpid(), t);
+		if (!FITS(tmpl, sizeof tmpl, "%s/pomar-testout-%d-%u", tmp_dir(), (int)getpid(), t)) return too_long(tmp_dir());
 #else
-		snprintf(tmpl, sizeof tmpl, "%s/pomar-testout-XXXXXX", tmp_dir());
+		if (!FITS(tmpl, sizeof tmpl, "%s/pomar-testout-XXXXXX", tmp_dir())) return too_long(tmp_dir());
 		int fd = mkstemp(tmpl);
 		if (fd < 0) { perror("pomar: mkstemp"); return 1; }
 		close(fd);
@@ -1786,9 +1924,7 @@ static int front_end(const char *file, const char *root_dir, StrList *test_mods,
 	if (load_root(file)) return 1;
 	/* pomar test: the first one is the root; pomar check dir: the root is the main file, wherever it sorts */
 	for (u32 i = is_testcmd ? 1 : 0; i < test_mods->n; i++) load_module(test_mods->v[i], NULL, NONE, NONE);
-	module_tests = MODULE_TESTS_SKIP;
-	load_prelude();
-	load_imports(root_dir);
+	load_program(root_dir);
 	phase_end("");
 	if (n_errors > n_repaired) return 1;   /* a repaired parse error still lets the checker report the rest */
 	if (is_testcmd) {
@@ -2008,13 +2144,33 @@ static int doctor_main(const char *self) {
 	if (bad) { printf("\nfix the MISSING lines above, then run pomar doctor again\n"); return 1; }
 	/* a real build, link and run: the one check that proves the runtime links here */
 	char dir[PATH_MAX], src[PATH_MAX + 16];
-	snprintf(dir, sizeof dir, "%s/pomar-doctor-%d", tmp_dir(), (int)getpid());
-	mkdir(dir, 0755);
+	if (!FITS(dir, sizeof dir, "%s/pomar-doctor-%d", tmp_dir(), (int)getpid())) return too_long(tmp_dir());
+	if (mkdir(dir, 0755) != 0) {
+		printf("\ncannot create %s: %s\n", dir, strerror(errno));
+		return 1;
+	}
 	snprintf(src, sizeof src, "%s/hello.pmr", dir);
 	FILE *f = fopen(src, "w");
-	if (!f) { printf("\ncannot write %s\n", src); return 1; }
-	fputs("fn main() { println(\"hello from pomar\") }\n", f);
-	fclose(f);
+	if (!f) {
+		printf("\ncannot write %s\n", src);
+#ifdef _WIN32
+		_rmdir(dir);
+#else
+		rmdir(dir);
+#endif
+		return 1;
+	}
+	int wrote = fputs("fn main() { println(\"hello from pomar\") }\n", f) >= 0;
+	if (fclose(f) != 0 || !wrote) {
+		printf("\ncannot write %s\n", src);
+		remove(src);
+#ifdef _WIN32
+		_rmdir(dir);
+#else
+		rmdir(dir);
+#endif
+		return 1;
+	}
 	(void)self;
 	printf("\n  building and running %s\n", src);
 	fflush(stdout);
@@ -2178,6 +2334,7 @@ typedef struct {
 	const char *lto;                   /* release link flags, NULL when LTO is off */
 	const char *lto_c;                 /* release -c flags when LTO is on */
 	Text cobjs, libs;                  /* the #c_source objects; then those and the libraries, as the linker takes them */
+	CSources csrc;                     /* the #c_source compiles, running while the program is generated */
 	char rt_obj[PATH_MAX + 8];         /* room for exe_dir and /rt.o */
 	const char *cmdline;               /* the link command, for the message when it fails */
 	int dsym;                          /* dsymutil wrote exe.dSYM */
@@ -2391,16 +2548,20 @@ static int name_output(const Options *opt, const char *project_name, Build *b) {
 	else if (opt->is_test) {
 		const char *base = strrchr(opt->file, '/'); base = base ? base + 1 : opt->file;
 		const char *nm = project_name[0] ? project_name : base;
-		int nl = project_name[0] ? (int)strlen(nm) : (int)strlen(nm) - 4;   /* a file's name without .pmr */
-		snprintf(b->exe, sizeof b->exe, "%s/pomar-test-%d-%.*s%s", tmp_dir(), (int)getpid(), nl, nm, ext);
+		int nl = project_name[0] ? (int)strlen(nm) : ends_with(nm, ".pmr") ? (int)strlen(nm) - 4 : (int)strlen(nm);
+		if (!FITS(b->exe, sizeof b->exe - 16, "%s/pomar-test-%d-%.*s%s", tmp_dir(), (int)getpid(), nl, nm, ext)) return too_long(tmp_dir());
 	}
 	else if (project_name[0]) {
-		if (opt->is_run) snprintf(b->exe, sizeof b->exe, "%s/pomar-run-%d-%s%s", tmp_dir(), (int)getpid(), project_name, ext);
+		if (opt->is_run) {
+			if (!FITS(b->exe, sizeof b->exe - 16, "%s/pomar-run-%d-%s%s", tmp_dir(), (int)getpid(), project_name, ext)) return too_long(tmp_dir());
+		}
 		else snprintf(b->exe, sizeof b->exe, "%s%s", project_name, ext);
 	} else {
 		const char *base = strrchr(opt->file, '/'); base = base ? base + 1 : opt->file;
 		const char *dot = strrchr(base, '.');
-		if (opt->is_run) snprintf(b->exe, sizeof b->exe, "%s/pomar-run-%d-%.*s%s", tmp_dir(), (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, ext);
+		if (opt->is_run) {
+			if (!FITS(b->exe, sizeof b->exe - 16, "%s/pomar-run-%d-%.*s%s", tmp_dir(), (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, ext)) return too_long(tmp_dir());
+		}
 		else snprintf(b->exe, sizeof b->exe, "%.*s%s", dot ? (int)(dot - opt->file) : (int)strlen(opt->file), opt->file, ext);
 	}
 	/* --target web: exe is outdir/name.wasm, the page goes beside it */
@@ -2541,9 +2702,9 @@ static void release_lto(const Options *opt, const Target *cross, Build *b) {
 	b->lto = " -flto=auto";
 }
 
-/* what the link needs besides the generated files: the toolchain and its flags, the libraries, the objects of
-   #c_source files, the runtime for the target; 0, or 1 */
-static int prepare_link(const Options *opt, const Target *cross, Build *b) {
+/* the C compiler and archiver for the target, and the wasm tools; 0, or 1. Nothing here reads what generate decides,
+   so the #c_source compiles can start before it */
+static int setup_toolchain(const Options *opt, const Target *cross, Build *b) {
 	b->ar = cross && !is_android(cross) && !opt->cc_given ? "zig ar" : "ar";
 	if (is_android(cross) && !opt->cc_given) {
 		memset(&b->tc, 0, sizeof b->tc);
@@ -2573,6 +2734,23 @@ static int prepare_link(const Options *opt, const Target *cross, Build *b) {
 		}
 	}
 	if (!cross && !opt->wasm && !strcmp(target_os, "macos")) b->tc.brew = homebrew_prefix();
+	if (opt->wasm && !find_wasm_tools(0)) return 1;
+	return 0;
+}
+
+/* starts the #c_source compiles. 256 at once, as before: the C files are many and small, and a smaller window
+   starts the biggest ones late (BearSSL cold: 24 at once 1100 ms, 64 510 ms, 256 270 ms) */
+static int start_c(const Options *opt, const Target *cross, Build *b) {
+	b->csrc.cap = 256;
+	ZONE("#c_source", NULL);
+	int bad = start_c_sources(&b->tc, opt->wasm, opt->release, !cross && !opt->wasm && !opt->cc_given, &b->cobjs, &b->csrc);
+	ZONE_END();
+	return bad;
+}
+
+/* what the link needs besides the generated files: the toolchain's flags, the libraries, the runtime for the
+   target; 0, or 1. The #c_source objects are in b->cobjs by now */
+static int prepare_link(const Options *opt, const Target *cross, Build *b) {
 	/* Linux raises the stack limit at start for the trace's deep recursion; Windows sets it at link time */
 	if (!strcmp(target_os, "windows") && gen_trace && !opt->wasm)
 		strncat(b->tc.ld, b->tc.msvc ? " /STACK:268435456" : " -Wl,--stack,268435456", sizeof b->tc.ld - strlen(b->tc.ld) - 1);
@@ -2586,7 +2764,6 @@ static int prepare_link(const Options *opt, const Target *cross, Build *b) {
 	}
 	if ((build_shared || build_archive) && !b->tc.msvc && !opt->wasm)
 		strncat(b->tflags, " -fPIC", sizeof b->tflags - strlen(b->tflags) - 1);
-	if (opt->wasm && !find_wasm_tools(0)) return 1;
 	/* the generated files are one program: without LTO a small function is inlined only where it happens
 	   to share a file with its caller. Off with the call chain, which needs its frames. */
 	release_lto(opt, cross, b);
@@ -2595,10 +2772,6 @@ static int prepare_link(const Options *opt, const Target *cross, Build *b) {
 	int no_libs = collect_libraries(&b->tc, opt->wasm, &libs);
 	ZONE_END();
 	if (no_libs) return 1;
-	ZONE("#c_source", NULL);
-	int no_cobjs = build_c_sources(&b->tc, opt->wasm, opt->release, &b->cobjs);
-	ZONE_END();
-	if (no_cobjs) return 1;
 	snprintf(b->rt_obj, sizeof b->rt_obj, "%s/rt.o", exe_dir);
 	ZONE("runtime for the target", NULL);
 	/* the prebuilt build/rt.o is a program's: a library compiles its own */
@@ -2614,18 +2787,39 @@ static int prepare_link(const Options *opt, const Target *cross, Build *b) {
 	return 0;
 }
 
+#ifdef __linux__
+/* Eight threads helped on the measured multi-MiB debug links of large programs.
+   Use generated object bytes so a high -j or a fixed runtime/library size cannot make Hello large.
+   A failed affinity query (a kernel mask wider than cpu_set_t) keeps four. */
+static int more_mold_threads(const StrList *objects, int jobs) {
+	if (jobs > 0 && jobs < 8) return 0;
+	cpu_set_t cpus;
+	if (sched_getaffinity(0, sizeof cpus, &cpus) != 0 || CPU_COUNT(&cpus) < 8) return 0;
+	off_t remaining = 4 * 1024 * 1024;
+	for (u32 i = 0; i < objects->n; i++) {
+		struct stat sb;
+		if (stat(objects->v[i], &sb) != 0 || sb.st_size <= 0) continue;
+		if (sb.st_size >= remaining) return 1;
+		remaining -= sb.st_size;
+	}
+	return 0;
+}
+#endif
+
 /* A native Linux debug build with the default cc and mold starts ld.mold itself, with what cc -### says cc would
-   hand it: some 5 ms less than sh, cc and collect2. The command line when it linked; NULL when the build is not
-   one of those, or the link failed: then cc links as always, and its errors are the ones shown */
+   hand it: some 5 ms less than sh, cc and collect2. The probe always asks for four threads; a large link
+   launches with eight. The command line when it linked; NULL when the build is not one of those, or the link
+   failed: then cc links as always, and its errors are the ones shown */
 static char *link_direct(const Options *opt, const Target *cross, const Build *b) {
 #ifdef __linux__
 	if (cross || opt->release || opt->wasm || build_shared || build_archive || opt->use_cc || (opt->cc_name && *opt->cc_name)
 		|| strcmp(target_os, "linux") || strcmp(b->tc.ld, mold_flags)) return NULL;
 	StrList inputs = {0};
 	for (u32 k = 0; k < b->gfiles.n; k++) list_push(&inputs, b->via_c ? xfmt("%s.o", b->gfiles.v[k]) : b->gfiles.v[k]);
+	int more_threads = gen_trace && !b->via_c && more_mold_threads(&inputs, opt->jobs);
 	list_push(&inputs, b->rt_obj);
 	/* the system libraries go last: GNU ld --as-needed drops one named before the objects that need it */
-	return link_directly(&inputs, xfmt("%s -lm -lpthread", text_str(&b->libs)), b->exe);
+	return link_directly(&inputs, xfmt("%s -lm -lpthread", text_str(&b->libs)), b->exe, more_threads);
 #else
 	(void)opt; (void)cross; (void)b;
 	return NULL;
@@ -2890,19 +3084,29 @@ int main(int argc, char **argv) {
 	memset(&b, 0, sizeof b);
 	if (name_output(&opt, project_name, &b)) return 1;
 	u32 lines = timing ? total_lines() : 0;   /* counted while the text is here: generate gives it back */
-	if (generate(&opt, &b)) return 1;
-	if (prepare_link(&opt, cross, &b)) { remove_build_files(&opt, &b); return 1; }
+	if (setup_toolchain(&opt, cross, &b)) return 1;
+	/* the C files compile in child processes while this process generates the program */
+	if (start_c(&opt, cross, &b)) { wait_c_sources(&b.tc, &b.csrc, 1); return 1; }
+	if (generate(&opt, &b)) { wait_c_sources(&b.tc, &b.csrc, 1); remove_build_files(&opt, &b); return 1; }
+	if (wait_c_sources(&b.tc, &b.csrc, 0) || prepare_link(&opt, cross, &b)) { remove_build_files(&opt, &b); return 1; }
 	if (!opt.wasm && gen_free_modules) free_compiler_tables();
 	int rc = compile_and_link(&opt, cross, &b);
 	if (timing) fprintf(stderr, "pomar: total %.1f ms (%u lines, %u modules%s)\n", now_ms() - t0, lines, mods.n,
 		opt.release ? ", release" : b.via_c && !opt.wasm ? ", via C" : "");
 	zones_finish();   /* the build is over: a run or the tests are not part of it */
 	remove_build_files(&opt, &b);   /* also after a failure: no x.exe.0.o left beside the output */
-	if (rc != 0) { fprintf(stderr, "pomar: %s failed:\n  %s\n", b.via_c ? "the C compile or link" : "link", b.cmdline); return 1; }
+	if (rc != 0) {
+		if (opt.is_run || (opt.is_test && !opt.out)) remove_exe(b.exe, b.dsym);
+		fprintf(stderr, "pomar: %s failed:\n  %s\n", b.via_c ? "the C compile or link" : "link", b.cmdline);
+		return 1;
+	}
 
 	StrList js_files = {0};
 	if (opt.wasm) js_sources(&js_files);
-	if (opt.wasm && !opt.web && write_wasm_libs(b.exe, &js_files)) return 1;
+	if (opt.wasm && !opt.web && write_wasm_libs(b.exe, &js_files)) {
+		if (opt.is_run || (opt.is_test && !opt.out)) remove_exe(b.exe, b.dsym);
+		return 1;
+	}
 	if (opt.web) {
 		char title[512];
 		web_title(opt.file, b.webname, title, sizeof title);

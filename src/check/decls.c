@@ -155,8 +155,7 @@ static void collect_module(u32 fi) {
 		if (kind < 0) continue;
 		if (kind == D_IMPORT) {
 			u32 target = u32map_get(&import_targets, n);   /* the driver resolved the module */
-			if (target == prelude_mod || target == prelude_array_mod || target == prelude_map_mod ||
-					target == prelude_string_mod || target == prelude_core_mod) {
+			if (is_prelude_mod(target)) {
 				error_at(NT(n), "%s is the prelude, in every program: write %s::name with no import", str_of(NA(n)), str_of(mods.v[target].std_name));
 				continue;
 			}

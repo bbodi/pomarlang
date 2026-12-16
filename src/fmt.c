@@ -494,12 +494,20 @@ static u32 f_params(void) {
 
 /* ---- expressions ---- */
 
+/* the argument whose first token is first: the parser marks a named one on its name token */
+static int is_named_arg(u32 first) { return role_at(first) == LAYOUT_NAMED_ARG; }
+/* one past that argument: a named argument's span is kept in value_end, a positional one's in end */
+static u32 arg_end(u32 first) {
+	LayoutToken *arg = &layout.v[first - base];
+	return is_named_arg(first) ? arg->value_end : arg->end;
+}
+
 /* the ) that ends the statement being formatted, when it is a call; its arguments get AL_ARG */
 static u32 stmt_call_close = NONE;
 /* tokens [a, b) are a plain value: a literal, or a name or path (a.b, m::C), after -, &, &mut or mut;
    a named argument's value after its name = */
 static int plain_arg(u32 a, u32 b) {
-	if (b - a > 2 && K(a) == T_IDENT && K(a + 1) == T_EQ) a += 2;
+	if (b - a > 2 && is_named_arg(a)) a += 2;
 	if (a < b && (K(a) == T_MINUS || K(a) == T_AMP)) a++;
 	if (a < b && K(a) == T_MUT) a++;
 	if (b - a == 1 && (K(a) == T_INT || K(a) == T_FLOAT || K(a) == T_STR || K(a) == T_CHAR || K(a) == T_TRUE || K(a) == T_FALSE || K(a) == T_NONE)) return 1;
@@ -513,8 +521,7 @@ static int plain_arg(u32 a, u32 b) {
 static int plain_args(u32 open) {
 	u32 close = layout.v[open - base].value_end - 1;
 	for (u32 from = open + 1; from < close;) {
-		LayoutToken *arg = &layout.v[from - base];
-		u32 end = K(from) == T_IDENT && K(from + 1) == T_EQ ? arg->value_end : arg->end;
+		u32 end = arg_end(from);
 		if (end <= from || end > close) return 0;
 		if (end == close) break;
 		if (!plain_arg(from, end)) return 0;
@@ -537,7 +544,7 @@ static u32 f_args(void) {
 	while (!at(T_RPAREN)) {
 		u32 k = beg();
 		if (whole) put(ifbreak(NONE, txt("\x14")));
-		if (at(T_IDENT) && K(P + 1) == T_EQ) { put(eat()); put(mark()); put(sp()); put(eat()); put(sp()); }
+		if (is_named_arg(P)) { put(eat()); put(mark()); put(sp()); put(eat()); put(sp()); }
 		put(f_expr());
 		int c = comma_after();
 		put(endc(k));

@@ -173,8 +173,10 @@ static void list_consumers(TypeId t, u32 tok) {
 	sees[cur_mod] = 2;
 	for (u32 d = 0; d < decls.n; d++)
 		if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod && decls.v[d].aux < mods.n) sees[decls.v[d].aux] = 1;
-	u32 pre[] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
-	for (u32 i = 0; i < 5; i++) if (pre[i] < mods.n && !sees[pre[i]]) sees[pre[i]] = 1;
+	for (u32 i = 0; i < PRE_COUNT; i++) {
+		u32 m = prelude_modules[i].mod;
+		if (m < mods.n && !sees[m]) sees[m] = 1;
+	}
 	int shown = add_consumers(t, sees, 0, buf, &l, sizeof buf, &more);
 	int k = TK(t);
 	if (k == TY_ARRAY && shown < 6) buf_addf(buf, sizeof buf, &l, "%sfor x in consume(own ...), for x in free(own ..., mut allocator)", shown++ ? ", " : "");
@@ -474,8 +476,7 @@ static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
 	if (kind == NEAR_VALUE && mod == cur_mod) for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name != USE_NAME) near_try(&nr, locals.v[i].name);
 	near_mod(&nr, mod, kind, mod != cur_mod);
 	if (kind == NEAR_MODULE) {
-		StrId pm[] = {S_str, S_array, S_map, S_string, S_core};
-		for (u32 i = 0; i < sizeof pm / sizeof *pm; i++) near_try(&nr, pm[i]);
+		for (u32 i = 0; i < PRE_COUNT; i++) near_try(&nr, prelude_modules[i].qualifier);
 	}
 	if (mod == cur_mod) {
 		if (prelude_string_mod < mods.n && kind != NEAR_MODULE && kind != NEAR_CTOR) near_mod(&nr, prelude_string_mod, kind, 1);

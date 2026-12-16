@@ -268,9 +268,17 @@ extern u32 main_decl;
 extern u32 main_err_op;   /* fn main() -> Nothing or E: how the entry prints E (a fmt_decl_for op), else NONE */
 extern int check_need_main;   /* the main module must have fn main: not for the library */
 extern int check_only;        /* pomar check accepts an exported entry point too */
-extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
-/* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
-extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;
+/* Modules visible by bare name, in editor and ambiguity order. mem:: and op:: are qualified only.
+   The loader writes the named slots directly, including on a reload. */
+enum { PRE_STR, PRE_ARRAY, PRE_MAP, PRE_STRING, PRE_CORE, PRE_COUNT };
+typedef struct { const char *name; StrId qualifier; u32 mod; } PreludeModule;
+extern PreludeModule prelude_modules[PRE_COUNT];
+#define prelude_mod        prelude_modules[PRE_STR].mod
+#define prelude_array_mod  prelude_modules[PRE_ARRAY].mod
+#define prelude_map_mod    prelude_modules[PRE_MAP].mod
+#define prelude_string_mod prelude_modules[PRE_STRING].mod
+#define prelude_core_mod   prelude_modules[PRE_CORE].mod
+int is_prelude_mod(u32 m);
 extern VecU32 fn_order;      /* fn decls to generate */
 /* Summaries of checked functions, propagated to their callers during release C generation. */
 enum {

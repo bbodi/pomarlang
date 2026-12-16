@@ -157,7 +157,7 @@ typedef VEC(ThenSpan) VecThenSpan;
 extern int parse_then_spans;
 extern VecThenSpan then_spans;
 /* The formatter keeps the parser's decisions for tokens that have more than one layout. */
-enum LayoutRole { LAYOUT_PLAIN, LAYOUT_TYPE_ARGUMENTS, LAYOUT_FIXED_ARRAY, LAYOUT_BLOCK_PARAMETERS, LAYOUT_MUTABILITY, LAYOUT_VALUE_CASES, LAYOUT_INFIX, LAYOUT_TYPE_PREFIX };
+enum LayoutRole { LAYOUT_PLAIN, LAYOUT_TYPE_ARGUMENTS, LAYOUT_FIXED_ARRAY, LAYOUT_BLOCK_PARAMETERS, LAYOUT_MUTABILITY, LAYOUT_VALUE_CASES, LAYOUT_INFIX, LAYOUT_TYPE_PREFIX, LAYOUT_NAMED_ARG };
 static inline int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
 int binary_tier(int kind);
 void parse_cache_set(u8 *memory, size_t bytes);

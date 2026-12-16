@@ -119,10 +119,10 @@ void pc_reset(void) {
 }
 
 /* what a recheck is compared on: the sizes of the tables, a hash of their contents, the diagnostics */
-typedef struct { u32 n[10]; u64 h[4]; char *diags; } Snapshot;
+typedef struct { u32 n[12]; u64 h[6]; char *diags; } Snapshot;
 static u64 h64(u64 h, u64 x) { h ^= x; h *= 1099511628211ull; return h; }
 static Snapshot snapshot(void) {
-	Snapshot s = {{toks.n, nums.n, nodes.n, extra.n, types.n, tfields.n, decls.n, sigs.n, mods.n, fn_order.n}, {0}, NULL};
+	Snapshot s = {{toks.n, nums.n, nodes.n, extra.n, types.n, tfields.n, decls.n, sigs.n, mods.n, fn_order.n, test_decls.n, build_flags_asked.n}, {0}, NULL};
 	u64 h = 1469598103934665603ull;
 	for (u32 i = 0; i < nodes.n; i++) {
 		h = h64(h, node_type[i]); h = h64(h, node_ref[i]); h = h64(h, conv_of(i)); h = h64(h, node_cfl[i]); h = h64(h, node_aux[i]);
@@ -146,7 +146,11 @@ static Snapshot snapshot(void) {
 		h = h64(h, n->kind); h = h64(h, n->flags); h = h64(h, n->aux); h = h64(h, n->tok); h = h64(h, n->a); h = h64(h, n->b);
 	}
 	for (u32 i = 0; i < extra.n; i++) h = h64(h, extra.v[i]);
-	s.h[3] = h;
+	s.h[3] = h; h = 1469598103934665603ull;
+	for (u32 i = 0; i < test_decls.n; i++) { h = h64(h, test_decls.v[i]); h = h64(h, decls.v[test_decls.v[i]].name); }
+	s.h[4] = h; h = 1469598103934665603ull;
+	for (u32 i = 0; i < build_flags_asked.n; i++) h = h64(h, build_flags_asked.v[i]);
+	s.h[5] = h;
 	size_t len = 1;
 	for (u32 i = 0; i < diags.n; i++) len += strlen(diags.v[i].msg) + 128;
 	s.diags = xcalloc(len);
@@ -156,16 +160,15 @@ static Snapshot snapshot(void) {
 	return s;
 }
 static const char *snapshot_diff(Snapshot *a, Snapshot *b) {
-	static const char *names[] = {"tokens", "numbers", "nodes", "extra", "types", "fields", "decls", "signatures", "modules", "functions"};
-	static const char *hnames[] = {"node tables", "types", "decls", "nodes"};
-	for (int i = 0; i < 10; i++) if (a->n[i] != b->n[i]) return names[i];
-	for (int i = 0; i < 4; i++) if (a->h[i] != b->h[i]) return hnames[i];
+	static const char *names[] = {"tokens", "numbers", "nodes", "extra", "types", "fields", "decls", "signatures", "modules", "functions", "test declarations", "build flags"};
+	static const char *hnames[] = {"node tables", "types", "decls", "nodes", "test declarations", "build flags"};
+	for (int i = 0; i < 12; i++) if (a->n[i] != b->n[i]) return names[i];
+	for (int i = 0; i < 6; i++) if (a->h[i] != b->h[i]) return hnames[i];
 	if (strcmp(a->diags, b->diags)) return "diagnostics";
 	return NULL;
 }
 
-/* Checks the file, resets, checks it again in this process; the name of what the second run left
- * different, or none when the two agree. The test that the reset leaves nothing behind. */
+/* Checks the file twice in this process and reports the first table or diagnostics difference. */
 PStr pc_same_process_recheck_twice(const u8 *root, i64 n) {
 	parse_cache_forget();   /* compare a cold load with a warm one when the caller supplied scratch */
 	pc_load(root, n); pc_check();
@@ -173,7 +176,8 @@ PStr pc_same_process_recheck_twice(const u8 *root, i64 n) {
 	pc_load(root, n); pc_check();
 	Snapshot b = snapshot();
 	const char *what = snapshot_diff(&a, &b);
-	free(a.diags); free(b.diags);
+	free(a.diags);
+	free(b.diags);
 	return what ? pstr_c(what) : pstr_none();
 }
 
@@ -206,9 +210,7 @@ i64 pc_load(const u8 *root, i64 n) {
 	else { char *d = dir_of(file); snprintf(root_dir, sizeof root_dir, "%s", d); free(d); }
 	jmp_buf jb; diag_bail = &jb;
 	if (!setjmp(jb) && !load_root(file)) {
-		module_tests = MODULE_TESTS_SKIP;
-		load_prelude();
-		load_imports(root_dir);
+		load_program(root_dir);
 		loaded = 1;
 	}
 	diag_bail = NULL; module_tests = MODULE_TESTS_SKIP;
@@ -577,8 +579,10 @@ static u32 tok_at(i64 f, i64 off) {
 static u32 name_in(u32 m, StrId name, int prelude) {
 	u32 d = module_lookup(m, name);
 	if (d != NONE) return d;
-	u32 pm[5] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
-	for (int i = 0; i < 5 && prelude; i++) if (pm[i] != NONE && (d = module_lookup(pm[i], name)) != NONE) return d;
+	for (u32 i = 0; prelude && i < PRE_COUNT; i++) {
+		u32 pm = prelude_modules[i].mod;
+		if (pm != NONE && (d = module_lookup(pm, name)) != NONE) return d;
+	}
 	return NONE;
 }
 
@@ -916,9 +920,10 @@ static u32 callee_as_written(u32 call) {
 	if (NK(c) != N_IDENT) return NONE;
 	u32 own = module_lookup(unit, NA(c));
 	if (own != NONE) return own;
-	u32 pm[5] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod}, found_d = NONE;
-	for (int i = 0; i < 5; i++) {
-		u32 d = pm[i] == NONE ? NONE : module_lookup(pm[i], NA(c));
+	u32 found_d = NONE;
+	for (u32 i = 0; i < PRE_COUNT; i++) {
+		u32 pm = prelude_modules[i].mod;
+		u32 d = pm == NONE ? NONE : module_lookup(pm, NA(c));
 		if (d == NONE) continue;
 		if (decls.v[d].kind == D_FN && NX(decls.v[d].node) == FN_DECL) continue;
 		if (found_d != NONE) return NONE;
@@ -1306,9 +1311,9 @@ static u32 free_name(u32 t) {
 	u32 own = module_lookup(unit, name);
 	if (own != NONE && decls.v[own].kind != D_FN && decls.v[own].kind != D_EXTERN) return own;
 	if (own != NONE) only = own;
-	u32 pm[5] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
-	for (int i = 0; i < 5; i++) {
-		u32 d = pm[i] == NONE ? NONE : module_lookup(pm[i], name);
+	for (u32 i = 0; i < PRE_COUNT; i++) {
+		u32 pm = prelude_modules[i].mod;
+		u32 d = pm == NONE ? NONE : module_lookup(pm, name);
 		if (d == NONE || d == only || (decls.v[d].kind == D_FN && NX(decls.v[d].node) == FN_DECL) || !(decls.v[d].flags & DF_PUB)) continue;
 		if (only != NONE) return picked_by_argument(t);
 		only = d;
@@ -1682,8 +1687,8 @@ i64 pc_module_decls(i64 m) {
 /* the prelude modules, whose names every module sees: str, array, map, string, core */
 i64 pc_prelude_modules(void) {
 	found.n = 0;
-	u32 pm[5] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
-	for (int i = 0; i < 5; i++) if (pm[i] != NONE) vpush(found, pm[i]);
+	for (u32 i = 0; i < PRE_COUNT; i++)
+		if (prelude_modules[i].mod != NONE) vpush(found, prelude_modules[i].mod);
 	return found.n;
 }
 
@@ -2312,8 +2317,7 @@ i64 pc_members(i64 t, i64 f) {
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
 		int mine = dd->mod == own;
-		int where = mine || dd->mod == tm || dd->mod == prelude_mod || dd->mod == prelude_array_mod || dd->mod == prelude_map_mod
-			|| dd->mod == prelude_string_mod || dd->mod == prelude_core_mod;
+		int where = mine || dd->mod == tm || is_prelude_mod(dd->mod);
 		if (!where || (!mine && !(dd->flags & DF_PUB))) continue;
 		if (takes_first(d, b)) vpush(found, d);
 	}

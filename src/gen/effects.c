@@ -607,3 +607,10 @@ static void infer_fn_effects(void) {
 	free(g.has_len_loop); free(g.scheduled); free(g.pointer_used); free(g.pending); free(g.seen); free(g.callers); free(g.edges.v);
 	free(g.nodes.v); free(g.functions.v); free(work.v); free(g.hooks.slots);
 }
+
+static void free_fn_effects(void) {
+	free(fn_effects); fn_effects = NULL;
+	free(param_ro); param_ro = NULL;
+	free(param_noalias); param_noalias = NULL;
+	free(param_deref_only); param_deref_only = NULL;
+}

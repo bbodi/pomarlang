@@ -19,7 +19,7 @@ fn main() {
 
 ## Status
 
-`v0.1.0` — early public release. The compiler, runtime, standard library, formatter, test runner,
+`v0.1.1` — early public release. The compiler, runtime, standard library, formatter, test runner,
 and language server (`pomar-lsp`) are working and used daily across native Linux/macOS/Windows,
 WebAssembly (`--target web`), and Android. Expect occasional breaking changes to `std/` APIs
 before `1.0`. Known rough edges are tracked openly (for example, `std/net` `getaddrinfo` and
@@ -37,8 +37,8 @@ pomar doctor   # checks toolchain & runs a hello build
 Or install a specific version or local archive:
 
 ```sh
-sh install.sh 0.1.0                          # downloads v0.1.0 from GitHub releases
-sh install.sh pomar-0.1.0-linux-x64.tar.gz   # into ~/.pomar/0.1.0, linked from ~/.local/bin
+sh install.sh 0.1.1                          # downloads v0.1.1 from GitHub releases
+sh install.sh pomar-0.1.1-linux-x64.tar.gz   # into ~/.pomar/0.1.1, linked from ~/.local/bin
 ```
 
 Programs link with the machine's C compiler, so `cc` must be installed:
@@ -234,7 +234,12 @@ parallel LTO jobs. The generated C is split into files of a few thousand nodes w
 
 Pomar is released under the [zlib license](LICENSE). Third-party code keeps its own license:
 
-- `std/c/bearssl/` and `vendor/`: their respective open-source licenses.
+- `std/c/bearssl/`: BearSSL, MIT license ([std/c/bearssl/LICENSE.txt](std/c/bearssl/LICENSE.txt)).
+- `std/unicode.pmr`: tables generated from the Unicode Character Database 16.0.0, Unicode License v3
+  ([std/LICENSE-unicode.txt](std/LICENSE-unicode.txt)).
+- `vendor/gl/`: generated from the Khronos OpenGL registry `gl.xml`, Apache License 2.0
+  ([vendor/gl/LICENSE](vendor/gl/LICENSE)).
+- `vendor/stb/c/`: stb headers, their license is in `vendor/stb/c/LICENSE`.
 - `std/regex.pmr`: ported from mujs's regexp.c, ISC license (the notice is in the file).
 - `website/wasm/fonts/`: Inter and JetBrains Mono, SIL Open Font License 1.1
   (`OFL-Inter.txt`, `OFL-JetBrainsMono.txt`).

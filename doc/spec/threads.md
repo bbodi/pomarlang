@@ -8,6 +8,8 @@ Threads run named functions and channels carry bit copies. An argument states al
 
 An `own thread::Thread[R]` must end with `thread::join(own worker)` on every path. Join waits and returns the result as a bit copy. It does not copy pointed-to buffers or allocate memory. A result therefore belongs to an allocator supplied by the spawner.
 
+`thread::detach(own worker)` ends the `own` instead, for a worker nobody waits for: one that runs until the program exits, or one stuck in a call that cannot be cancelled. Its slot and record go back when it ends. Its result is dropped, so `R` cannot be own, and its argument cannot point into the caller's frame.
+
 ## 2. Shared memory
 
 A worker has no implicit arena. Give each worker an arena or heap used by that worker alone. An allocator is not synchronized: two simultaneous users race. Shared output buffers are useful for bulk work: each worker writes disjoint rows, then sends a row number through a channel.

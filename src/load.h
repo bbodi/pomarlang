@@ -46,8 +46,7 @@ extern int load_lenient;          /* the library: a module that cannot be read i
 extern u32 prelude_mem_mod, prelude_op_mod;
 u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 tok);   /* NONE when it cannot be read */
 int load_root(const char *file);       /* the main file's module; 0, or 1 after an error */
-void load_prelude(void);
-void load_imports(const char *root_dir);
+void load_program(const char *root_dir);   /* after the root: the prelude, then every import */
 int load_order(void);                  /* module_init_order, and an error for an import cycle; 0 or 1 */
 void load_fail(const char *fmt, ...);  /* an error with no place in a file */
 

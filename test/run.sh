@@ -197,6 +197,49 @@ for cmd in check build; do
 	if $POMAR $cmd test/err_blackbox_import --quiet -o "$tmp/bbi" 2> "$tmp/bbi.err"; then say "FAIL $cmd imported a test-only module"; fail=$((fail+1))
 	elif grep -qF "flow only has a _test.pmr file and cannot be imported" "$tmp/bbi.err"; then pass=$((pass+1)); else say "FAIL $cmd test/err_blackbox_import: wrong error"; cat "$tmp/bbi.err"; fail=$((fail+1)); fi
 done
+# Folder and file spellings share one type, including through a symlink to their parent.
+mkdir -p "$tmp/imports/lib/shape" "$tmp/imports/link_only"
+cat > "$tmp/imports/lib/shape/shape.pmr" <<'EOF'
+pub struct Box { pub size: int }
+EOF
+cat > "$tmp/imports/link_only/link_only.pmr" <<'EOF'
+// The link directive is in another file of this module.
+EOF
+printf '#library("m")\n' > "$tmp/imports/link_only/library.pmr"
+cat > "$tmp/imports/main.pmr" <<'EOF'
+import "lib/shape"
+import "./lib/shape/../shape/shape" as shape_file
+import "link_only"
+import "std/path"
+import "std/time"
+
+fn test_value() -> int { return 1 }
+
+fn platform_value() -> int { return 2 }
+fn main() {
+    let box: shape::Box = shape_file::Box(size = 3)
+    println(box.size)
+}
+EOF
+cat > "$tmp/imports/main_test.pmr" <<'EOF'
+use time
+fn test_imports() {
+    assert(path::base("a/b") == "b")
+    assert(unix_nanos() > test_value())
+}
+EOF
+printf 'pub fn value() -> int { return platform_value() }\n' > "$tmp/imports/main_windows.pmr"
+# the host's loader resolves the path: Windows' _fullpath keeps a symlink's spelling, so the link is a module of its own there
+case $(uname -s) in MINGW*|MSYS*|CYGWIN*) ;; *)
+	if ln -s lib "$tmp/imports/alias" 2>/dev/null; then
+		cat >> "$tmp/imports/main.pmr" <<'EOF'
+import "alias/shape" as linked_shape
+pub fn linked_box() -> shape::Box { return linked_shape::Box(size = 4) }
+EOF
+	fi ;;
+esac
+if $POMAR check "$tmp/imports/main.pmr" --os linux --deny-warnings --quiet 2> "$tmp/imports.err"; then pass=$((pass+1))
+else say "FAIL canonical imports and references in omitted files"; cat "$tmp/imports.err"; fail=$((fail+1)); fi
 # normal builds ignore _test files and refuse them by name
 if $POMAR build $d --quiet -o "$tmp/pt" 2> "$tmp/pt.err" && $RUN "$tmp/pt" | grep -qx "main ran: 3"; then pass=$((pass+1)); else say "FAIL a normal build of test/project_test"; cat "$tmp/pt.err"; fail=$((fail+1)); fi
 if $POMAR build $d/main_test.pmr --quiet -o "$tmp/pt" 2> "$tmp/pt.err"; then say "FAIL main_test.pmr built as a program"; fail=$((fail+1))
@@ -455,6 +498,9 @@ tally "$tmp/bail.out" test/lib_bail.sh
 begin "test/driver_paths.sh: paths in the driver's commands"
 sh test/driver_paths.sh > "$tmp/paths.out" 2>&1
 tally "$tmp/paths.out" test/driver_paths.sh
+begin "test/tmpdir.sh: TMPDIR handling and temp cleanup"
+sh test/tmpdir.sh > "$tmp/tmpdir.out" 2>&1
+tally "$tmp/tmpdir.out" test/tmpdir.sh
 # the language server against the language: the numbers it copies, every test program, the real binary
 begin "test/lsp.sh: language server"
 sh test/lsp.sh > "$tmp/lsp.out" 2>&1
@@ -462,6 +508,12 @@ tally "$tmp/lsp.out" test/lsp.sh
 begin "test/effects.sh: inferred C attributes"
 sh test/effects.sh > "$tmp/effects.out" 2>&1
 tally "$tmp/effects.out" test/effects.sh
+# a code generation thread that does not start or join fails the build, before any link
+begin "test/thread_faults.sh: failed codegen threads"
+if [ -z "$FLAGS$RUN" ] && [ $tos = linux ] && command -v "${CC:-cc}" >/dev/null 2>&1; then
+	sh test/thread_faults.sh > "$tmp/threads.out" 2>&1
+	tally "$tmp/threads.out" test/thread_faults.sh
+fi
 
 # release builds (wrapping, truncation)
 begin "test/release.sh: release builds"

@@ -149,8 +149,8 @@ extern int parse_lazy_std;    /* parse.c: std function bodies are skipped, by th
 
 /* ---- modules: one record per file (load.c fills the table) ---- */
 typedef struct {
-	u32 value_end; /* one past a type, right operand, named argument, argument list or block */
-	u32 end;       /* one past an expression, statement or declaration */
+	u32 value_end; /* one past a type, right operand, named argument (its name token), argument list or block */
+	u32 end;       /* one past an expression, statement or declaration; a named argument has none: see LAYOUT_NAMED_ARG */
 	u8 role, form; /* form is the source statement or declaration's node kind plus one */
 } LayoutToken;
 typedef struct {
@@ -176,6 +176,7 @@ typedef struct {
 	                     _test file joins too, for the helpers it declares, but its tests stay out */
 	char *key;        /* on a unit's first file: the path without .pmr or OS suffix, as the import spelled it */
 	char *real_key;   /* key with its folder resolved: vendor/stb/image and <vendor_dir>/stb/image are one module */
+	u32 real_key_next; /* next unit with the same canonical path hash, or NONE */
 } Module;
 typedef VEC(Module) VecModule;
 extern VecModule mods;

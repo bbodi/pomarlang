@@ -65,7 +65,6 @@ static u32 spawn_index(TypeId ft) {   /* the thread entry of a *fn type: its ind
 	return k;
 }
 static __thread tyg_sig **sigcache; /* per sig */
-static __thread u32 dcap;
 
 /* exit: break in the block leaves the inline call; -1 for a comparator */
 typedef struct { u32 body; u32 drec; u32 np; u32 frame; TypeId bt; tyg_block exit; } BlockBind;
@@ -257,7 +256,9 @@ static tyg_addr tag_elem(tyg_addr a, TypeId et) {
 	return gen_c && tsize(et) ? tyg_at_type(a, tgfield(et)) : a;
 }
 
-static u8 *fn_effects;    /* per declaration, valid between inference and worker join */
+/* Release C only: infer_fn_effects builds all four tables before workers start.
+   Workers share them read-only until the last join, then free_fn_effects clears all four. */
+static u8 *fn_effects;    /* per declaration */
 static u64 *param_ro;     /* per function, bit i for a read-only pointer parameter */
 static u64 *param_noalias; /* per function, bit i for a provably non-aliasing pointer parameter */
 static u8 *param_deref_only; /* per parameter: every use just reads or writes a scalar pointee */
@@ -279,7 +280,7 @@ static tyg_sig *make_fn_sig(Sig *sg, int inferred) {
 			fl |= TYG_SIG_VALUE_ONLY;
 		if (!(ef & (EF_MAY_TRAP | EF_UNKNOWN_CALL | EF_ENV)) && sg->ret != TYPE_NEVER) fl |= TYG_SIG_RETURNS_NORMALLY;
 		ro = param_ro[sg->decl];
-		noalias = param_noalias ? param_noalias[sg->decl] : 0;
+		noalias = param_noalias[sg->decl];
 		if (ro) access = entry_read_param(sg);
 	}
 	tyg_sig *sig = tyg_sig_new(out_module, tgtype(sg->ret), ps, n, fl);
@@ -351,7 +352,7 @@ static int terminated(void) { return tyg_block_terminated(proc); }
 
 /* ---- runtime calls ---- */
 /* per call site's name and kinds (string literals, so a pointer stands for the text): the symbol and the
-   signature, made once per worker; open addressing, the table at least twice the entries */
+   signature, made once per output file; open addressing, the table at least twice the entries */
 typedef struct { const char *name, *kinds; char ret; tyg_sym sym; tyg_sig *sig; } RtCall;
 static __thread RtCall *rtcalls; static __thread u32 rtcalls_cap, rtcalls_n;
 static u32 rtcall_hash(const char *name, const char *kinds, char ret) {
