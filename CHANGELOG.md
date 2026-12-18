@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
+### Fixed
+
+- Linux release builds with GCC and `ld.lld` on PATH (no mold) link with the default
+  linker instead of failing with an undefined `main` (#3).
+- A write that reaches a constant list such as `[1, 2, 3]` through a struct field, a
+  call result, a parameter or a pointer changes the list instead of crashing with a
+  segmentation fault. The list is static data: a later use of it can read the new value.
+- Parallel code generation assigns functions to output files deterministically before
+  starting worker threads, and chooses default file counts from program size rather than
+  host CPU count, so rebuilding identical sources produces identical C and object shards
+  (#4).
+- `as_str()` works on a fixed byte array: `[4]u8[65, 66, 67, 68].as_str()` views the
+  bytes in place, as it does for an `Array[u8]`, a `Slice[u8]` and a `String`. The check
+  rejects a `Str` of a local `[N]u8` that is returned or stored past the function.
+- A constant list can hold `some(...)` of a constant: `let TABLE: Array[?int] = [some(3), none]`
+  compiles. The check rejected it before.
+
 ## [0.1.1] - 2026-12-16
 
 ### Changed
@@ -54,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Initial release.
 
-[Unreleased]: https://github.com/bbodi/pomarlang/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/bbodi/pomarlang/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/bbodi/pomarlang/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/bbodi/pomarlang/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bbodi/pomarlang/releases/tag/v0.1.0

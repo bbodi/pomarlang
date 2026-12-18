@@ -1,0 +1,47 @@
+struct Label {
+	text: Str,
+}
+
+fn direct() -> Str {
+	let letters: [4]u8 = [65, 66, 67, 68]
+	return letters.as_str()   // error: this points into a local variable, which ends with the function
+}
+
+fn free_call() -> Str {
+	let letters: [4]u8 = [65, 66, 67, 68]
+	return as_str(letters)   // error: this points into a local variable, which ends with the function
+}
+
+fn temporary() -> Str {
+	return [4]u8[65, 66, 67, 68].as_str()   // error: this points into a local variable, which ends with the function
+}
+
+fn bound() -> Str {
+	let letters: [4]u8 = [65, 66, 67, 68]
+	let text = letters.as_str()
+	return text   // error: this points into a local variable, which ends with the function
+}
+
+fn bound_slice() -> Str {
+	let letters: [4]u8 = [65, 66, 67, 68]
+	let text = letters.slice(0, 4).as_str()
+	return text   // error: this points into a local variable, which ends with the function
+}
+
+fn parameter(letters: [4]u8) -> Str {
+	return letters.as_str()   // error: this points into a local variable, which ends with the function
+}
+
+fn stored(label: *mut Label) {
+	let letters: [4]u8 = [65, 66, 67, 68]
+	set label.text = letters.as_str()   // error: a pointer into a local variable cannot be stored here
+}
+
+fn wrong_element() {
+	let numbers: [4]i32 = [65, 66, 67, 68]
+	println(numbers.as_str())   // error: as_str needs an Array[u8], a [N]u8, a Slice[u8] or a String
+}
+
+fn main() {
+	println(direct())
+}

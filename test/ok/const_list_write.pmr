@@ -1,0 +1,46 @@
+// a write that reaches a constant list through a field, a call result, a parameter, a loop or a pointer changes
+// static data that every later use shares: it does not crash
+struct Cfg { values: Array[int] }
+
+let CFG = Cfg(values = [1, 2, 3])
+let ROWS: Array[Array[int]] = [[1, 2], [3, 4]]
+
+fn defaults() -> Array[int] { return [1, 2, 3] }
+
+fn bump(values: Array[int]) -> int {
+    let mut writable = values
+    set writable[0] = writable[0] + 10
+    return writable[0]
+}
+
+fn bump_default(values: Array[int] = [1, 2, 3]) -> int { return bump(values) }
+
+fn through_pointer(cfg: *Cfg) {
+    let mut writable = *cfg
+    set writable.values[2] = 7
+}
+
+fn main() {
+    let mut local = Cfg(values = [1, 2, 3])
+    set local.values[0] = 9
+    println(local.values[0], " ", local.values[1])
+
+    let mut first = defaults()
+    set first[0] = 99
+    println(defaults()[0])   // the list of defaults() is one list: the write shows in the next call
+
+    let mut global = CFG
+    set global.values[1] = 8
+    println(CFG.values[1])
+
+    println(bump([1, 2, 3]), " ", bump_default())
+
+    for row in ROWS {
+        let mut writable = row
+        set writable[0] = 0
+    }
+    println(ROWS[0][0], " ", ROWS[1][0], " ", ROWS[1][1])
+
+    through_pointer(&CFG)
+    println(CFG.values[2])
+}

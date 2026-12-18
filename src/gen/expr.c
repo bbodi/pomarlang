@@ -396,7 +396,7 @@ static TypeId fill_unit(u32 n, u32 *count) {
 typedef struct { u8 *bytes; u32 size; TypeId type; ConstRelocs relocs; } ConstVal;
 /* the parameters and lets of a function run at compile time */
 typedef struct { struct { u32 decl; ConstVal val; } vars[32]; int n; } ConstEvalEnv;
-static tyg_sym array_literal_data(u32 n, ConstEvalEnv *env, int depth);
+static tyg_sym array_literal_data(u32 n, ConstEvalEnv *env, int depth, int writable);
 /* One number constant converted as the cast converts it at run time. 0: no value to write, as the checked
    cast panics there (NaN or a float past the integer's range, a finite f64 past f32's). */
 static int constant_convert(const u8 *raw, TypeId from, TypeId to, int checked, u8 *out) {
@@ -924,14 +924,14 @@ static int const_node_bytes(u32 n, TypeId t, u8 *bytes, u32 off, ConstRelocs *re
 	if (k == TY_SLICE && NK(n) == N_ARRAYLIT && !NB(n)) return 1;   /* the zero slice header */
 	if (k == TY_SLICE && !types.v[t].b && (NK(n) == N_ARRAYLIT || NK(n) == N_FIXEDLIT)) {
 		/* a list given for a []T: its elements are data of their own, and the view points at them */
-		tyg_sym sym = array_literal_data(n, env, depth); if (sym == TYG_NO_SYM) return 0;
+		tyg_sym sym = array_literal_data(n, env, depth, 0); if (sym == TYG_NO_SYM) return 0;
 		ConstReloc r = {off, sym}; vpush(*relocs, r);
 		u64 len = NK(n) == N_FIXEDLIT ? types.v[node_type[n]].b : NB(n); memcpy(bytes + off + 8, &len, 8); return 1;
 	}
 	if ((k == TY_ARRAY || k == TY_FIXED) && (NK(n) == N_ARRAYLIT || NK(n) == N_FIXEDLIT)) {
 		if (k == TY_ARRAY) {
 			if (NK(n) == N_ARRAYLIT && !NB(n)) return 1;   /* [] is the null Array: a push then allocates, as on a fresh one */
-			tyg_sym sym = array_literal_data(n, env, depth); if (sym == TYG_NO_SYM) return 0;
+			tyg_sym sym = array_literal_data(n, env, depth, 1); if (sym == TYG_NO_SYM) return 0;
 			ConstReloc r = {off, sym}; vpush(*relocs, r);
 			u64 len = NB(n); memcpy(bytes + off + 8, &len, 8); memcpy(bytes + off + 16, &len, 8); return 1;
 		}
@@ -981,8 +981,9 @@ static int const_node_bytes(u32 n, TypeId t, u8 *bytes, u32 off, ConstRelocs *re
 	if (!is_scalar(t)) return 0;
 	return const_number(n, t, bytes + off);
 }
-/* the elements of a constant [a, b, c], [N]T[a, b, c] or [N]T(fill = x) as read-only data */
-static tyg_sym array_literal_data(u32 n, ConstEvalEnv *env, int depth) {
+/* the elements of a constant [a, b, c], [N]T[a, b, c] or [N]T(fill = x) as static data: writable behind an Array,
+   whose holder may be mutable, read-only behind a []T */
+static tyg_sym array_literal_data(u32 n, ConstEvalEnv *env, int depth, int writable) {
 	TypeId et = types.v[node_type[n]].a; u32 count = NB(n), es = tsize(et), first = NA(n); int fill = 0;
 	if (NK(n) == N_FIXEDLIT) { u32 rec = NB(n); fill = extra.v[rec] == 0; count = types.v[node_type[n]].b; first = rec + 2; }
 	if (fill) { et = fill_unit(n, &count); es = tsize(et); }
@@ -991,7 +992,7 @@ static tyg_sym array_literal_data(u32 n, ConstEvalEnv *env, int depth) {
 		if (!constant_bytes_env(extra.v[first + (fill ? 0 : i)], et, bytes, i * es, &relocs, env, depth)) { free(bytes); free(relocs.v); return TYG_NO_SYM; }
 	char name[64]; snprintf(name, sizeof name, ".Larray_%u_%u", n, literal_serial++);
 	tyg_sym sym = tyg_symbol(out_module, name, 0);
-	tyg_data(out_module, sym, TYG_SECTION_RODATA, bytes, count && es ? count * es : 1, talign(et));
+	tyg_data(out_module, sym, writable ? TYG_SECTION_DATA : TYG_SECTION_RODATA, bytes, count && es ? count * es : 1, talign(et));
 	for (u32 i = 0; i < relocs.n; i++) tyg_data_reloc(out_module, sym, relocs.v[i].offset, 8, relocs.v[i].target, 0);
 	free(relocs.v); free(bytes); return sym;
 }
@@ -1117,7 +1118,7 @@ static GenValue gen_expr_any(u32 n) {
 			tyg_zero(proc, a, tsize(t));
 			return gv_mem(a);
 		}
-		tyg_sym data = array_literal_data(n, NULL, 0);
+		tyg_sym data = array_literal_data(n, NULL, 0, 1);
 		if (data == TYG_NO_SYM) {
 			fprintf(stderr, "%s:%lld: internal: nonconstant Array literal requires a fixed array type\n", mods.v[toks.v[NT(n)].mod].path, (long long)line_of(NT(n)));
 			abort();

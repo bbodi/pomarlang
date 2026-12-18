@@ -469,20 +469,10 @@ static void gen_entry(void) {
 /* ---- Each file owns one tinygen module. A thread may generate several files in turn.
    File 0 also defines statics, printers, key calls, thread entries and the entry. ---- */
 
-/* budget: the nodes a file takes before it stops taking functions; 0 takes until the queue is empty */
-typedef struct { int index, emit_c; char *path; int failed; u64 budget; } GenFile;
+typedef struct { int index, emit_c; char *path; int failed; u32 *fns, nfn; } GenFile;
 static GenFile *gen_files;
 static int gen_files_n, gen_file_next;
-/* the functions to generate, largest first: each worker takes the next one when it is free, so which
-   object gets a function varies from run to run when there are several */
-static u32 *fn_queue, fn_queue_n, fn_next;
-static pmr_mutex fn_next_lock = PMR_MUTEX_INIT;
-static u32 next_fn(void) {
-	pmr_mutex_lock(&fn_next_lock);
-	u32 d = fn_next < fn_queue_n ? fn_queue[fn_next++] : NONE;
-	pmr_mutex_unlock(&fn_next_lock);
-	return d;
-}
+static pmr_mutex gen_file_lock = PMR_MUTEX_INIT;
 static u32 fn_weight(u32 d) { return fn_nodes && fn_nodes[d] ? fn_nodes[d] : 1; }
 
 /* the module part of the object symbols: its name with every other character as _ */
@@ -693,7 +683,7 @@ static void gen_worker(GenFile *file) {
 		ZONE_END();
 		return;
 	}
-	if (file->index == 0) {   /* first, while the others take the largest functions */
+	if (file->index == 0) {
 		ZONE("define statics", NULL);
 		for (u32 d = 0; d < decls.n; d++) if (decls.v[d].kind == D_STATIC) define_static(d);
 		ZONE_END();
@@ -713,12 +703,11 @@ static void gen_worker(GenFile *file) {
 		gen_entry();
 		ZONE_END();
 	}
-	u64 taken = 0;
-	for (u32 d; (!file->budget || taken < file->budget) && (d = next_fn()) != NONE; ) {
+	for (u32 i = 0; i < file->nfn; i++) {
+		u32 d = file->fns[i];
 		ZONE("gen fn", str_of(decls.v[d].name));
 		gen_fn(d);
 		ZONE_END();
-		taken += fn_weight(d);
 	}
 	ZONE("write module", file->path);
 	if (tyg_module_write(out_module, file->path)) {
@@ -766,23 +755,23 @@ static void build_fn_table(int shadow) {
 	trace_nfn = n; trace_blob_len = (u32)at;
 }
 
-/* largest first; functions of one size stay in fn_order's order, so the queue is the same on every run */
-typedef struct { u32 index, size; } FnWork;
+/* largest first; functions of one size stay in fn_order's order */
+typedef struct { u32 index, size; int file; } FnWork;
 static int cmp_deal(const void *a, const void *b) {
 	const FnWork *x = a, *y = b;
 	if (x->size != y->size) return x->size < y->size ? 1 : -1;
 	return x->index < y->index ? -1 : x->index > y->index;
 }
 
-/* the threads take the files in order, so one thread writes them the same way on every run */
+/* Only whole files are handed out at run time. */
 static void *gen_file_thread(void *arg) {
 	GenFile *file = arg;   /* each thread starts with its own file */
 	for (;;) {
 		gen_worker(file);
 		if (gen_threads == gen_files_n) return NULL;
-		pmr_mutex_lock(&fn_next_lock);
+		pmr_mutex_lock(&gen_file_lock);
 		int k = gen_file_next < gen_files_n ? gen_file_next++ : -1;
-		pmr_mutex_unlock(&fn_next_lock);
+		pmr_mutex_unlock(&gen_file_lock);
 		if (k < 0) return NULL;
 		file = &gen_files[k];
 	}
@@ -937,40 +926,53 @@ int gen_program(const char *base, int emit_c, int threads, int one_file, StrList
 		order[i].size = fn_weight(fn_order.v[i]);
 		work += order[i].size;
 	}
-	/* nodes per worker, measured: tinygen splits evenly and a worker's fixed cost (its module, the linker
-	   reads one more object) stays small down to ~3k nodes. At most one per CPU, and 16: on 12 cores with
-	   SMT, 20 and 24 workers build no faster than 16; 12 take 2 ms longer on a 100 ms build, with 13% less CPU */
-	int count = threads;
-	if (count <= 0) {
-		count = (int)(work / (emit_c ? 4000 : 3000)) + 1;
-		if (count > 16) count = 16;
-		if (count > 1) { int cpus = pmr_cpus(); if (count > cpus) count = cpus; }
-	}
-	/* C files stay ~4k nodes whatever the threads: a C compiler's memory grows with its file, and the
-	   files compile a few at a time. At least one per thread; objects are one per thread */
-	int files = count;
-	if (emit_c && (int)(work / 4000) + 1 > files) files = (int)(work / 4000) + 1;
+	/* File boundaries must not depend on host CPUs. Keep C files near 4k nodes to
+	   bound compiler memory, and limit native objects to keep linking cheap. */
+	u64 by_work = work / (emit_c ? 4000 : 3000) + 1;
+	int cap = emit_c ? GEN_MAX_FILES : 16;
+	int files = by_work > (u64)cap ? cap : (int)by_work;
+	if (threads > files) files = threads;
 	if (one_file) files = 1;
 	if (files > GEN_MAX_FILES) files = GEN_MAX_FILES;
 	if ((u32)files > fn_order.n) files = fn_order.n ? (int)fn_order.n : 1;
+	int count = threads;
+	if (count <= 0) {
+		count = files;
+		if (count > 16) count = 16;
+		if (count > 1) { int cpus = pmr_cpus(); if (count > cpus) count = cpus; }
+	}
 	if (count > files) count = files;
 	if (gen_shadow) fn_tid = xcalloc((decls.n + 1) * sizeof *fn_tid);
 	trace_nfn = 0;
 	ZONE("build the frame name table", NULL);
 	if (gen_trace) build_fn_table(gen_shadow);
 	ZONE_END();
-	ZONE("queue functions", NULL);
+	ZONE("assign functions", NULL);
 	GenFile *outputs = xcalloc(sizeof *outputs * (size_t)files);
+	qsort(order, fn_order.n, sizeof *order, cmp_deal);
+	/* Deal to the lightest file, breaking ties by file index. */
+	u64 load[GEN_MAX_FILES] = {0};
+	for (u32 i = 0; i < fn_order.n; i++) {
+		int k = 0;
+		for (int j = 1; j < files; j++) if (load[j] < load[k]) k = j;
+		load[k] += order[i].size;
+		order[i].file = k;
+		outputs[k].nfn++;
+	}
+	/* Give each file a slice, then fill the slices in deal order. */
+	u32 *fns = xrealloc(NULL, sizeof *fns * (fn_order.n + 1));
+	u32 at = 0;
 	for (int k = 0; k < files; k++) {
 		outputs[k].index = k; outputs[k].emit_c = emit_c;
 		outputs[k].path = xfmt("%s.%d.%s", base, k, emit_c ? "c" : "o");
-		/* Any C file may finish first. Together their budgets exceed the queued work. */
-		if (emit_c) outputs[k].budget = work / (u64)files + 1;
+		outputs[k].fns = fns + at;
+		at += outputs[k].nfn;
+		outputs[k].nfn = 0;
 	}
-	qsort(order, fn_order.n, sizeof *order, cmp_deal);
-	fn_queue = xrealloc(NULL, sizeof(u32) * (fn_order.n + 1));
-	for (u32 i = 0; i < fn_order.n; i++) fn_queue[i] = fn_order.v[order[i].index];
-	fn_queue_n = fn_order.n; fn_next = 0;
+	for (u32 i = 0; i < fn_order.n; i++) {
+		GenFile *file = &outputs[order[i].file];
+		file->fns[file->nfn++] = fn_order.v[order[i].index];
+	}
 	free(order);
 	ZONE_END();
 	zone_count("functions generated", fn_order.n);
@@ -1005,7 +1007,7 @@ int gen_program(const char *base, int emit_c, int threads, int one_file, StrList
 		vpush(*objs, outputs[k].path);
 	}
 	free(outputs);
-	free(fn_queue); fn_queue = NULL;
+	free(fns);
 	free_fn_effects();
 	free(nonneg_local); nonneg_local = NULL;
 	if (gen_free_modules) { free(fn_tid); fn_tid = NULL; free(trace_blob); trace_blob = NULL; }

@@ -724,6 +724,7 @@ static TypeId check_fixedlit(u32 n) {
 	return set_type(n, t);
 }
 
+static int is_some_call(u32 n);
 static int literal_constant(u32 n, int depth) {
 	if (depth > 64) return 0;
 	if (node_cfl[n] & (C_FOLD | C_FNADDR)) return 1;
@@ -738,6 +739,7 @@ static int literal_constant(u32 n, int depth) {
 	}
 	case N_TYPEREF: return type_payloadless(node_type[n]) || ((types.v[node_type[n]].flags & TF_VARIANT) && types.v[node_type[n]].count == 0);
 	case N_CALL: {
+		if (is_some_call(n)) return literal_constant(extra.v[NB(n) + 1], depth + 1);   /* some(v) is as constant as v */
 		if (NK(NA(n)) != N_TYPEREF || node_ref[n] != NONE) return 0;   /* a literal, not a call of the type's constructor */
 		u32 rec = NB(n); for (u32 i = 0; i < extra.v[rec]; i++) if (!literal_constant(extra.v[rec + 1 + i], depth + 1)) return 0; return 1;
 	}

@@ -19,7 +19,7 @@ fn main() {
 
 ## Status
 
-`v0.1.1` — early public release. The compiler, runtime, standard library, formatter, test runner,
+`v0.1.2` — early public release. The compiler, runtime, standard library, formatter, test runner,
 and language server (`pomar-lsp`) are working and used daily across native Linux/macOS/Windows,
 WebAssembly (`--target web`), and Android. Expect occasional breaking changes to `std/` APIs
 before `1.0`. Known rough edges are tracked openly (for example, `std/net` `getaddrinfo` and
@@ -37,8 +37,8 @@ pomar doctor   # checks toolchain & runs a hello build
 Or install a specific version or local archive:
 
 ```sh
-sh install.sh 0.1.1                          # downloads v0.1.1 from GitHub releases
-sh install.sh pomar-0.1.1-linux-x64.tar.gz   # into ~/.pomar/0.1.1, linked from ~/.local/bin
+sh install.sh 0.1.2                          # downloads v0.1.2 from GitHub releases
+sh install.sh pomar-0.1.2-linux-x64.tar.gz   # into ~/.pomar/0.1.2, linked from ~/.local/bin
 ```
 
 Programs link with the machine's C compiler, so `cc` must be installed:

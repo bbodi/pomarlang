@@ -90,7 +90,7 @@ static void check_let(u32 n) {
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
 	if (node_cfl[NA(n)] & C_STATIC_LITERAL) decls.v[node_ref[n]].flags |= DF_CONSTBUF;
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
-	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) { decls.v[node_ref[n]].flags |= DF_STACKPTR; keep_roots(NA(n), NT(n)); }
+	if (NA(n) != NONE && (type_has_ptr(dt) || type_has_stack_view(dt)) && stack_addr(NA(n))) { decls.v[node_ref[n]].flags |= DF_STACKPTR; keep_roots(NA(n), NT(n)); }
 	node_type[n] = dt;
 }
 

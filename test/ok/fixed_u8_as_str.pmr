@@ -1,0 +1,35 @@
+// as_str on a [N]u8 views its bytes in place: the length is N
+struct Plate {
+    digits: [4]u8,
+}
+
+fn plate_text(plate: *Plate) -> Str {
+    return plate.digits.as_str()
+}
+
+fn pass_on(text: Str) -> Str {
+    return text
+}
+
+#alloc fn main() {
+    let letters: [4]u8 = [65, 66, 67, 68]
+    println(letters.as_str())
+    println(as_str(letters))
+    let text = letters.as_str()
+    println(text.len())
+    println(pass_on(letters.as_str()))
+    println([4]u8[69, 70, 71, 72].as_str())
+    let plate = Plate(digits = [87, 88, 89, 90])
+    println(plate_text(&plate))
+    println(letters.slice(1, 3).as_str())
+    let mut arena            = #alloc mem::Arena.create(4096, name = "main")
+    let mut alloc            = mut arena.allocator()
+    let mut bytes: Array[u8] = []
+    mut bytes.push(&mut alloc, c'a')
+    mut bytes.push(&mut alloc, c'b')
+    println(bytes.as_str())
+    println(bytes.slice(0, 1).as_str())
+    let mut owned = String.with_cap(&mut alloc, 4)
+    mut owned.push_str(&mut alloc, "own")
+    println(owned.as_str())
+}

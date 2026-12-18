@@ -514,6 +514,11 @@ if [ -z "$FLAGS$RUN" ] && [ $tos = linux ] && command -v "${CC:-cc}" >/dev/null 
 	sh test/thread_faults.sh > "$tmp/threads.out" 2>&1
 	tally "$tmp/threads.out" test/thread_faults.sh
 fi
+if [ -z "$FLAGS$RUN" ]; then
+	begin "test/determinism.sh: reproducible code generation"
+	sh test/determinism.sh > "$tmp/determinism.out" 2>&1
+	tally "$tmp/determinism.out" test/determinism.sh
+fi
 
 # release builds (wrapping, truncation)
 begin "test/release.sh: release builds"

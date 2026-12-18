@@ -81,7 +81,7 @@ for x in a { }                     // for i, x in a; for mut p in &mut a gives *
 len(a)                             // a constant
 ```
 
-A constant list such as `[1, 2, 3]` is read-only static Array data unless a fixed-array type is expected.
+A constant list such as `[1, 2, 3]` is static Array data, not a new list at each use, unless a fixed-array type is expected.
 `[]` has no buffer, so it is not constant data: `let mut xs: Array[int] = []` is an empty Array that a push fills.
 A list with run-time values is a fixed `[N]T` value; clone it into an allocator for an Array. Indexing is
 checked against `N` in every build, `--release` too; a constant index past

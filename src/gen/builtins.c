@@ -937,7 +937,11 @@ static GenValue gen_builtin(u32 n, int bi) {
 	case BI_AS_STR: {
 		tyg_val h = container_ptr(A[0]);
 		tyg_addr r = temp(TYPE_STR);
-		tyg_copy(proc, r, tyg_at_val(h, 0), 16);
+		TypeId ct = vtype(A[0]); if (TK(ct) == TY_PTR) ct = types.v[ct].a;
+		if (TK(ct) == TY_FIXED) {   /* [N]u8: h is the address of the bytes, the length is N */
+			tyg_store(proc, r, h);
+			tyg_store(proc, addr_off(r, 8), int_const(types.v[ct].b));
+		} else tyg_copy(proc, r, tyg_at_val(h, 0), 16);
 		return gv_mem(r);
 	}
 	case BI_STR_AS_BYTES: {

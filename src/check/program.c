@@ -392,7 +392,7 @@ static TypeId static_value_type(u32 n) {
 	if (dt == NONE) { dt = decay(t); if (dt != t) coerce(NA(n), t, dt, NT(n)); }
 	if (type_is_own(dt)) error_at(NT(n), "a global cannot be own: nothing could consume it");
 	if (TK(dt) == TY_NONE_LIT) { error_at(NT(n), "cannot infer the type of none"); dt = TYPE_BAD; }
-	/* a constant list is static read-only data: a let mut over it would write there and crash. [] is not one
+	/* a constant list is static data that every use shares: a let mut over it would change it for all of them. [] is not one
 	   (check_arraylit): it is the usual start of a global filled or assigned later */
 	if ((NF(n) & F_MUT) && (node_cfl[NA(n)] & C_STATIC_LITERAL) && TK(dt) == TY_ARRAY)
 		error_at(NT(n), "a constant list is read-only: a global that changes is a fixed [N]T(fill = x), or an Array that starts as [] and is filled in main");

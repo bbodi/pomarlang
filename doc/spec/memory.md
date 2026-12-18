@@ -230,9 +230,11 @@ scores.free(mut allocator)                 // a Free request for its buffer
   an arena keeps its bytes, which a release build leaves as they were and a debug build lets die (Debug
   checks below). Either way, not keeping such pointers is the programmer's job. The same holds after `free`
   of an Array or a Map: an arena keeps the bytes, and a debug build lets them die.
-- A list literal of constants (`[1, 2, 3]`, `let OPS: Array[Op] = [...]`) is read-only static data, in no
-  allocator: clone it before growing it, and a `let mut` over it, global or local, is a check error. A list
-  literal with run-time values is a `[N]T` value, and `clone(mut allocator, [width, height])` makes an Array of it.
+- A list literal of constants (`[1, 2, 3]`, `let OPS: Array[Op] = [...]`) is static data, in no
+  allocator: clone it before changing or growing it, and a `let mut` over it, global or local, is a check error.
+  A write that still reaches it, through a struct field or a call result, changes static data: a later use of
+  the same list can read the new value. A list literal with run-time values is a `[N]T` value, and
+  `clone(mut allocator, [width, height])` makes an Array of it.
 - Std functions that return an Array only to be looped over are `#block` iterators, as `split_byte` is:
   `split`, `lines`, `split_whitespace`. A form that takes an allocator stays where a caller keeps the result.
 

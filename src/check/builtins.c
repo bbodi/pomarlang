@@ -894,9 +894,9 @@ static TypeId check_builtin(CallArgs actual, u32 n, int bi, TypeId exp, u32 decl
 	case BI_AS_STR: {
 		if (!argc_is(n, 1, nm)) return set_type(n, TYPE_BAD);
 		TypeId c = check_container_arg(A[0], 0, nm);
-		if (!((TK(c) == TY_ARRAY || TK(c) == TY_SLICE) && types.v[c].a == TYPE_U8) && TK(c) != TY_STRING &&
-				TK(c) != TY_BAD)
-			error_at(NT(n), "as_str needs an Array[u8], a Slice[u8] or a String");
+		if (!((TK(c) == TY_ARRAY || TK(c) == TY_SLICE || TK(c) == TY_FIXED) && types.v[c].a == TYPE_U8) &&
+				TK(c) != TY_STRING && TK(c) != TY_BAD)
+			error_at(NT(n), "as_str needs an Array[u8], a [N]u8, a Slice[u8] or a String");
 		r = TYPE_STR; break;
 	}
 	case BI_STR_AS_BYTES: {

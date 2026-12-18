@@ -2693,6 +2693,8 @@ static void release_lto(const Options *opt, const Target *cross, Build *b) {
 		return;
 	}
 	if (!is_linux) return;
+	/* GCC LTO with lld fails (undefined main): keep a found lld out, mold stays. */
+	if (!strcmp(b->tc.ld, " -fuse-ld=lld")) b->tc.ld[0] = 0;
 	b->lto_c = "-O2 -flto";
 	/* GCC puts the output name in its LTO makefile. Even one partition can use make
 	   under a parent jobserver; skip the partitioning stage for paths it could misread. */

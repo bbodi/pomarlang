@@ -51,6 +51,14 @@ if (cd "$d" && "$POMAR" build main.pmr --quiet 2> "$tmp/err" && [ "$(./main)" = 
 if [ "$("$POMAR" run "$d" --quiet 2> "$tmp/err")" = 44 ]; then ok; else bad "pomar run of a folder with an odd name"; fi
 if [ "$(uname -s)" = Linux ]; then
 	if "$POMAR" build "$d" --quiet --shared -o "$tmp/out $odd/lib, odd.so" 2> "$tmp/err" && [ -f "$tmp/out $odd/lib, odd.so" ]; then ok; else bad "--shared with odd paths"; fi
+	# GCC LTO must not take an ld.lld found on PATH (no mold there): PATH holds only gcc posing as the tools.
+	if command -v gcc >/dev/null && command -v make >/dev/null; then
+		mkdir -p "$tmp/lldpath"
+		for t in gcc ld.lld; do ln -sf "$(command -v gcc)" "$tmp/lldpath/$t"; done
+		for t in as ld make sh; do ln -sf "$(command -v $t)" "$tmp/lldpath/$t"; done
+		if env -u POMAR_NO_FAST_LD PATH="$tmp/lldpath" CC=gcc "$POMAR" build "$d" --quiet --release -j 1 -o "$tmp/gcclld" 2> "$tmp/err" &&
+		   [ "$("$tmp/gcclld")" = 44 ]; then ok; else bad "GCC release LTO with ld.lld on PATH"; fi
+	fi
 	if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
 		for jobs in 1 2; do
 			if POMAR_NO_FAST_LD=1 CC='clang -fuse-ld=lld' "$POMAR" build "$d" --quiet --release -j "$jobs" -o "$tmp/clang" 2> "$tmp/err" &&
