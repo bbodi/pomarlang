@@ -86,16 +86,19 @@ static void check_fn(u32 d) {
 	int gives_value = fret != TYPE_NOTHING && TK(fret) != TY_BAD && !type_void_result(fret);
 	u32 last = NB(body) ? extra.v[NA(body) + NB(body) - 1] : NONE;
 	u32 tail = gives_value && fret != TYPE_NEVER ? tail_if(last) : NONE;
+	u32 tail_expr = gives_value && fret != TYPE_NEVER && last != NONE && NK(last) == N_EXPRSTMT ? last : NONE;
 	fn_tail_if = tail;
+	fn_tail_expr = tail_expr;
 	check_block(body);
 	fn_tail_if = NONE;
+	fn_tail_expr = NONE;
 	narrow_mut_check();
 	fsig = &sigs.v[fsig_id];
 	if (reach && gives_value) {
 		if (fret == TYPE_NEVER) error_at(NT(body), "%s returns Never but its end is reachable", str_of(decls.v[d].name));
-		else if (last != NONE && NK(last) == N_EXPRSTMT && NK(NA(last)) != N_CALL && NK(NA(last)) != N_DOTCALL)
+		else if (last != NONE && NK(last) == N_EXPRSTMT && !stmt_expr_ok(NA(last)))
 			error_at(NT(last), "missing return at the end of %s: the last expression is not returned, write return %s",
-			str_of(decls.v[d].name), node_str(NA(last), 1, "it"));
+			str_of(decls.v[d].name), node_str(last, 1, "it"));
 		else if (tail != NONE && tail_is_value(tail))
 			error_at(NT(tail), "missing return at the end of %s: the if at the end is not returned, write return if ...",
 			str_of(decls.v[d].name));
@@ -1135,7 +1138,7 @@ void check_reset(void) {
 	/* what a walk sets around a call and puts back after it: an error bail leaves it as it was mid-walk */
 	dump_recs.n = 0; dump_ctx_node = dump_stmt_node = NONE; dump_ctx_exp = 0; dump_ctx_mv = 0;
 	for_paste = 0; bits_conflict = 0; rule_allocator = NONE;
-	unify_compare = 0; fn_tail_if = NONE; orelse_up = NONE; saw_tparam = 0; inst_mod = NONE; inst_ctx_type = 0; checking_default = 0;
+	unify_compare = 0; fn_tail_if = NONE; fn_tail_expr = NONE; orelse_up = NONE; saw_tparam = 0; inst_mod = NONE; inst_ctx_type = 0; checking_default = 0;
 	cur_fn = NONE; ctor_fields_of = NONE; text_node = NONE; global_ok = 0; cont_more = 0; dot_recv = NONE; allocator_missing = 0;
 	plain_own_said = NONE; snaps.n = 0; narrowed_mut.n = 0; kept_ptrs.n = 0; mod_pub_n = 0;
 	free(fn_used); fn_used = NULL; free(fn_checked); fn_checked = NULL; fn_used_n = 0;

@@ -58,7 +58,9 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   (a value or an error), `*fn(T) -> R` (the address of a function), `Nothing`, `Never`.
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. A line that starts
   with `.name` (a chain, one call a line) or `then` (after a long `if`) continues the one
-  above. `;` also separates statements.
+  above; break binary operators at the end of the previous line. Effectless expression
+  statements (`- b`, `& x`, `a == b`, bare values) are errors; use `let _ = expr` to discard
+  one explicitly. `;` also separates statements.
 - `//` comments only.
 - `"hello ${name}, ${n + 1} left"` is an interpolated `#text` template for `println`, `fmt`, `assert`, `panic` and `#text`
   parameters (`log::warn("retry ${i}")`); to keep a `String`, pass it to `fmt(mut allocator, "...")`. Only `${` is special; `\${` writes it.

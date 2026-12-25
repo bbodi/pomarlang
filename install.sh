@@ -2,8 +2,8 @@
 # Installs pomar on Linux or macOS into ~/.pomar/<version> and links it into ~/.local/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/bbodi/pomarlang/main/install.sh | sh
-#   sh install.sh 0.1.2                          downloads that version from the GitHub release
-#   sh install.sh pomar-0.1.2-linux-x64.tar.gz   from an archive you have (make dist writes one)
+#   sh install.sh 0.1.3                          downloads that version from the GitHub release
+#   sh install.sh pomar-0.1.3-linux-x64.tar.gz   from an archive you have (make dist writes one)
 #
 #   POMAR_HOME=dir   where versions go (default ~/.pomar)
 #   POMAR_BIN=dir    where the links go (default ~/.local/bin)

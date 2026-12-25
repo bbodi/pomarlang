@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-25
+
+### Changed
+
+- **Backend / Tinygen:** Pomar builds with a newer Tinygen (`616ac59`), which gates
+  `TYG_NONSTRING` on GCC >= 15 for multidimensional arrays.
+
+### Fixed
+
+- **Backend / Tinygen (macOS arm64):** Mach-O section relocations are emitted in
+  descending address order, fixing an Apple `ld` assertion failure when linking
+  debug builds on Apple Silicon (#7).
+- Effectless expression statements (such as `- b`, `& x`, `* p`, `a == b`, `a + b`,
+  plain struct/variant literals, or bare values) are now compile errors instead of
+  silently dropping their values (#5). This rejects code that 0.1.2 compiled; use
+  `let _ = expr` to discard a value explicitly. When a new line starts with `-`,
+  `&`, or `*` after an expression-bearing statement, the error points out that the
+  operator belongs at the end of the previous line.
+
 ## [0.1.2] - 2026-12-18
 
 ### Fixed
@@ -73,7 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Initial release.
 
-[Unreleased]: https://github.com/bbodi/pomarlang/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/bbodi/pomarlang/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/bbodi/pomarlang/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/bbodi/pomarlang/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/bbodi/pomarlang/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bbodi/pomarlang/releases/tag/v0.1.0

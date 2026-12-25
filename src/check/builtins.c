@@ -209,7 +209,7 @@ static void span_of(u32 n, u32 *lo, u32 *hi) {
 		span_tok(t, lo, hi);
 		break;
 	}
-	case N_FIELDX: case N_UN: case N_MARK: case N_ADDR: case N_DEREF: case N_NAMED: case N_UNSAFE: span_of(NA(n), lo, hi); break;
+	case N_FIELDX: case N_UN: case N_MARK: case N_ADDR: case N_DEREF: case N_NAMED: case N_UNSAFE: case N_EXPRSTMT: span_of(NA(n), lo, hi); break;
 	case N_ORELSE: span_of(NA(n), lo, hi); if (extra.v[NB(n)] == ORELSE_EXPR) span_of(extra.v[NB(n) + 2], lo, hi); break;
 	case N_INDEX: case N_BIN: span_of(NA(n), lo, hi); span_of(NB(n), lo, hi); break;
 	case N_CAST: case N_IS: span_of(NB(n), lo, hi); break;
@@ -244,7 +244,8 @@ static int node_tokens(u32 n, u32 *lo_out, u32 *hi_out) {
 	}
 	while (unopened && lo > start) { lo--; if (tk_close(lo)) unopened++; else if (tk_open(lo)) unopened--; }
 	/* a call without arguments has no token inside its parentheses */
-	if (!depth && (NK(n) == N_CALL || NK(n) == N_DOTCALL) && hi + 1 < end && toks.v[hi + 1].kind == T_LPAREN) { hi++; depth++; }
+	u32 cn = NK(n) == N_EXPRSTMT ? NA(n) : n;
+	if (!depth && (NK(cn) == N_CALL || NK(cn) == N_DOTCALL) && hi + 1 < end && toks.v[hi + 1].kind == T_LPAREN) { hi++; depth++; }
 	while (depth && hi + 1 < end) { hi++; if (tk_open(hi)) depth++; else if (tk_close(hi)) depth--; }
 	*lo_out = lo; *hi_out = hi;
 	return 1;

@@ -1156,6 +1156,61 @@ static void check_for(u32 n) {
 
 /* ---- check_stmt: one case per statement ---- */
 
+static u32 fn_tail_expr = NONE;   /* the expression statement that ends a function returning a value: its missing return names it */
+
+static int expr_has_dump(u32 e) {
+	for (;;) {
+		if (NF(e) & F_DUMP) return 1;
+		if (NK(e) == N_MARK || NK(e) == N_ADDR || NK(e) == N_UNSAFE) { e = NA(e); continue; }
+		return 0;
+	}
+}
+
+/* An expression that may stand alone as a statement: calls, control flow and #dump.
+   Operator rewrites (op::neg, op::add, op::eq) and plain struct/variant literals are excluded. */
+static int stmt_expr_ok(u32 e) {
+	if (expr_has_dump(e)) return 1;
+	switch (NK(e)) {
+	case N_CALL:
+		if (NK(NA(e)) == N_TYPEREF && node_ref[e] == NONE) return 0;
+		return 1;
+	case N_DOTCALL:
+		return !is_oprewrite(e);
+	case N_IF: case N_IFAS: case N_IFLET: case N_MATCH: case N_BLOCKEXPR:
+		return 1;
+	case N_UNSAFE: case N_ALLOC:
+		return stmt_expr_ok(NA(e));
+	case N_ORELSE: {
+		u32 kind = extra.v[NB(e)], rhs = extra.v[NB(e) + 2];
+		if (kind == ORELSE_BLOCK) return 1;
+		if (NK(rhs) == N_RETURN || NK(rhs) == N_BREAK || NK(rhs) == N_CONTINUE) return 1;
+		return stmt_expr_ok(NA(e)) || stmt_expr_ok(rhs);
+	}
+	default:
+		return 0;
+	}
+}
+
+/* Leading -, & or * on a new line after a statement that ends in an expression: likely a split binary operator. */
+static COLD const char *continuation_op(u32 n, u32 prev) {
+	if (prev == NONE) return NULL;
+	int pk = NK(prev);
+	if (pk != N_LET && pk != N_SET && pk != N_EXPRSTMT && !(pk == N_RETURN && NA(prev) != NONE)) return NULL;
+	u32 t1 = NT(prev), t2 = NT(n);
+	if (t1 == NONE || t2 == NONE || toks.v[t1].mod != toks.v[t2].mod) return NULL;
+	if (t2 == 0 || toks.v[t2 - 1].mod != toks.v[t2].mod || toks.v[t2 - 1].kind != T_NL) return NULL;
+	int k = toks.v[t2].kind;
+	const char *op = NULL;
+	if (k == T_MINUS) op = "-";
+	else if (k == T_AMP && (t2 + 1 >= toks.n || toks.v[t2 + 1].mod != toks.v[t2].mod || toks.v[t2 + 1].kind != T_MUT)) op = "&";
+	else if (k == T_STAR) op = "*";
+	if (!op) return NULL;
+	u32 l1, c1, l2, c2;
+	tok_pos(t1, &l1, &c1);
+	tok_pos(t2, &l2, &c2);
+	return l2 > l1 ? op : NULL;
+}
+
 static void check_stmt(u32 n) { check_stmt_after(n, NONE); }
 
 static void check_stmt_after(u32 n, u32 prev) {
@@ -1230,6 +1285,11 @@ static void check_stmt_after(u32 n, u32 prev) {
 			if (is_place(e)) error_at(NT(e), "this value is not used");
 			else error_at(NT(e), "result not consumed");
 		} else if (reach && must_handle(t) && !is_place(e) && NK(e) != N_IF && NK(e) != N_MATCH && !(NF(e) & F_DUMP)) error_at(NT(e), "%s", result_dropped(t));
+		else if (TK(t) != TY_BAD && !(reach && n == fn_tail_expr) && !stmt_expr_ok(e)) {
+			const char *op = continuation_op(n, prev);
+			if (op) error_at(NT(n), "this expression has no effect; if continuing the previous line, put %s at the end of that line", op);
+			else error_at(NT(n), "this expression has no effect; remove it, or write let _ = ... to discard it");
+		}
 		break;
 	}
 	default: error_at(NT(n), "expected a statement"); break;

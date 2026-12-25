@@ -1,0 +1,99 @@
+// Effectless expression statements are errors, including split lines starting with -, & or *.
+struct Point { x: int, y: int }
+struct Vec2 { x: int, y: int }
+struct Made { value: int }
+enum Shape { Dot, Circle: f64 }
+
+#impl(op::neg) fn neg_vec(v: Vec2) -> Vec2 { return Vec2(x = -v.x, y = -v.y) }
+#impl(op::add) fn add_vec(a: Vec2, b: Vec2) -> Vec2 { return Vec2(x = a.x + b.x, y = a.y + b.y) }
+
+fn Made(value: int) -> Made {
+    println(value)
+    return Made.with_fields(value = value)
+}
+
+fn helper(x: int) -> int { return x }
+fn maybe(ok: bool) -> ?int { return if ok then some(1) else none }
+
+fn split_return(a: int, b: int) -> int {
+    return a
+        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+}             // no error: missing return at the end of split_return
+
+fn bare_return(b: int) {
+    return
+    - b   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+}
+
+fn missing_ret_vec(v: Vec2) -> Vec2 {
+    -v   // error: missing return at the end of missing_ret_vec: the last expression is not returned, write return -v
+}        // no error: expr_stmt_no_effect.pmr:29:5: error: this expression has no effect
+
+fn Point.missing_ret_struct() -> Point {
+    Point(x = 1, y = 2)   // error: missing return at the end of Point.missing_ret_struct: the last expression is not returned, write return Point(x = 1, y = 2)
+}                         // no error: expr_stmt_no_effect.pmr:33:5: error: this expression has no effect
+
+fn main() {
+    let a = 10
+    let b = 3
+    let diff = a
+        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+    let both = true
+        & false   // error: this expression has no effect; if continuing the previous line, put & at the end of that line
+    let mask = a
+        & 0xff   // error: this expression has no effect; if continuing the previous line, put & at the end of that line
+    let p = &b
+    let prod = a
+        * p   // error: this expression has no effect; if continuing the previous line, put * at the end of that line
+    let chain = a
+        - b + 1   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+    let call_rhs = a
+        - helper(b)   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+
+    let mut cur = 0
+    set cur = a
+        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+
+    // Block expression: non-tail value is dropped.
+    let block_diff = {
+        a   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+            - b
+    }
+
+    // Overloaded operators still have no statement effect.
+    let u = Vec2(x = 1, y = 2)
+    let v = Vec2(x = 3, y = 4)
+    let w = u
+        - v   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+    u + v     // error: this expression has no effect; remove it, or write let _ = ... to discard it
+
+    // Same-line semicolon, parenthesized unary, and &mut do not get the line-continuation hint.
+    let same = a; - b   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    let grouped = a
+        (- b)           // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    let mut cell = 1
+    &mut cell           // error: this expression has no effect; remove it, or write let _ = ... to discard it
+
+    // Other effectless statements.
+    a == b               // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    a + b                // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    Point(x = 1, y = 2)  // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    Shape.Circle(3.0)    // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    let opt = maybe(true)
+    opt orelse 0         // error: this expression has no effect; remove it, or write let _ = ... to discard it
+
+    // Allowed: calls, user constructors, orelse control flow, #dump, and explicit let _.
+    helper(a)
+    Made(1)
+    let _ = a + b
+    let _ = -b
+    let _ = &false
+    let _ = Point(x = 1, y = 2)
+    #dump a
+    #dump &a
+    #dump *p
+    #dump a + b
+    maybe(true) orelse 0
+    opt orelse return
+    println(diff, both, mask, prod, chain, call_rhs, cur, block_diff, w.x, same, grouped, cell)
+}

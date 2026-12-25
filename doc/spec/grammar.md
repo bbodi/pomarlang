@@ -162,6 +162,12 @@ starts with `if` is the statement form. Written with `then`, with or without
 or a call that never returns, like `panic` or a `-> Never` function). Any other
 arm goes in a block, or the `if` becomes a value.
 
+An expression statement must have an effect: a call, control flow (`orelse`
+with a block, exit or call, `if`, block expression), or `#dump`. Effectless
+expressions (such as `- b`, `& x`, `* p`, `a == b`, `a + b`, or a bare value)
+are errors; use `let _ = expr` to discard one explicitly, and break long binary
+expressions after the operator rather than before it.
+
 ## 6. Expressions
 
 The tiers every language agrees on have precedence; left to right within a tier. The bit
