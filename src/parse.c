@@ -723,15 +723,6 @@ static u32 mut_mark(u32 t, u32 e, u32 bit) {
 	return e;
 }
 
-/* the receiver mark mut_mark moved into the chain e, or NONE */
-static u32 recv_mark_of(u32 e) {
-	u32 x = e;
-	while (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
-	if (NK(x) != N_DOTCALL) return NONE;
-	u32 r = NA(x);
-	return NK(r) == N_MARK && (NF(r) & F_RECVMUT) ? r : NONE;
-}
-
 /* (&mut x).f(): reported with mut x.f(), and taken as it; (#unsafe &mut g).f() with #unsafe mut g.f() */
 static COLD u32 paren_mut_recv(u32 e) {
 	u32 in = NA(e);
@@ -852,7 +843,7 @@ static u32 parse_primary(void) {
 		}
 		expect(T_RPAREN, ")");
 		if (at(T_DOT) && NK(e) == N_ADDR && (NF(e) & F_MUT)) e = paren_mut_recv(e);
-		else if (at(T_DOT) && NK(e) == N_MARK && NX(e) == MARK_MUT) nodes.v[e].flags |= F_RECVMUT;   /* (mut a).grow(n): a, value or pointer */
+		else if (at(T_DOT) && NK(e) == N_MARK && NX(e) == MARK_MUT) nodes.v[e].flags |= F_RECVMUT;   /* (mut a).ensure_cap(allocator, n): a, value or pointer */
 		return e;
 	}
 	case T_LBRACK: {
@@ -947,8 +938,17 @@ static u32 parse_primary(void) {
 			u32 e = parse_unary();
 			/* #unsafe &mut g: the mark rides on the &mut, so the call-site rules still see an &mut */
 			if (NK(e) == N_ADDR && (NF(e) & F_MUT)) { nodes.v[e].flags |= F_UNSAFEFN; return e; }
-			/* #unsafe mut g.f(): the mark rides on g, the receiver the mut moved to */
-			if (K(t + 1) == T_MUT) { u32 r = recv_mark_of(e); if (r != NONE) { nodes.v[r].flags |= F_UNSAFEFN; return e; } }
+			/* #unsafe mut x.f() covers the same call as mut, even before a trailing field or index. */
+			if (K(t + 1) == T_MUT) {
+				u32 call = e, parent = NONE;
+				while (NK(call) == N_FIELDX || NK(call) == N_INDEX) { parent = call; call = NA(call); }
+				if (NK(call) == N_DOTCALL) {
+					u32 marked = mkf(N_UNSAFE, t, call, 0, F_RECVMUT, 0);
+					if (parent == NONE) return marked;
+					nodes.v[parent].a = marked;
+					return e;
+				}
+			}
 			return mk(N_UNSAFE, t, e, 0);
 		}
 		error_at(t, "unknown directive %s", d);

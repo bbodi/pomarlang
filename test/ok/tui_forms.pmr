@@ -119,9 +119,9 @@ fn run(
 // ---- dialog ----
 
 fn dialog_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.name, hint = "name")
-    tui::put(mut frame, 0, 2, "text behind the dialog, it is long")
-    tui::put(mut frame, 0, 8, "bottom text")
+    let _ = tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.name, hint = "name")
+    let _ = tui::put(mut frame, 0, 2, "text behind the dialog, it is long")
+    let _ = tui::put(mut frame, 0, 8, "bottom text")
     let body = [
         tui::span("Delete "),
         tui::span("everything", style = tui::Style().bold()),
@@ -192,7 +192,7 @@ fn dialogs(allocator: *mut mem::Allocator) {
 
 fn form_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
     let name_bad = if (a.name.len() > 0) and (a.name.len() < 3) then "at least 3 letters" else ""
-    tui::input(
+    let _ = tui::input(
         mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 0, w = 16, h = 1),
@@ -202,7 +202,7 @@ fn form_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App
         invalid = name_bad,
     )
     let pw_bad = if (a.password.len() > 0) and (a.password.len() < 8) then "8 characters or more" else ""
-    tui::input(
+    let _ = tui::input(
         mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 2, w = 16, h = 1),
@@ -211,8 +211,8 @@ fn form_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App
         mask    = 0x2022,
         invalid = pw_bad,
     )
-    tui::put(mut frame, 0, 4, "plan")
-    tui::radio(mut frame, tui::Rect(x = 0, y = 5, w = 16, h = 3), ["free", "pro", "team"], &mut a.plan)
+    let _ = tui::put(mut frame, 0, 4, "plan")
+    let _ = tui::radio(mut frame, tui::Rect(x = 0, y = 5, w = 16, h = 3), ["free", "pro", "team"], &mut a.plan)
 }
 
 fn forms(allocator: *mut mem::Allocator) {
@@ -257,7 +257,7 @@ fn mask_look(allocator: *mut mem::Allocator) {
     let mut masked   = String.with_cap(mut allocator, 8)
     mut masked.push_str(mut allocator, "héllo")
     let mut frame = tui::Frame(mut allocator, &mut terminal)
-    tui::input(
+    let _ = tui::input(
         &mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 0, w = 10, h = 1),
@@ -274,7 +274,7 @@ fn mask_look(allocator: *mut mem::Allocator) {
 // ---- lists ----
 
 fn list_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let _ = tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
     let r    = tui::Rect(x = 0, y = 1, w = 20, h = 5)
     let hit  = tui::list(mut frame, mut allocator, r, FILES, &mut a.sel, filter = a.filter.as_str(), rank = true)
     let view = tui::filtered(mut allocator, FILES, a.filter.as_str(), rank = true)
@@ -319,7 +319,7 @@ fn match_look(allocator: *mut mem::Allocator) {
     let own terminal = tui::Terminal.headless(mut allocator, 10, 2, max_width = 80, max_height = 32)
     let mut state    = tui::ListState.with_fields(sel = 1, top = 0)
     let mut frame    = tui::Frame(mut allocator, &mut terminal)
-    tui::list(
+    let _ = tui::list(
         &mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 0, w = 10, h = 2),
@@ -333,9 +333,9 @@ fn match_look(allocator: *mut mem::Allocator) {
 }
 
 fn check_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let _ = tui::input(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
     let r = tui::Rect(x = 0, y = 1, w = 20, h = 5)
-    tui::checklist(mut frame, mut allocator, r, FILES, &mut a.checked, &mut a.sel, filter = a.filter.as_str())
+    let _ = tui::checklist(mut frame, mut allocator, r, FILES, &mut a.checked, &mut a.sel, filter = a.filter.as_str())
 }
 
 fn flags(allocator: *mut mem::Allocator, a: *App) -> Str {
@@ -364,7 +364,7 @@ fn checks(allocator: *mut mem::Allocator) {
 }
 
 fn notes_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::list(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 24, h = 5), DOCS, &mut a.sel, desc = NOTES)
+    let _ = tui::list(mut frame, mut allocator, tui::Rect(x = 0, y = 0, w = 24, h = 5), DOCS, &mut a.sel, desc = NOTES)
 }
 
 fn two_lines(allocator: *mut mem::Allocator) {
@@ -397,7 +397,7 @@ fn table_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut Ap
     if hit {
         set a.entered = tui::selected_row(mut allocator, a.rows, &a.table) orelse -1
     }
-    tui::put(
+    let _ = tui::put(
         mut frame,
         0,
         7,
@@ -458,7 +458,7 @@ fn tables(allocator: *mut mem::Allocator) {
 
 // columns wider than the table scroll to keep the selected one in view
 fn wide_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::table(
+    let _ = tui::table(
         mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 0, w = 20, h = 4),
@@ -473,7 +473,7 @@ fn wide_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App
 
 // a table with no options: rows move, left and right scroll nothing here, s sorts nothing
 fn plain_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::table(
+    let _ = tui::table(
         mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 0, w = 26, h = 4),
@@ -511,14 +511,14 @@ fn scrolling(allocator: *mut mem::Allocator) {
 
 // radio buttons side by side move with left and right; a table of rows only scrolls its columns sideways
 fn side_draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, a: *mut App) {
-    tui::radio(
+    let _ = tui::radio(
         mut frame,
         tui::Rect(x = 0, y = 0, w = 30, h = 1),
         ["free", "pro", "team"],
         &mut a.plan,
         horizontal = true,
     )
-    tui::table(
+    let _ = tui::table(
         mut frame,
         mut allocator,
         tui::Rect(x = 0, y = 2, w = 20, h = 3),

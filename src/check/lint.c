@@ -22,6 +22,185 @@ static int lint_first(u32 tok) {
 }
 static int lint_off(u32 tok) { return tok == NONE || mods.v[toks.v[tok].mod].quiet_lints; }
 
+/* ---- pomar check --fix: the edit that answers a warning ----
+   Made from tokens, only where the rewrite cannot change what the code does; everywhere else the warning stays for a
+   reader. The driver applies the edits, checks the result and only then writes it. */
+int lint_fix_mode;
+VecLintFix lint_fixes;
+static u32 lint_tok_end(u32 t) { return toks.v[t].off + tok_len(t); }
+static void lint_fixes_clear(void) {
+	for (u32 i = 0; i < lint_fixes.n; i++) free(lint_fixes.v[i].text);
+	lint_fixes.n = 0;
+}
+/* text replaces the bytes from..to of tok's file; str_a and str_b: nodes that must turn out to be a Str or a String */
+static COLD void lint_fix_add(u32 tok, u32 from, u32 to, char *text, u32 str_a, u32 str_b) {
+	LintFix f = {toks.v[tok].mod, from, to, text, str_a, str_b};
+	vpush(lint_fixes, f);
+}
+/* a generic's body has other types in another instance, where the same edit may mean something else */
+static int lint_fix_typed(void) { return lint_fix_mode && !errors_quiet && inst_ctx == NONE && !tenv.n; }
+/* A pointer to a Str is left alone: p.equal(q) compares the texts, p == q the addresses. Once all is checked, as a
+   call is linted before its arguments have types */
+static COLD void lint_fixes_settle(void) {
+	u32 kept = 0;
+	for (u32 i = 0; i < lint_fixes.n; i++) {
+		LintFix f = lint_fixes.v[i];
+		u32 need[2] = {f.str_a, f.str_b};
+		int fine = 1;
+		for (int k = 0; k < 2; k++) if (need[k] != NONE) {
+			TypeId t = node_type[need[k]];
+			fine &= t != NONE && (t == TYPE_STR || t == TYPE_STRING);
+		}
+		if (fine) lint_fixes.v[kept++] = f; else free(f.text);
+	}
+	lint_fixes.n = kept;
+}
+static int lint_one_line(u32 first, u32 last) {
+	const char *src = mods.v[toks.v[first].mod].src;
+	return !memchr(src + toks.v[first].off, '\n', lint_tok_end(last) - toks.v[first].off);
+}
+/* the ) or ] or } that closes the bracket at open, NONE without one */
+static u32 lint_close_of(u32 open) {
+	int depth = 0;
+	for (u32 t = open; t < toks.n && toks.v[t].mod == toks.v[open].mod && toks.v[t].kind != T_EOF; t++) {
+		int k = toks.v[t].kind;
+		if (tk_open(t) || k == T_LBRACE) depth++;
+		else if ((tk_close(t) || k == T_RBRACE) && --depth == 0) return t;
+	}
+	return NONE;
+}
+/* the first token of the chain of names, calls and indexes that ends at last: a.b(c)[i], "x", mod::f(x).
+   NONE for anything else, an operator or an interpolated string */
+static u32 lint_chain_start(u32 last) {
+	for (u32 t = last;;) {
+		while (tk_close(t)) {
+			int depth = 0;
+			for (;; t--) {
+				if (tk_close(t)) depth++;
+				else if (tk_open(t) && --depth == 0) break;
+				if (!t || toks.v[t - 1].mod != toks.v[last].mod) return NONE;
+			}
+			int before = t ? toks.v[t - 1].kind : T_NL;
+			if (before != T_IDENT && before != T_TIDENT && before != T_RPAREN && before != T_RBRACK) return t;   /* (x orelse y) */
+			t--;
+		}
+		int k = toks.v[t].kind;
+		if (k == T_STR || k == T_CHAR || k == T_INT) return t;
+		if (k != T_IDENT && k != T_TIDENT) return NONE;
+		if (!t || toks.v[t - 1].mod != toks.v[last].mod || (toks.v[t - 1].kind != T_DOT && toks.v[t - 1].kind != T_COLONCOLON)) return t;
+		if (t < 2) return NONE;
+		t -= 2;
+	}
+}
+/* what stands before and after an expression where any operator may stand: a statement, an argument, a condition */
+static int lint_opens_expr(int k) {
+	return k == T_NL || k == T_SEMI || k == T_LPAREN || k == T_LBRACK || k == T_LBRACE || k == T_COMMA || k == T_EQ || k == T_FATARROW || k == T_AND ||
+		k == T_OR || k == T_IF || k == T_WHILE || k == T_THEN || k == T_ELSE || k == T_RETURN || k == T_STR_HEAD || k == T_STR_MID;
+}
+static int lint_ends_value(int k) {
+	return k == T_NL || k == T_SEMI || k == T_RPAREN || k == T_RBRACK || k == T_RBRACE || k == T_COMMA || k == T_THEN || k == T_ELSE || k == T_EOF ||
+		k == T_STR_MID || k == T_STR_TAIL;
+}
+static int lint_ends_expr(int k) { return lint_ends_value(k) || k == T_LBRACE || k == T_AND || k == T_OR; }
+/* the tokens first..last as a side of ==, in parentheses when they are more than a chain; NULL for what is no plain value */
+static COLD char *lint_eq_operand(u32 first, u32 last) {
+	const char *src = mods.v[toks.v[first].mod].src + toks.v[first].off;
+	int len = (int)(lint_tok_end(last) - toks.v[first].off), depth = 0;
+	for (u32 t = first; t <= last; t++) {
+		int k = toks.v[t].kind;
+		if (tk_open(t) || k == T_LBRACE) depth++;
+		else if (tk_close(t) || k == T_RBRACE) depth--;
+		else if (!depth && (k == T_COMMA || k == T_EQ || k == T_OWN || k == T_MUT)) return NULL;
+	}
+	int bare = lint_chain_start(last) == first || (toks.v[first].kind == T_STR_HEAD && toks.v[last].kind == T_STR_TAIL);
+	return xfmt(bare ? "%.*s" : "(%.*s)", len, src);
+}
+/* a.equal(b) and equal(a, b): a == b, in parentheses beside not, == or orelse */
+static COLD void lint_fix_equal(u32 n, const u32 *args) {
+	u32 name = NK(n) == N_CALL ? NT(NA(n)) : NT(n), open = name + 1, first, a_last, b_first;
+	if (!lint_fix_typed() || toks.v[name].kind != T_IDENT || toks.v[open].kind != T_LPAREN) return;
+	u32 close = lint_close_of(open);
+	if (close == NONE || close == open + 1 || !name) return;
+	if (NK(n) == N_DOTCALL) {
+		if (toks.v[name - 1].kind != T_DOT || name < 2) return;
+		a_last = name - 2; b_first = open + 1;
+		first = lint_chain_start(a_last);
+	} else {
+		if (NK(n) != N_CALL || toks.v[name - 1].kind == T_COLONCOLON) return;
+		int depth = 0;
+		u32 comma = open + 1;
+		for (; comma < close; comma++) {
+			int k = toks.v[comma].kind;
+			if (tk_open(comma) || k == T_LBRACE) depth++;
+			else if (tk_close(comma) || k == T_RBRACE) depth--;
+			else if (k == T_COMMA && !depth) break;
+		}
+		if (comma == open + 1 || comma + 1 >= close) return;
+		first = name; a_last = comma - 1; b_first = comma + 1;
+	}
+	if (first == NONE || !first || !lint_one_line(first, close)) return;
+	int before = toks.v[first - 1].kind, after = toks.v[close + 1].kind;
+	int alone = lint_opens_expr(before) && lint_ends_expr(after);
+	if (!lint_opens_expr(before) && before != T_NOT && before != T_EQEQ && before != T_NE && before != T_ORELSE) return;
+	if (!lint_ends_expr(after) && after != T_EQEQ && after != T_NE && after != T_ORELSE) return;
+	char *left = lint_eq_operand(NK(n) == N_DOTCALL ? first : open + 1, a_last), *right = lint_eq_operand(b_first, close - 1);
+	if (left && right) lint_fix_add(name, toks.v[first].off, lint_tok_end(close), xfmt(alone ? "%s == %s" : "(%s == %s)", left, right), args[0], args[1]);
+	free(left); free(right);
+}
+/* push(&mut xs, v): mut xs.push(v), where xs is a chain of names, calls and indexes */
+static COLD void lint_fix_plain(u32 n) {
+	u32 name = NT(NA(n)), t = name + 1;
+	if (!lint_fix_typed() || !name || toks.v[t].kind != T_LPAREN || !lint_opens_expr(toks.v[name - 1].kind)) return;
+	u32 close = lint_close_of(t);
+	if (close == NONE) return;
+	/* mut q.pop().f() would mark f's receiver, and a block after the ) is an argument */
+	int after = toks.v[close + 1].kind;
+	if (after == T_DOT || after == T_LBRACK || after == T_LBRACE) return;
+	t++;
+	int unsafe = toks.v[t].kind == T_DIRECTIVE && !strcmp(str_of(TOKSTR(t)), "#unsafe");
+	if (unsafe) t++;
+	if (toks.v[t].kind == T_AMP) t++;
+	if (toks.v[t].kind != T_MUT) return;
+	u32 x = ++t;
+	for (int depth = 0; t < close; t++) {
+		int k = toks.v[t].kind;
+		if (tk_open(t) || k == T_LBRACE) depth++;
+		else if (tk_close(t) || k == T_RBRACE) depth--;
+		else if (k == T_COMMA && !depth) break;
+	}
+	if (t == x || lint_chain_start(t - 1) != x || toks.v[x].kind != T_IDENT || !lint_one_line(name, t)) return;
+	const char *src = mods.v[toks.v[name].mod].src;
+	u32 end = t < close ? lint_tok_end(t) : toks.v[close].off;
+	while (t < close && src[end] == ' ') end++;
+	lint_fix_add(name, toks.v[name].off, end, xfmt("%smut %.*s.%s(", unsafe ? "#unsafe " : "",
+		(int)(lint_tok_end(t - 1) - toks.v[x].off), src + toks.v[x].off, str_of(TOKSTR(name))), NONE, NONE);
+}
+/* drops the .as_str() whose name is the token of x; other is the other side of the comparison */
+static COLD void lint_fix_as_str(u32 x, u32 other) {
+	u32 name = NT(x);
+	if (!lint_fix_typed() || name < 2 || toks.v[name - 1].kind != T_DOT || toks.v[name + 1].kind != T_LPAREN || toks.v[name + 2].kind != T_RPAREN) return;
+	if (lint_one_line(name - 2, name + 2)) lint_fix_add(name, lint_tok_end(name - 2), lint_tok_end(name + 2), xstrdup(""), NA(x), other);
+}
+/* orelse { from..to }: the same without its braces, where what follows cannot join it */
+static COLD void lint_fix_orelse(u32 open, u32 close, u32 from, u32 to) {
+	if (!lint_fix_typed() || !lint_ends_value(toks.v[close + 1].kind) || toks.v[close - 1].kind == T_SEMI) return;
+	const char *src = mods.v[toks.v[open].mod].src;
+	u32 at = toks.v[open].off;
+	lint_fix_add(open, at, lint_tok_end(close), xfmt("%s%.*s", at && src[at - 1] == ' ' ? "" : " ", (int)(to - from), src + from), NONE, NONE);
+}
+/* the import whose path is the token path: its whole line, or the import alone when a comment shares the line */
+static COLD void lint_fix_import(u32 path) {
+	if (!lint_fix_mode || errors_quiet || !path || toks.v[path - 1].kind != T_IMPORT) return;
+	const Module *file = &mods.v[toks.v[path].mod];
+	u32 from = toks.v[path - 1].off, last = toks.v[path + 1].kind == T_AS ? path + 2 : path, to = lint_tok_end(last);
+	while (from && (file->src[from - 1] == ' ' || file->src[from - 1] == '\t')) from--;
+	if (from && file->src[from - 1] != '\n') return;
+	while (to < file->src_len && (file->src[to] == ' ' || file->src[to] == '\t' || file->src[to] == '\r')) to++;
+	if (to < file->src_len && file->src[to] == '\n') to++;
+	else if (to < file->src_len && (file->src[to] != '/' || file->src[to + 1] != '/')) return;
+	lint_fix_add(path, from, to, xstrdup(""), NONE, NONE);
+}
+
 /* ---- one value compared with constants: if chains and runs of guards ---- */
 enum { LK_NUM = 1, LK_STR, LK_VARIANT };
 
@@ -246,6 +425,7 @@ static COLD void lint_plain_say(u32 n, u32 a, u32 nargs) {
 	if (!lint_first(NT(NA(n)))) return;
 	const char *f = str_of(NA(NA(n))), *mark = NF(a) & F_UNSAFEFN ? "#unsafe " : "";   /* clear(#unsafe &mut g): #unsafe mut g.clear() */
 	warn_at(NT(NA(n)), "%s acts on %s: write %smut %s.%s(%s), the value acted on first", f, arg_text(a), mark, arg_text(a), f, nargs > 1 ? "..." : "");
+	if (lint_fix_mode) lint_fix_plain(n);
 }
 static void lint_plain_call(u32 n, u32 d, const u32 *args, u32 nargs) {
 	u32 m = decls.v[d].mod, node = decls.v[d].node;
@@ -265,6 +445,7 @@ static COLD const char *eq_side(u32 n, char *buf, size_t size) {
 static COLD void lint_equal_say(u32 n, const u32 *args) {
 	char left[256], right[256];
 	warn_at(NT(n), "Str compares with ==: write %s == %s", eq_side(args[0], left, sizeof left), eq_side(args[1], right, sizeof right));
+	if (lint_fix_mode) lint_fix_equal(n, args);
 }
 /* a builtin the checker picked by name, after checking it: push(&mut xs, ...), equal(a, b) */
 static void lint_builtin_call(u32 n, int b, const u32 *args, u32 nargs) {
@@ -273,7 +454,7 @@ static void lint_builtin_call(u32 n, int b, const u32 *args, u32 nargs) {
 		if (nargs == 2 && !lint_off(NT(n)) && lint_first(NT(n))) lint_equal_say(n, args);
 		return;
 	case BI_PUSH: case BI_POP: case BI_CLEAR: case BI_SWAP_REMOVE: case BI_RESIZE: case BI_INSERT_AT: case BI_REMOVE_AT:
-	case BI_PUT: case BI_REMOVE: case BI_GET_PTR: case BI_PUSH_STR: case BI_SORT: case BI_SORT_BY: case BI_GROW:
+	case BI_PUT: case BI_FETCH_PUT: case BI_REMOVE: case BI_GET_PTR: case BI_PUSH_STR: case BI_SORT: case BI_SORT_BY: case BI_ENSURE_CAP:
 	case BI_TRY_PUSH: case BI_TRY_PUSH_STR: case BI_TRY_INSERT_AT: case BI_TRY_RESIZE: case BI_TRY_PUT:
 		if (lint_plain_shape(n, args, nargs)) lint_plain_say(n, args[0], nargs);
 	}
@@ -303,8 +484,8 @@ static void lint_call(u32 n, u32 d, const u32 *args, u32 nargs) {
 
 /* ---- conversions that say nothing ---- */
 
-/* s.as_str() == "x" on a String: a String compares with a Str as it is. x: a checked operand of n */
-static void lint_eq_as_str(u32 n, u32 x) {
+/* s.as_str() == "x" on a String: a String compares with a Str as it is. x: a checked operand; other: the other one */
+static void lint_eq_as_str(u32 x, u32 other) {
 	static StrId s_as_str;
 	if (!s_as_str) s_as_str = intern_c("as_str");
 	if (NK(x) != N_DOTCALL || TOKSTR(NT(x)) != s_as_str || extra.v[NB(x)] != 0) return;
@@ -312,6 +493,7 @@ static void lint_eq_as_str(u32 n, u32 x) {
 	if (t != NONE && TK(t) == TY_PTR) t = types.v[t].a;
 	if (t != TYPE_STRING || lint_off(NT(x)) || !lint_first(NT(x))) return;
 	warn_at(NT(x), "a String compares with a Str as it is: drop the .as_str() of %s", arg_text(NA(x)));
+	if (lint_fix_mode) lint_fix_as_str(x, other);
 }
 /* #cast(f64, n) where n widens by itself; #cast(f32, n) of an integer, which f32(n) converts the same, unchecked;
    #cast(*u8, 0) for a null, which is the none of a ?*u8 */
@@ -360,7 +542,11 @@ static void lint_fixed_list(u32 n, TypeId exp) {
 	else warn_at(NT(n), "a %s is wanted here, so the list takes its type: drop the %s, write %s", want, type_str(t), list);
 }
 static void lint_while_true(u32 n) {
-	if (NK(NA(n)) == N_BOOL && NX(NA(n)) && !lint_off(NT(n)) && lint_first(NT(n))) warn_at(NT(n), "while true is loop { }");
+	if (NK(NA(n)) != N_BOOL || !NX(NA(n)) || lint_off(NT(n)) || !lint_first(NT(n))) return;
+	u32 t = NT(n);
+	warn_at(t, "while true is loop { }");
+	if (lint_fix_mode && !errors_quiet && toks.v[t].kind == T_WHILE && toks.v[t + 1].kind == T_TRUE && toks.v[t + 2].kind == T_LBRACE && lint_one_line(t, t + 1))
+		lint_fix_add(t, toks.v[t].off, lint_tok_end(t + 1), xstrdup("loop"), NONE, NONE);
 }
 
 /* ---- orelse { one thing } on one line ---- */
@@ -397,7 +583,9 @@ static void lint_orelse_braces(u32 n, u32 block, int is_opt) {
 	u32 from = toks.v[open + 1].off, to = toks.v[close].off;
 	if (memchr(src + toks.v[open].off, '\n', to - toks.v[open].off)) return;
 	while (to > from && src[to - 1] == ' ') to--;
-	if (lint_first(open)) warn_at(open, "the braces after orelse add nothing: write orelse %.*s", (int)(to - from), src + from);
+	if (!lint_first(open)) return;
+	warn_at(open, "the braces after orelse add nothing: write orelse %.*s", (int)(to - from), src + from);
+	if (lint_fix_mode) lint_fix_orelse(open, close, from, to);
 }
 
 /* ---- imports ---- */
@@ -500,15 +688,16 @@ static const char *lint_base_name(const char *path) {
 	for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') path = c + 1;
 	return path;
 }
+enum { LINT_TEST_FILES, LINT_OS_FILES, LINT_OTHER_FILES };   /* what lint_test_names reads: _test files, another OS's, both */
 /* Read each omitted file once for the unit's pending warnings. A _test file shares its module's imports;
    private declarations may also be used in another OS's file. The editor's buffer takes precedence over disk.
    Clear the names these files mention; NONE means there is no warning to check at that slot. */
 static COLD void lint_test_names(u32 unit, StrId *pending, u32 count,
-	int (*names)(const char *src, const char *name), int os_files) {
+	int (*names)(const char *src, const char *name), int which) {
 	u32 remaining = 0;
 	for (u32 i = 0; i < count; i++) remaining += pending[i] != NONE;
 	if (!remaining) return;
-	if (!os_files) for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) if (mods.v[fi].is_test) return;
+	if (which == LINT_TEST_FILES) for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit; fi++) if (mods.v[fi].is_test) return;
 	const char *key = mods.v[unit].key;
 	if (!key) return;
 	const char *slash = strrchr(key, '/'), *base = slash ? slash + 1 : key;
@@ -527,11 +716,13 @@ static COLD void lint_test_names(u32 unit, StrId *pending, u32 count,
 	size_t bl = strlen(base);
 	for (struct dirent *e; remaining && (e = readdir(d));) {
 		size_t l = strlen(e->d_name);
-		if (os_files) {
+		if (which != LINT_TEST_FILES) {
 			/* x_windows.pmr, or any OS's file in a folder module, that this load did not read */
 			size_t base_len;
-			if (l < 4 || strcmp(e->d_name + l - 4, ".pmr") || (l >= 9 && !strcmp(e->d_name + l - 9, "_test.pmr"))) continue;
-			if (!os_suffix(e->d_name, l - 4, &base_len) || (!folder && (base_len != bl || memcmp(e->d_name, base, bl)))) continue;
+			if (l < 4 || strcmp(e->d_name + l - 4, ".pmr")) continue;
+			int test = l >= 9 && !strcmp(e->d_name + l - 9, "_test.pmr");
+			if (test && which == LINT_OS_FILES) continue;
+			if (!os_suffix(e->d_name, test ? l - 9 : l - 4, &base_len) || (!folder && (base_len != bl || memcmp(e->d_name, base, bl)))) continue;
 			int loaded = 0;
 			for (u32 fi = unit; fi < mods.n && mods.v[fi].unit == unit && !loaded; fi++)
 				loaded = !strcmp(lint_base_name(mods.v[fi].path), e->d_name);
@@ -561,6 +752,13 @@ static COLD void lint_test_names(u32 unit, StrId *pending, u32 count,
 }
 static int lint_prelude_import(const Decl *dd) {
 	return (dd->aux == prelude_mem_mod || dd->aux == prelude_op_mod) && NB(dd->node) == NONE;
+}
+static int lint_file_has_os(u32 tok) {
+	const char *base = lint_base_name(mods.v[toks.v[tok].mod].path);
+	size_t l = strlen(base);
+	size_t stem = l >= 9 && !strcmp(base + l - 9, "_test.pmr") ? l - 9 : l >= 4 && !strcmp(base + l - 4, ".pmr") ? l - 4 : 0;
+	size_t bl;
+	return stem && os_suffix(base, stem, &bl) != NULL;
 }
 /* The lint passes' scratch. vgrow stores the new block only once the allocation returned, so a jump out of a full
    memory leaves each vector whole; the next pass reuses it, and a pass that finishes frees it */
@@ -600,7 +798,9 @@ static COLD void lint_imports(void) {
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
 		if (dd->kind == D_IMPORT && dd->node != NONE && lint_prelude_import(dd)) {
-			if (!lint_off(dd->tok)) warn_at(dd->tok, "std/%s is in every program: %s:: works with no import, remove it", str_of(mods.v[dd->aux].std_name), str_of(mods.v[dd->aux].std_name));
+			if (lint_off(dd->tok)) continue;
+			warn_at(dd->tok, "std/%s is in every program: %s:: works with no import, remove it", str_of(mods.v[dd->aux].std_name), str_of(mods.v[dd->aux].std_name));
+			if (lint_fix_mode) lint_fix_import(dd->tok);
 		} else if (dd->kind == D_IMPORT && dd->node != NONE && !dd->aux2 && !lint_off(dd->tok) && !lint_links(dd->aux, state)) {
 			u32 unit = dd->mod;
 			if (!(state[unit] & LINT_IMPORT_TOKENS)) {
@@ -624,9 +824,26 @@ static COLD void lint_imports(void) {
 						if (unnamed && i > d) lint_import_in_std_text(p);
 						pending[i - d] = unnamed && !p->aux2 ? p->name : NONE;
 					}
-					lint_test_names(unit, pending, end - d, lint_text_names, 0);
+					lint_test_names(unit, pending, end - d, lint_text_names, LINT_TEST_FILES);
+					/* another OS's file of the module shares the imports of its common files, not of an OS-specific file */
+					int any_common = 0;
+					for (u32 i = d; i < end; i++) any_common |= pending[i - d] != NONE && !lint_file_has_os(decls.v[i].tok);
+					if (any_common) {
+						u32 n = end - d;
+						StrId *saved = xcalloc(sizeof(StrId) * n);
+						for (u32 i = 0; i < n; i++) {
+							if (pending[i] != NONE && lint_file_has_os(decls.v[d + i].tok)) { saved[i] = pending[i]; pending[i] = NONE; }
+							else saved[i] = NONE;
+						}
+						lint_test_names(unit, pending, n, lint_text_names, LINT_OTHER_FILES);
+						for (u32 i = 0; i < n; i++) if (saved[i] != NONE) pending[i] = saved[i];
+						free(saved);
+					}
 				}
-				if (pending[d - first] != NONE) warn_at(dd->tok, "%s is imported and never named: remove the import", str_of(dd->name));
+				if (pending[d - first] != NONE) {
+					warn_at(dd->tok, "%s is imported and never named: remove the import", str_of(dd->name));
+					if (lint_fix_mode) lint_fix_import(dd->tok);
+				}
 			}
 		}
 		if (dd->kind != D_FN || (dd->flags & DF_INSTANCE) || dd->node == NONE || NK(dd->node) != N_FN || lint_off(dd->tok)) continue;
@@ -708,8 +925,8 @@ static COLD void lint_unused_decls(void) {
 			StrId name = TOKSTR(NT(decls.v[cands.v[c]].node));
 			pending[c - lo] = u32map_get(&uses, name) ? NONE : name;
 		}
-		lint_test_names(unit, pending, hi - lo, lint_text_word, 0);
-		lint_test_names(unit, pending, hi - lo, lint_text_word, 1);
+		lint_test_names(unit, pending, hi - lo, lint_text_word, LINT_TEST_FILES);
+		lint_test_names(unit, pending, hi - lo, lint_text_word, LINT_OS_FILES);
 		for (u32 c = lo; c < hi; c++) {
 			u32 node = decls.v[cands.v[c]].node;
 			StrId name = pending[c - lo];

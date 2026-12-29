@@ -1,0 +1,29 @@
+// ensure_cap with 0 <= cap <= the current capacity changes nothing and asks the allocator for nothing.
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(64 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let mut numbers      = Array[int].with_cap(&mut memory, 4)
+    let mut text         = String.with_cap(&mut memory, 4)
+    let mut table        = Map[int, int].with_cap(&mut memory, 4)
+    mut numbers.push(&mut memory, 7)
+    mut text.push_str(&mut memory, "ab")
+    mut table.put(&mut memory, 1, 10)
+    let before = memory_arena.usage()
+    for cap in [0, 2, 4] {
+        mut numbers.ensure_cap(&mut memory, cap)
+        mut text.ensure_cap(&mut memory, cap)
+        mut table.ensure_cap(&mut memory, cap)
+        assert(numbers.cap() == 4)
+        assert(text.cap() == 4)
+        assert(table.cap() == 4)
+    }
+    let after = memory_arena.usage()
+    assert(after.used == before.used)
+    assert(after.allocations == before.allocations)
+    println(numbers[0], " ", text, " ", table[1])
+    mut numbers.ensure_cap(&mut memory, 5)
+    mut text.ensure_cap(&mut memory, 5)
+    mut table.ensure_cap(&mut memory, 5)
+    println(numbers.cap(), " ", text.cap(), " ", table.cap())
+    println(numbers[0], " ", text, " ", table[1])
+}

@@ -6,15 +6,16 @@
 // The parts that differ by OS are in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
 // of them declares the same private functions, which this file builds on:
 //
-// - arg_count, arg, file_bytes, file_len, file_time, file_info, bytes_at, put_file, delete_file, new_dir, stdin_bytes, pause
-// - path_kind, dir_bytes, move_path, delete_dir, set_cwd, get_cwd, env_get, env_set, tmp_dir, fd_is_tty
+// - arg_count, arg, file_bytes, file_len, file_time, file_info, bytes_at, put_file, delete_file, new_dir, create_dir, stdin_bytes, pause
+// - path_fits, path_kind, dir_bytes, move_path, delete_dir, set_cwd, get_cwd, env_get, env_set, tmp_dir, fd_is_tty
 // - fs_mode, fs_chmod, fs_is_link, fs_read_link, fs_symlink
 // - fh_open, fh_create_new, fh_read, fh_write, fh_seek, fh_sync, fh_close, for File
 // - fh_pipe, fh_readable, process_id
 //
 // Time and exit are not per OS. They stay in the runtime, which needs them itself.
 
-import "std/path"
+import "std/path" as filepath   // TempDir has a pub fn path
+import "std/rand"
 import "std/thread"
 
 #link("rt_now")          extern fn rt_now() -> f64
@@ -66,6 +67,10 @@ pub own struct File { h: int, path: Str }
 // The two ends of a pipe: what goes into write comes out of read.
 // Pipe is own, and each end is an own File, so close both ends on every path.
 pub own struct Pipe { pub read: own File, pub write: own File }
+
+// A folder for scratch files that this program made for itself. It is own, so every path must end it with
+// remove, which deletes it, or keep, which leaves it on the disk.
+pub own struct TempDir { dir_path: Str }
 
 // The program's arguments, without the program name. They are read on the first call of args, into memory
 // the runtime keeps for the whole run, so nothing runs at startup.
@@ -190,6 +195,75 @@ pub fn write_file(path: Str, data: []u8, mode: Mode = Mode.Default) -> Nothing |
     if not put_file(path, data, mode_bits(mode, for_dir = false)) then return WriteFailed(path = path)
 }
 
+// How many random names are tried before giving up. A name that is taken is already a rare accident.
+let TEMP_TRIES = 64
+
+// Replaces the file at path with data in one step: a reader sees the old file or all of the new one, never a part.
+// The data goes to a new file in the same folder, which is synced to the disk and then renamed over path. Any
+// failure gives WriteFailed, deletes that new file and leaves path as it was.
+// Unlike write_file, it always gives the file the permissions of mode, less the process umask on Unix. The old
+// file's permissions are not kept: replacing a private (0600) file with Mode.Default gives it the default ones, so
+// pass Mode.Private for a private file. A link at path is replaced, not followed. On Windows a read-only file at
+// path cannot be replaced.
+// The folder is not synced, so after a power loss path can still hold the old file. On macOS the sync is fsync, not
+// F_FULLFSYNC, so the data may still be in the drive's cache. On wasm there is no sync: the host gets the bytes at close.
+// panics: the OS gives no random bytes
+// cost: allocates the new file's name in allocator, and frees it before returning
+pub fn write_file_atomic(
+    allocator: *mut mem::Allocator,
+    path:      Str,
+    data:      []u8,
+    mode: Mode = Mode.Default,
+) -> Nothing | IoError {
+    if (filepath::dir_and_file(path).file.len() == 0) or (not path_fits(path)) then return WriteFailed(path = path)
+    for _ in 0..TEMP_TRIES {
+        let temp = temp_beside(mut allocator, path)
+        // the random name can be longer than the file's own
+        if not path_fits(temp) {
+            temp.free(mut allocator)
+            return WriteFailed(path = path)
+        }
+        let own file = File.create_new(temp, mode = mode) orelse err {
+            temp.free(mut allocator)
+            if err as Exists then continue
+            return WriteFailed(path = path)
+        }
+        let done = fill_and_rename(own file, temp, data, path)
+        if not done {
+            let _ = remove_file(temp)
+        }
+        temp.free(mut allocator)
+        if done then return
+        return WriteFailed(path = path)
+    }
+    return WriteFailed(path = path)
+}
+
+// A random name in the folder of file_path. It does not contain the file's own name, which may already be as
+// long as the OS allows.
+fn temp_beside(allocator: *mut mem::Allocator, file_path: Str) -> String {
+    // not path::join: it resolves "..", which names another folder when a link comes before it
+    return fmt(mut allocator, filepath::dir_and_file(file_path).dir, ".pomar-", random_word(), ".tmp")
+}
+
+// 64 bits from the OS, so that no other program can guess the name and take it first.
+fn random_word() -> Hex {
+    let mut bytes = [8]u8(fill = 0)
+    rand::os_bytes(&mut bytes)
+    let mut word: u64 = 0
+    for byte in bytes { set word = (word << 8) | byte }
+    return Hex.from(word)
+}
+
+// Writes data to file, syncs and closes it, and renames it from temp to destination; false when any step failed.
+fn fill_and_rename(file: own File, temp: Str, data: []u8, destination: Str) -> bool {
+    let written = if let _ = write(&mut file, data) then true else false
+    let synced  = written and fh_sync(file.h)
+    // closed whatever happened before; Windows cannot rename an open file
+    let closed = close(own file)
+    return synced and closed and move_path(temp, destination)
+}
+
 // Deletes a file. The error is NotFound when there is no such file, and OpFailed when the OS refused.
 pub fn remove_file(path: Str) -> Nothing | FsError {
     if not delete_file(path) then return fail("remove_file", path)
@@ -199,7 +273,7 @@ pub fn remove_file(path: Str) -> Nothing | FsError {
 pub fn append_file(path: Str, data: []u8, mode: Mode = Mode.Default) -> Nothing | FsError {
     let own file = File.open_append(path, mode = mode) orelse return
     let r = write(&mut file, data)
-    close(own file)
+    let _ = close(own file)
     return r
 }
 
@@ -209,7 +283,7 @@ pub fn append_file(path: Str, data: []u8, mode: Mode = Mode.Default) -> Nothing 
 pub fn copy_file(allocator: *mut mem::Allocator, src: Str, dst: Str) -> Nothing | FsError {
     let own a = File.open(src) orelse return
     let own b = File.create(dst) orelse err {
-        close(own a)
+        let _ = close(own a)
         return err
     }
     let mut buf = Array[u8].with_len(mut allocator, 65536)
@@ -225,7 +299,7 @@ pub fn copy_file(allocator: *mut mem::Allocator, src: Str, dst: Str) -> Nothing 
             break
         }
     }
-    close(own a)
+    let _ = close(own a)
     let closed = close(own b)
     if bad == 1 then return OpFailed(op = "copy_file", path = src)
     if (bad == 2) or (not closed) then return WriteFailed(path = dst)
@@ -383,7 +457,7 @@ pub fn make_dir_all(path: Str, mode: Mode = Mode.Default) -> Nothing | DirFailed
         if is_separator(path.as_bytes()[i]) {
             let parent = path.slice(0, i)
             if (not is_separator(path.as_bytes()[i - 1])) and (not is_dir(parent)) {
-                new_dir(parent, bits)   // a failure shows in the last step
+                let _ = new_dir(parent, bits)   // a failure shows in the last step
             }
         }
     }
@@ -401,9 +475,9 @@ pub fn cwd(allocator: *mut mem::Allocator) -> Str | FsError {
 // Under windows a drive-relative "C:x" is also joined to the working folder, whichever drive that is on.
 // cost: allocates the result, the working folder and the intermediate paths, all in allocator
 pub fn abs_path(allocator: *mut mem::Allocator, file_path: Str) -> Str | FsError {
-    if path::is_abs(file_path) then return path::clean(mut allocator, file_path)
+    if filepath::is_abs(file_path) then return filepath::clean(mut allocator, file_path)
     let workdir = cwd(mut allocator) orelse return
-    return path::join(mut allocator, workdir, file_path)
+    return filepath::join(mut allocator, workdir, file_path)
 }
 
 // The running program's own file, as an absolute path with links resolved.
@@ -422,6 +496,58 @@ pub fn chdir(path: Str) -> Nothing | FsError {
 // The folder for scratch files, without a trailing slash.
 // It is $TMPDIR or else /tmp on unix, the user's temp folder on Windows, and /tmp under wasm.
 pub fn temp_dir(allocator: *mut mem::Allocator) -> Str { return tmp_dir(mut allocator) }
+
+// Makes a new folder, named prefix and random hex digits, in parent, or in temp_dir when parent is none.
+// Only this user can enter it on Unix (Mode.Private). A folder or link that is already there is never used.
+// The error is DirFailed when parent is empty, missing or cannot be written, when prefix contains a separator
+// or a nul byte, or when the path is too long.
+// With a relative parent the path is relative too, so do not change the working folder before remove.
+// panics: the OS gives no random bytes
+// cost: allocates the path in allocator, which must outlive the TempDir; scratch remains there too
+pub fn TempDir.create(
+    allocator: *mut mem::Allocator,
+    prefix: Str  = "pomar-",
+    parent: ?Str = none,
+) -> own TempDir | FsError {
+    if prefix.as_bytes().contains_where({ byte => is_separator(byte) or (byte == 0) }) {
+        return DirFailed(path = prefix)
+    }
+    let folder = parent orelse temp_dir(mut allocator)
+    if folder.len() == 0 then return DirFailed(path = folder)
+    for _ in 0..TEMP_TRIES {
+        let dir_path = filepath::join(mut allocator, folder, fmt(mut allocator, prefix, random_word()))
+        if not path_fits(dir_path) then return DirFailed(path = dir_path)
+        if create_dir(dir_path, mode_bits(Mode.Private, for_dir = true)) then return TempDir(dir_path = dir_path)
+        // nothing there: the OS refused, so another name would fail as well
+        if path_kind(dir_path, follow = false) == 0 then return DirFailed(path = dir_path)
+    }
+    return DirFailed(path = folder)
+}
+
+// The folder's path. It stays valid after remove and keep, as long as the allocator given to create.
+pub fn path(dir: *TempDir) -> Str { return dir.dir_path }
+
+// The path of name inside the folder, cleaned as path::join does. A name with ".." can lead out of the folder.
+// cost: allocates the path in allocator
+pub fn join(dir: *TempDir, allocator: *mut mem::Allocator, name: Str) -> Str {
+    return filepath::join(mut allocator, dir.dir_path, name)
+}
+
+// Deletes the folder and everything in it, and ends dir. A folder that is already gone is fine.
+// dir ends on an error too, and what could not be deleted stays on the disk.
+// cost: allocates the names in the folder in allocator; scratch remains until the allocator is reset or freed
+pub fn remove(dir: own TempDir, allocator: *mut mem::Allocator) -> Nothing | FsError {
+    let result = remove_all(mut allocator, dir.dir_path)
+    #unsafe forget(own dir)
+    return result
+}
+
+// Ends dir without deleting the folder, and returns its path.
+pub fn keep(dir: own TempDir) -> Str {
+    let kept = dir.dir_path
+    #unsafe forget(own dir)
+    return kept
+}
 
 // The value of an environment variable, or none when it is not set.
 // A browser has no environment, so there it holds only what setenv put there.
@@ -485,6 +611,7 @@ pub fn File.open_append(path: Str, mode: Mode = Mode.Default) -> own File | FsEr
 // Makes a file for writing, but only when nothing is at path. Otherwise the error is Exists, and a dangling
 // link counts as something being there.
 // The check and the making are one step, so two programs racing for the same path never both get it.
+// On wasm they are two steps: a file made between them is opened, not reported as Exists.
 pub fn File.create_new(path: Str, mode: Mode = Mode.Default) -> own File | CreateError {
     let h = fh_create_new(path, mode_bits(mode, for_dir = false))
     if h == -2 then return Exists(path = path)
@@ -591,7 +718,7 @@ pub fn size(file: *File) -> int | FsError {
     let position = fh_seek(file.h, 0, 1)
     if position < 0 then return OpFailed(op = "size", path = file.path)
     let end = fh_seek(file.h, 0, 2)
-    fh_seek(file.h, position, 0)
+    let _ = fh_seek(file.h, position, 0)
     if end < 0 then return OpFailed(op = "size", path = file.path)
     return end
 }
@@ -686,7 +813,6 @@ pub fn read_lines(file: *mut File, allocator: *mut mem::Allocator, body: #block(
             set start = 0
         }
         if end == buf.len() {
-            mut buf.grow(mut allocator, 2 * end)
             mut buf.resize(mut allocator, 2 * end)
         }
         let got = fh_read(file.h, &mut buf[end], buf.len() - end)

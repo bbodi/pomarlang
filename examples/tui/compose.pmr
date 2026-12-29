@@ -73,7 +73,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> boo
         "Compose",
         style = Style().fg(theme::cream()).bg(theme::purple()).bold(),
     )
-    tui::put(mut frame, x + 1, area.y, fmt(mut allocator, app.sent, " sent"), style = theme::colored(theme::dim()))
+    let _ = tui::put(mut frame, x + 1, area.y, fmt(mut allocator, app.sent, " sent"), style = theme::colored(theme::dim()))
     let columns = cols(mut allocator, main[1], [Size.Percent(55), Size.Fill(1)], gap = 2)
     fields(mut allocator, mut frame, columns[0], mut app)
     let preview_area = block(
@@ -112,15 +112,15 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> boo
 fn fields(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app: *mut App) {
     let rows         = rows(mut allocator, area, [Size.Len(1), Size.Len(3), Size.Fill(1), Size.Len(1)], gap = 1)
     let channel_area = Rect(x = rows[0].x + 9, y = rows[0].y, w = 20, h = 1)
-    tui::put(mut frame, rows[0].x, rows[0].y, "To", style = label(next_focused(frame, channel_area)))
-    select(mut frame, channel_area, CHANNELS, &mut app.channel)
+    let _ = tui::put(mut frame, rows[0].x, rows[0].y, "To", style = label(next_focused(frame, channel_area)))
+    let _ = select(mut frame, channel_area, CHANNELS, &mut app.channel)
     let subject = field(mut allocator, mut frame, rows[1], "Subject")
-    input(mut frame, mut allocator, subject, &mut app.subject, hint = "what it is about")
+    let _ = input(mut frame, mut allocator, subject, &mut app.subject, hint = "what it is about")
     let body = field(mut allocator, mut frame, rows[2], "Message")
-    textarea(mut frame, mut allocator, body, &mut app.body, hint = "enter makes a new line; ctrl+s sends")
+    let _ = textarea(mut frame, mut allocator, body, &mut app.body, hint = "enter makes a new line; ctrl+s sends")
     let text  = app.body.as_str()
     let words = len(text.split_whitespace_collect(mut allocator))
-    tui::put(
+    let _ = tui::put(
         mut frame,
         rows[3].x,
         rows[3].y,
@@ -184,7 +184,7 @@ fn footer(frame: *mut Frame, area: Rect, app: *App) {
         style  = Style().fg(theme::cream()).bg(theme::green()).bold(),
     )
     if shown then return
-    help(
+    let _ = help(
         mut frame,
         area,
         ["tab", "next field", "ctrl+o", "menu", "ctrl+s", "send", "ctrl+c", "quit"],

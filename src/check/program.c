@@ -96,7 +96,8 @@ static void check_fn(u32 d) {
 	fsig = &sigs.v[fsig_id];
 	if (reach && gives_value) {
 		if (fret == TYPE_NEVER) error_at(NT(body), "%s returns Never but its end is reachable", str_of(decls.v[d].name));
-		else if (last != NONE && NK(last) == N_EXPRSTMT && !stmt_expr_ok(NA(last)))
+		else if (last != NONE && NK(last) == N_EXPRSTMT && node_type[NA(last)] != TYPE_NOTHING &&
+			node_type[NA(last)] != TYPE_NEVER && TK(node_type[NA(last)]) != TY_BAD)
 			error_at(NT(last), "missing return at the end of %s: the last expression is not returned, write return %s",
 			str_of(decls.v[d].name), node_str(last, 1, "it"));
 		else if (tail != NONE && tail_is_value(tail))
@@ -1039,6 +1040,7 @@ void check_program(void) {
 	check_inline_cycles();
 	ZONE_END();
 	if (!errors_quiet) { lint_imports(); lint_unused_decls(); lint_unused_params(); }
+	if (lint_fix_mode) lint_fixes_settle();
 	if (pastes.n && !n_errors && !diag_collect && !errors_quiet) warn_pastes();
 	if (getenv("POMAR_DECL_MAP")) print_decl_map();
 }
@@ -1133,6 +1135,7 @@ void check_reset(void) {
 	ctor_seeded = 0;
 	inline_edges.n = 0; pastes.n = 0; paste_up = NONE; fn_spans.n = 0; idx_lint_said.n = 0; mut_lint_said.n = 0; local_lint_said.n = 0; ml_slot.n = 0;
 	if (lint_said_bytes) memset(lint_said, 0, lint_said_bytes);
+	lint_fixes_clear();
 	bsigs.n = 0; bsig_types.n = 0; if (bsig_cap) memset(bsig_tab, 0, bsig_cap * sizeof *bsig_tab);
 	memset(bpat_last, 0, sizeof bpat_last); memset(bsig_last, 0, sizeof bsig_last); memset(slice_ptrs, 0, sizeof slice_ptrs);
 	/* what a walk sets around a call and puts back after it: an error bail leaves it as it was mid-walk */
@@ -1140,6 +1143,7 @@ void check_reset(void) {
 	for_paste = 0; bits_conflict = 0; rule_allocator = NONE;
 	unify_compare = 0; fn_tail_if = NONE; fn_tail_expr = NONE; orelse_up = NONE; saw_tparam = 0; inst_mod = NONE; inst_ctx_type = 0; checking_default = 0;
 	cur_fn = NONE; ctor_fields_of = NONE; text_node = NONE; global_ok = 0; cont_more = 0; dot_recv = NONE; allocator_missing = 0;
+	lends_elements = NONE;
 	plain_own_said = NONE; snaps.n = 0; narrowed_mut.n = 0; kept_ptrs.n = 0; mod_pub_n = 0;
 	free(fn_used); fn_used = NULL; free(fn_checked); fn_checked = NULL; fn_used_n = 0;
 	sourceloc_file_off = sourceloc_line_off = 0; prelude_op_mod = prelude_mem_mod = NONE;

@@ -1,0 +1,24 @@
+import "std/fetch"
+import "std/net" as n
+import "std/tls"
+
+fn main() {
+    use fetch
+    let own request = Request.get("https://example.org/")
+    fetch::abort(own request)
+}
+
+pub fn connect(allocator: *mut mem::Allocator, download: bool) -> own n::Conn | n::NetError {
+    use fetch, n
+    if download {
+        let own request = Request.get("https://example.org/")
+        fetch::abort(own request)
+    }
+    return Conn.dial(mut allocator, "example.org", 443)
+}
+
+pub fn identity(allocator: *mut mem::Allocator, cert: Str, key: Str) -> tls::Identity | tls::TlsFailed {
+    use tls
+    let _ = Roots.system(mut allocator) orelse return
+    return Identity(mut allocator, cert, key)
+}

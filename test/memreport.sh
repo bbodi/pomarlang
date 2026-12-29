@@ -15,19 +15,19 @@ import "std/os"
     let mut memory = mut arena.allocator()
     let args = os::args()
     let size = if args.contains("tight") then 800 else 799
-    mem::alloc_bytes(&mut memory, size)
+    let _ = mem::alloc_bytes(&mut memory, size)
     mem::free_everything(&mut memory)
     let mut store   = #alloc heap::Heap.create(4096, name = "store")
     let mut objects = mut store.allocator()
     if args.contains("holes") {
         // Three 128-byte blocks, then a larger block that cannot fit in the freed first one.
         let mut first = mem::alloc_bytes(&mut objects, 48)
-        mem::alloc_bytes(&mut objects, 48)
-        mem::alloc_bytes(&mut objects, 48)
+        let _ = mem::alloc_bytes(&mut objects, 48)
+        let _ = mem::alloc_bytes(&mut objects, 48)
         mem::free_bytes(&mut objects, mut first)
-        mem::alloc_bytes(&mut objects, if args.contains("below") then 192 else 176)
+        let _ = mem::alloc_bytes(&mut objects, if args.contains("below") then 192 else 176)
     } else {
-        mem::alloc_bytes(&mut objects, 16)
+        let _ = mem::alloc_bytes(&mut objects, 16)
     }
     mut store.free_all()
     let idle = #alloc mem::Arena.create(65536, commit_now = true, name = "idle")

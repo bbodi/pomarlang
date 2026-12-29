@@ -8,6 +8,8 @@ struct Fixed    { values: [2]Point }
 struct Optional { point: ?Point }
 struct Box[T]   { item: T }
 struct Tree     { value: int, children: Array[Tree] }
+// fields named as the generated decoder names its own locals and parameters
+struct Clash { r: int, allocator: Str, place: int, field0: ?int, err: bool }
 struct Document {
     name:    Str,
     points:  Array[Point],
@@ -23,11 +25,23 @@ struct EncodeOnly { x: int }
 pub #impl(json::to_json) fn write_json(encoded: EncodeOnly, w: *mut json::Writer) { json::write(mut w, encoded.x) }
 struct DecodeOnly { x: int }
 pub #impl(json::from_json) fn read_decodeonly(
-    value:     *json::Value,
+    r:         *mut json::Reader,
     allocator: *mut mem::Allocator,
-) -> DecodeOnly | json::Mismatch {
-    let x = json::from_value[int](value, mut allocator) orelse return
+) -> DecodeOnly | json::JsonError {
+    let x = json::from_json[int](mut r, mut allocator) orelse return
     return DecodeOnly(x = x)
+}
+
+// A hook that needs its members in an order of its own reads the object as a Value first.
+struct Tagged { kind: Str, size: int }
+pub #impl(json::from_json) fn read_tagged(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Tagged | json::JsonError {
+    let value = json::from_json[json::Value](mut r, mut allocator) orelse return
+    let kind  = (value.get("type") orelse json::Value.Null).as_str() orelse {
+        return json::Mismatch(path = "type", why = "missing")
+    }
+    let payload = value.get(kind) orelse return json::Mismatch(path = kind, why = "missing")
+    let size    = json::from_value[int](&payload, mut allocator) orelse return
+    return Tagged(kind = kind, size = size)
 }
 
 fn mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
@@ -44,6 +58,20 @@ fn mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
     }
 }
 
+fn syntax[T](allocator: *mut mem::Allocator, text: Str, at: int, why: Str) {
+    if let value = json::decode[T](mut allocator, text) {
+        panic("unexpected success: ", value)
+    } else failure {
+        if failure as json::JsonError.{
+            BadJson => {
+                assert(failure.at == at)
+                assert(failure.why == why)
+            }
+            Mismatch => panic("unexpected mismatch: ", failure)
+        }
+    }
+}
+
 #alloc fn main() {
     let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
     let mut memory       = mut memory_arena.allocator()
@@ -51,20 +79,23 @@ fn mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
     let point = Point(x = 10, y = 20)
     assert(json::encode(&mut memory, point) == """{"x":10,"y":20}""")
     assert(json::encode_indent(&mut memory, point, 2) == "{\n  \"x\": 10,\n  \"y\": 20\n}")
-    let decoded_point = json::decode[Point](&mut memory, """{"y":20,"extra":true,"x":1,"x":10}""") orelse err {
+    let decoded_point = json::decode[Point](&mut memory, """{"y":20,"extra":[true,{"k":null}],"x":1,"x":10}""") orelse err {
         panic(err)
     }
     assert(decoded_point.x == 10 and decoded_point.y == 20)
+    let spaced_point = json::decode[Point](&mut memory, " { \"x\" : 1 ,\n \"y\" : 2 } ") orelse err { panic(err) }
+    assert(spaced_point.x == 1 and spaced_point.y == 2)
     let fixed = Fixed(values = [point, point])
     assert(json::encode(&mut memory, fixed) == """{"values":[{"x":10,"y":20},{"x":10,"y":20}]}""")
     let anonymous = struct(point = point)
     assert(json::encode(&mut memory, anonymous) == """{"point":{"x":10,"y":20}}""")
     let point_value = json::Value.from(&mut memory, point)
-    let x           = json::read[int](&point_value, &mut memory, "x") orelse err { panic(err) }
-    assert(x == 10)
+    let from_tree   = json::from_value[Point](&point_value, &mut memory) orelse err { panic(err) }
+    assert(from_tree.x == 10 and from_tree.y == 20)
     assert(json::encode(&mut memory, struct(point = point_value)) == """{"point":{"x":10,"y":20}}""")
-    let num: json::Value = json::Value.Num("7")
-    let direct           = json::from_json[DecodeOnly](&num, &mut memory) orelse err { panic(err) }
+    let mut reader = json::Reader(" 7 ")
+    let direct = json::from_json[DecodeOnly](&mut reader, &mut memory) orelse err { panic(err) }
+    json::finish(&mut reader) orelse err { panic(err) }
     assert(direct.x == 7)
     assert(json::encode(&mut memory, direct) == """{"x":7}""")
     let enc = json::decode[EncodeOnly](&mut memory, """{"x":8}""") orelse err { panic(err) }
@@ -104,6 +135,28 @@ fn mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
     assert(json::encode(&mut memory, optional) == """{"point":null}""")
     let null_optional = json::decode[Optional](&mut memory, """{"point":null}""") orelse err { panic(err) }
     assert(json::encode(&mut memory, null_optional) == """{"point":null}""")
+
+    let tagged = json::decode[Tagged](&mut memory, """{"cube":3,"type":"cube"}""") orelse err { panic(err) }
+    assert(tagged.kind == "cube" and tagged.size == 3)
+    mismatch[Tagged](&mut memory, """{"type":"cube"}""", "cube", "missing")
+
+    let clash = json::decode[Clash](&mut memory, """{"err":true,"place":3,"allocator":"a","r":1}""") orelse err {
+        panic(err)
+    }
+    assert(json::encode(&mut memory, clash) == """{"r":1,"allocator":"a","place":3,"field0":null,"err":true}""")
+
+    // an escaped key names its field, and a field that the text holds twice keeps the last value
+    let escaped = json::decode[Point](&mut memory, """{"\u0078":1,"y":2,"y":3}""") orelse err { panic(err) }
+    assert(escaped.x == 1 and escaped.y == 3)
+    // every value of a repeated key is read, so each must fit the field
+    mismatch[Point](&mut memory, """{"x":"old","x":1,"y":2}""", "x", "expected an integer, found string")
+    // the first thing wrong in the text is the error: a member of the wrong type before the syntax error after it
+    mismatch[Point](&mut memory, """{"x":true,"y":}""", "x", "expected an integer, found bool")
+    syntax[Point](&mut memory, """{"x":1,"y":}""", 11, "expected a value")
+    // a member that no field reads is still checked as JSON
+    syntax[Point](&mut memory, """{"x":1,"y":2,"extra":[1,}""", 24, "expected a value")
+    syntax[Point](&mut memory, """{"x":1,"y":2} x""", 14, "unexpected text after the value")
+    syntax[Array[Point]](&mut memory, """[{"x":1,"y":2}""", 14, "unclosed array")
 
     mismatch[Point](&mut memory, "{}", "x", "missing")
     mismatch[Point](&mut memory, "[]", "", "expected an object, found array")

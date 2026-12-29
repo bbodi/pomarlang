@@ -1,0 +1,396 @@
+// What std/toml reads, and to what. The helpers here serve the other test files of the module too.
+import "std/math"
+
+fn must(found: ?Value) -> Value { return found orelse panic("no value there") }
+
+fn Doc.parsed(allocator: *mut mem::Allocator, text: Str) -> Doc {
+    return Doc.parse(mut allocator, text) orelse err { panic(err, " in:\n", text) }
+}
+
+// Why text is not TOML. Text that parses fails the test, and so does a full allocator.
+fn BadToml.refusing(allocator: *mut mem::Allocator, text: Str) -> BadToml {
+    let doc = Doc.parse(mut allocator, text) orelse err {
+        if err as TomlError.{
+            BadToml    => return err
+            MemoryFull => panic("the test's arena is full")
+        }
+    }
+    panic("parsed as ", doc.root().len(), " keys, but it is not TOML:\n", text)
+}
+
+fn assert_all_refused(allocator: *mut mem::Allocator, texts: []Str) {
+    for text in texts {
+        let _ = BadToml.refusing(mut allocator, text)
+    }
+}
+
+fn str_at(top: Value, dotted: Str) -> Str { return must(top.path(dotted)).as_str() orelse panic(dotted, " is no string") }
+fn int_at(top: Value, dotted: Str) -> int { return must(top.path(dotted)).as_int() orelse panic(dotted, " is no int") }
+fn f64_at(top: Value, dotted: Str) -> f64 { return must(top.path(dotted)).as_f64() orelse panic(dotted, " is no float") }
+
+// The keys of a table in the order members gives them, each followed by a comma.
+fn keys_of(allocator: *mut mem::Allocator, held: Value) -> Str {
+    let mut keys = String.with_cap(mut allocator, 64)
+    for key, _ in members(held) {
+        mut keys.push_str(mut allocator, key)
+        mut keys.push_str(mut allocator, ",")
+    }
+    return keys.as_str()
+}
+
+#alloc fn test_tables_and_keys() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """name = "top"
+        bare-key_1 = 1
+        1234 = 2
+        "quoted key" = 3
+        'literal.key' = 4
+        "" = 5
+        physical.color = "orange"
+        physical . shape = "round"
+        site."google.com" = true
+
+        [owner]
+        name = "Tom"
+
+        [servers.alpha]   # servers is made on the way
+        ip = "10.0.0.1"
+
+        [ servers . "beta" ]
+        ip = "10.0.0.2"
+
+        [servers]         # and may be defined after its tables
+        count = 2
+
+        [fruit]
+        apple.color = "red"
+        apple.taste.sweet = true
+
+        [fruit.apple.texture]   # a table in one that dotted keys made
+        smooth = true
+        """)
+    let top = doc.root()
+    assert(top.kind() == Kind.Table)
+    assert(keys_of(&mut memory, top) == "name,bare-key_1,1234,quoted key,literal.key,,physical,site,owner,servers,fruit,")
+    assert(top.len() == 11)
+    assert(str_at(top, "name") == "top")
+    assert(int_at(top, "bare-key_1") == 1 and int_at(top, "1234") == 2 and int_at(top, "quoted key") == 3)
+    assert(must(top.get("literal.key")).as_int() == some(4))
+    assert(top.path("literal.key") == none, "path splits at the dot")
+    assert(must(top.get("")).as_int() == some(5))
+    assert(str_at(top, "physical.color") == "orange" and str_at(top, "physical.shape") == "round")
+    assert(must(must(top.get("site")).get("google.com")).as_bool() == some(true))
+    assert(str_at(top, "owner.name") == "Tom")
+    assert(str_at(top, "servers.alpha.ip") == "10.0.0.1" and str_at(top, "servers.beta.ip") == "10.0.0.2")
+    assert(int_at(top, "servers.count") == 2)
+    assert(keys_of(&mut memory, must(top.get("servers"))) == "alpha,beta,count,")
+    assert(must(top.path("fruit.apple.taste.sweet")).as_bool() == some(true))
+    assert(must(top.path("fruit.apple.texture.smooth")).as_bool() == some(true))
+    assert(doc.decoded.len() == 0, "no key or string had an escape, so none was copied")
+}
+
+#alloc fn test_arrays_of_tables() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """[[fruits]]
+        name = "apple"
+
+        [fruits.physical]   # a table in the last fruit
+        color = "red"
+
+        [[fruits.varieties]]
+        name = "red delicious"
+
+        [[fruits.varieties]]
+        name = "granny smith"
+
+        [[fruits]]
+        name = "banana"
+
+        [[fruits.varieties]]
+        name = "plantain"
+        """)
+    let top    = doc.root()
+    let fruits = must(top.get("fruits"))
+    assert(fruits.kind() == Kind.Array and fruits.len() == 2)
+    assert(str_at(top, "fruits.0.name") == "apple" and str_at(top, "fruits.0.physical.color") == "red")
+    assert(str_at(top, "fruits.0.varieties.1.name") == "granny smith")
+    assert(str_at(top, "fruits.1.name") == "banana" and str_at(top, "fruits.1.varieties.0.name") == "plantain")
+    assert(must(top.path("fruits.1.varieties")).len() == 1)
+    assert(top.path("fruits.1.physical") == none and top.path("fruits.2") == none)
+    let mut names = String.with_cap(&mut memory, 32)
+    for fruit in items(fruits) {
+        assert(fruit.kind() == Kind.Table)
+        mut names.push_str(&mut memory, str_at(fruit, "name"))
+    }
+    assert(names == "applebanana")
+}
+
+#alloc fn test_strings() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let text = fmt(
+        &mut memory,
+        "basic = \"tab\there # not a comment\"\n",
+        "literal = 'C:\\Users\\nodejs \"quoted\"'\n",
+        "empty = \"\"\nempty_literal = ''\n",
+        "multi = \"\"\"\nRoses are red\r\nViolets are blue\"\"\"\n",
+        "trimmed = \"\"\"\\\n    The quick \\  \n\n   brown fox.\\\n  \"\"\"\n",
+        "raw = '''\nI [dw]on't need \\d{2}\n'''\n",
+        "quotes = \"\"\"He said \"\"hi\"\".\"\"\"\"\"\n",
+        "apostrophes = '''''two' and one''''\n",
+        "same_line = \"\"\"one line\"\"\"\n",
+        "unicode = \"żółw 🐢\"\n",
+    ).as_str()
+    let doc = Doc.parsed(&mut memory, text)
+    let top = doc.root()
+    assert(str_at(top, "basic") == "tab\there # not a comment")
+    assert(str_at(top, "literal") == "C:\\Users\\nodejs \"quoted\"")
+    assert(str_at(top, "empty") == "" and str_at(top, "empty_literal") == "")
+    assert(str_at(top, "multi") == "Roses are red\r\nViolets are blue", "the first line end goes, the others stay")
+    assert(str_at(top, "trimmed") == "The quick brown fox.")
+    assert(str_at(top, "raw") == "I [dw]on't need \\d{2}\n")
+    assert(str_at(top, "quotes") == "He said \"\"hi\"\".\"\"")
+    assert(str_at(top, "apostrophes") == "''two' and one'")
+    assert(str_at(top, "same_line") == "one line")
+    assert(str_at(top, "unicode") == "żółw 🐢")
+    assert(doc.decoded.len() == 1, "only the string with a line-ending backslash was copied")
+    let basic = str_at(top, "basic")
+    assert(basic.ptr() == text.slice(9, 10).ptr(), "a string with no escape is a slice of the text")
+}
+
+#alloc fn test_escapes() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """all = "\b\t\n\f\r\"\\"
+        short = "caf\u00E9 \u0041"
+        long = "\U0001F600 \U0010FFFF \u0000"
+        "key\twith\u0020escapes" = 1
+        mixed = "a\"b"
+        multi = '''
+        no \n escapes here'''
+        """)
+    let top = doc.root()
+    assert(str_at(top, "all") == "\x08\t\n\x0c\r\"\\")
+    assert(str_at(top, "short") == "café A")
+    assert(str_at(top, "long") == "😀 \xf4\x8f\xbf\xbf \x00")
+    assert(must(top.get("key\twith escapes")).as_int() == some(1))
+    assert(str_at(top, "mixed") == "a\"b")
+    assert(str_at(top, "multi") == "no \\n escapes here")
+    assert(doc.decoded.len() == 5)
+}
+
+#alloc fn test_integers() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """plain = 99
+        plus = +42
+        minus = -17
+        zero = 0
+        signed_zero = [+0, -0]
+        grouped = 1_000_000
+        odd_groups = 1_2_3_4_5
+        hex = [0xDEADBEEF, 0xdead_beef, 0x00]
+        oct = [0o01234567, 0o755]
+        bin = 0b1101_0110
+        largest = 9223372036854775807
+        smallest = -9223372036854775808
+        largest_hex = 0x7FFFFFFFFFFFFFFF
+        """)
+    let top = doc.root()
+    assert(int_at(top, "plain") == 99 and int_at(top, "plus") == 42 and int_at(top, "minus") == -17)
+    assert(int_at(top, "zero") == 0 and int_at(top, "signed_zero.0") == 0 and int_at(top, "signed_zero.1") == 0)
+    assert(int_at(top, "grouped") == 1000000 and int_at(top, "odd_groups") == 12345)
+    assert(int_at(top, "hex.0") == 3735928559 and int_at(top, "hex.1") == 3735928559 and int_at(top, "hex.2") == 0)
+    assert(int_at(top, "oct.0") == 342391 and int_at(top, "oct.1") == 493 and int_at(top, "bin") == 214)
+    assert(int_at(top, "largest") == 9223372036854775807 and int_at(top, "largest_hex") == 9223372036854775807)
+    assert(int_at(top, "smallest") == math::MIN_INT)
+    assert(must(top.get("plain")).kind() == Kind.Int and must(top.get("plain")).as_str() == none)
+    assert(f64_at(top, "plain") == 99.0, "as_f64 takes an integer too")
+}
+
+#alloc fn test_floats() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """pi = +3.1415
+        negative = -0.01
+        exponent = 5e+22
+        capital = 1E06
+        small = -2E-2
+        both = 6.626e-34
+        grouped = 224_617.445_991_228
+        grouped_exponent = 1_0e1_0
+        zeros = [0.0, +0.0, -0.0, 0e0]
+        infinities = [inf, +inf, -inf]
+        not_numbers = [nan, +nan, -nan]
+        """)
+    let top = doc.root()
+    assert(f64_at(top, "pi") == 3.1415 and f64_at(top, "negative") == -0.01)
+    assert(f64_at(top, "exponent") == 5e22 and f64_at(top, "capital") == 1e6 and f64_at(top, "small") == -0.02)
+    assert(f64_at(top, "both") == 6.626e-34 and f64_at(top, "grouped") == 224617.445991228)
+    assert(f64_at(top, "grouped_exponent") == 1e11)
+    assert(f64_at(top, "zeros.0") == 0.0 and f64_at(top, "zeros.3") == 0.0)
+    assert((1.0 / f64_at(top, "zeros.2")) < 0.0, "-0.0 keeps its sign")
+    assert(f64_at(top, "infinities.0") > 1e308 and f64_at(top, "infinities.1") > 1e308)
+    assert(f64_at(top, "infinities.2") < -1e308)
+    for place in 0..3 {
+        let value = must(must(top.get("not_numbers")).at(place)).as_f64() orelse panic("no float")
+        assert(value != value)
+    }
+    let pi = must(top.get("pi"))
+    assert(pi.kind() == Kind.Float and pi.as_int() == none, "a float is no int")
+}
+
+#alloc fn test_bools_dates_and_times() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """yes = true
+        no = false
+        offset = 1979-05-27T07:32:00Z
+        offset_minus = 1979-05-27T00:32:00-07:00
+        fraction = 1979-05-27T00:32:00.999999+05:30
+        spaced = 1979-05-27 07:32:00Z   # a space for the T
+        lower = 1987-07-05t17:45:00z
+        local = 1979-05-27T07:32:00.5
+        date = 1979-05-27
+        time = 07:32:00
+        time_fraction = 00:32:00.999999
+        leap_day = 2024-02-29
+        leap_century = 2000-02-29
+        leap_second = 1990-12-31T23:59:60Z
+        in_array = [1979-05-27 , 07:32:00]
+        """)
+    let top = doc.root()
+    assert(must(top.get("yes")).as_bool() == some(true) and must(top.get("no")).as_bool() == some(false))
+    assert(must(top.get("yes")).kind() == Kind.Bool)
+    let offset = must(top.get("offset"))
+    assert(offset.kind() == Kind.DateTime and offset.as_datetime() == some("1979-05-27T07:32:00Z"))
+    assert(offset.as_str() == none, "a date is no string")
+    assert(must(top.get("offset_minus")).as_datetime() == some("1979-05-27T00:32:00-07:00"))
+    assert(must(top.get("fraction")).as_datetime() == some("1979-05-27T00:32:00.999999+05:30"))
+    assert(must(top.get("spaced")).as_datetime() == some("1979-05-27 07:32:00Z"))
+    assert(must(top.get("lower")).as_datetime() == some("1987-07-05t17:45:00z"))
+    assert(must(top.get("local")).as_datetime() == some("1979-05-27T07:32:00.5"))
+    assert(must(top.get("date")).as_datetime() == some("1979-05-27"))
+    assert(must(top.get("time")).as_datetime() == some("07:32:00"))
+    assert(must(top.get("time_fraction")).as_datetime() == some("00:32:00.999999"))
+    assert(must(top.get("leap_day")).kind() == Kind.DateTime and must(top.get("leap_century")).kind() == Kind.DateTime)
+    assert(must(top.get("leap_second")).kind() == Kind.DateTime)
+    assert(must(top.path("in_array.0")).as_datetime() == some("1979-05-27"))
+    assert(must(top.path("in_array.1")).as_datetime() == some("07:32:00"))
+}
+
+#alloc fn test_arrays_and_inline_tables() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc = Doc.parsed(&mut memory, """empty = []
+        numbers = [ 1, 2, 3 ]
+        mixed = [ 1, "two", 3.0, true, 1979-05-27, [ "nested" ], { key = "inline" } ]
+        lines = [   # a comment after the bracket
+          1,
+          # a comment between two elements
+          2,   # and after a comma
+        ]
+        point = { x = 1, y = 2 }
+        nothing = {}
+        animal = { type.name = "pug", type.legs = 4 }
+        nested = { inner = { deep = [ { leaf = true } ] }, "quoted key" = 'value' }
+        points = [ { x = 1 }, { x = 2 }, { } ]
+        """)
+    let top = doc.root()
+    assert(must(top.get("empty")).kind() == Kind.Array and must(top.get("empty")).len() == 0)
+    assert(must(top.get("numbers")).len() == 3 and int_at(top, "numbers.2") == 3)
+    let mixed              = must(top.get("mixed"))
+    let kinds: Array[Kind] = [Kind.Int, Kind.String, Kind.Float, Kind.Bool, Kind.DateTime, Kind.Array, Kind.Table]
+    assert(mixed.len() == kinds.len())
+    let mut place = 0
+    for item in items(mixed) {
+        assert(item.kind() == kinds[place] and must(mixed.at(place)).kind() == kinds[place])
+        set place += 1
+    }
+    assert(place == 7)
+    assert(str_at(top, "mixed.5.0") == "nested" and str_at(top, "mixed.6.key") == "inline")
+    assert(must(top.get("lines")).len() == 2 and int_at(top, "lines.1") == 2)
+    assert(int_at(top, "point.x") == 1 and int_at(top, "point.y") == 2)
+    assert(must(top.get("nothing")).kind() == Kind.Table and must(top.get("nothing")).len() == 0)
+    assert(str_at(top, "animal.type.name") == "pug" and int_at(top, "animal.type.legs") == 4)
+    assert(must(top.path("nested.inner.deep.0.leaf")).as_bool() == some(true))
+    assert(str_at(top, "nested.quoted key") == "value")
+    assert(int_at(top, "points.1.x") == 2 and must(top.path("points.2")).len() == 0)
+}
+
+#alloc fn test_comments_and_line_ends() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let top = Doc.parsed(&mut memory, "# a comment\twith a tab and żółw\r\n\r\na = 1 # after a value\r\n[t] # after a header\r\n  b = 2\r\n").root()
+    assert(int_at(top, "a") == 1 and int_at(top, "t.b") == 2)
+    assert(int_at(Doc.parsed(&mut memory, "a = 1").root(), "a") == 1, "no line end after the last line")
+    assert(int_at(Doc.parsed(&mut memory, "a = 1 # the end").root(), "a") == 1)
+    assert(Doc.parsed(&mut memory, "").root().len() == 0)
+    assert(Doc.parsed(&mut memory, "   \n\t\n# only a comment").root().len() == 0)
+    assert(Doc.parsed(&mut memory, "[empty]").root().len() == 1)
+    validate(&mut memory, "a = 1\n[b]\nc = 2\n") orelse err { panic(err) }
+    if let _ = validate(&mut memory, "a = \n") {
+        panic("validate took a key with no value")
+    } else err {
+        assert(err as BadToml)
+    }
+}
+
+#alloc fn test_queries_on_other_kinds() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let doc  = Doc.parsed(&mut memory, "name = \"x\"\nlist = [10, 20, 30]\n[deep.er]\nlist = [[1], [2, 3]]\n")
+    let top  = doc.root()
+    let name = must(top.get("name"))
+    let list = must(top.get("list"))
+    assert(name.len() == 0 and name.get("x") == none and name.at(0) == none)
+    assert(top.at(0) == none and list.get("0") == none)
+    assert(list.at(-1) == none and list.at(3) == none and must(list.at(2)).as_int() == some(30))
+    assert(top.get("missing") == none and top.get("NAME") == none, "keys are case sensitive")
+    assert(must(top.path("")).len() == 3, "the empty path is the value itself")
+    assert(int_at(top, "deep.er.list.1.1") == 3)
+    assert(top.path("deep.er.list.2") == none and top.path("deep.er.list.x") == none)
+    assert(top.path("list.01") == none and top.path("list.-1") == none and top.path("list.") == none)
+    assert(top.path("name.x") == none and top.path("deep..er") == none and top.path("list.0.0") == none)
+    assert(must(list.path("1")).as_int() == some(20), "path starts at any value")
+    let mut count = 0
+    for _ in items(top) { set count += 1 }
+    for _, _ in members(list) { set count += 1 }
+    for _ in items(name) { set count += 1 }
+    assert(count == 0, "items is for arrays and members for tables")
+    assert(name.as_int() == none and name.as_f64() == none and name.as_bool() == none and name.as_datetime() == none)
+    assert(top.as_str() == none and list.as_str() == none)
+}
+
+// The height of the tree over one table's keys, from the node top down.
+fn tree_height(doc: *Doc, top: ?int) -> int {
+    let id = top orelse return 0
+    return 1 + max(tree_height(doc, doc.nodes[id].lower), tree_height(doc, doc.nodes[id].higher))
+}
+
+// Keys in rising order would make a plain search tree a list, and get as slow as a scan. The tree stays
+// balanced, so no choice of keys makes a table slow.
+#alloc fn test_many_keys_stay_fast_to_find() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let count = 2000
+    let mut text = String.with_cap(&mut memory, count * 16)
+    for number in 0..count {
+        mut text.push_str(&mut memory, fmt(&mut memory, "k", 100000 + number, " = ", number, "\n"))
+    }
+    let doc = Doc.parsed(&mut memory, text)
+    let top = doc.root()
+    assert(top.len() == count)
+    assert(int_at(top, "k100000") == 0 and int_at(top, "k101999") == 1999 and int_at(top, "k100777") == 777)
+    assert(top.get("k102000") == none and top.get("k1") == none)
+    let height = tree_height(&doc, doc.containers[0].index)
+    assert(height <= 22, "2000 keys in rising order gave a tree ${height} deep")
+    let mut seen = 0
+    for key, item in members(top) {
+        assert(item.as_int() == some(seen) and must(top.get(key)).as_int() == some(seen))
+        set seen += 1
+    }
+    assert(seen == count)
+}

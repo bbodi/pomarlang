@@ -4,6 +4,7 @@ What each module is for and how to use it. This is the part `pomar api std/x` ca
 slices of the input, what allocates, and the shapes to follow. The signatures and the `panics:` lines are in
 the doc comments: `pomar api std/os` lists a module, `pomar api std/os read_file` shows one name.
 doc/guide.md describes the language itself; the chapters named here are its sections.
+[doc/defaults.md](defaults.md) lists the defaults and trust boundaries: hashing, memory, overflow, TLS, wasm.
 
 
 ## Declared hooks
@@ -30,6 +31,8 @@ marked `#alloc`. Both are pomar code (std/mem.pmr, std/heap.pmr).
 
 - `free_all`, `temp_begin` and `temp_end` take the arena itself. `usage()` gives its cap, use, peak, reach,
   allocation count and `free_all` count.
+- `free_all(release = true)`, on an arena or a heap, also gives every page past the first back to the OS and keeps the
+  cap and the counts. Leave it out in a cycle: reused pages would fault in again. On wasm it only frees.
 - `mem::print_usage()` prints the cap, peak and resident bytes of every arena and heap. Resident bytes are the
   pages written to: a cap is address space, not memory.
 - Native debug builds report tight or fragmented ranges at exit. Run with `POMAR_MEMREPORT=1` for
@@ -42,8 +45,10 @@ marked `#alloc`. Both are pomar code (std/mem.pmr, std/heap.pmr).
   `mut m.put(mut allocator, k, v)` grow a full Array, String or Map first, to twice its capacity (at least 8,
   or 16 for a String). If the buffer is the last allocation of an arena it grows in place. Anywhere else the
   old buffer stays behind in the allocator.
+- `put` gives nothing. `mut m.fetch_put(mut allocator, k, v)` stores the same way and returns the value it replaced,
+  a `?V`. A Map of own values takes only `fetch_put`: the replaced value must be consumed.
 - `try_push`, `try_push_str`, `try_insert_at`, `try_insert_str` and `try_put` never allocate and give false when the container
-  is full. They take plain elements and values only: an `own` element has no `try_` form, so use `push` or `put`.
+  is full. They take plain elements and values only: an `own` element has no `try_` form, so use `push` or `fetch_put`.
 - A Map's `set m[k] = v` panics when a new key finds the Map full.
 
 To find who allocates what and how long it lives, build with `--memtrace`. The program then writes every
@@ -75,7 +80,8 @@ Bindings to C libraries live beside std, in `vendor/`.
 - `vendor/sdl3`: SDL3. `Window` is a window with a 2D renderer, `GlWindow` one with an OpenGL 3.3+ core context
   and the keyboard and mouse state of its last `poll`, and `AudioOut` a mono f32 playback stream.
 - `vendor/gl`: OpenGL 1.0-4.6 core, loaded on the first call. It adds `program(vs, fs)`, buffers, textures, an
-  offscreen `target` and `read_rgb` for headless frames.
+  offscreen `target`, `read_rgb` for headless frames, and `has_context()`, which checks for a current context
+  without failing when no OpenGL library is installed.
 - Also `vendor/raylib` (plus `vendor/raylib/raymath`) and
   `vendor/stb/{image,image_write,truetype,rect_pack,vorbis}`.
 
@@ -88,7 +94,8 @@ it stays inside them.
 
 - Names are small integers, as in GL.
 - `#version 330 core` shaders are rewritten to `#version 300 es` with `highp` precision.
-- `program`, `target` and `read_rgb` work, and `version_at_least` sees 3.0.
+- `program`, `target` and `read_rgb` work, `version_at_least` sees 3.0, and `has_context()` reports whether
+  the canvas has a non-lost WebGL2 context.
 - Every other call (compute, direct state access, `polygon_mode`, buffer mapping, `debug_output`) stops the
   program with a message such as `not available in WebGL2: glDispatchCompute`.
 - GLSL that ES rejects, such as an implicit int to float, comes back as `ShaderFailed`.
@@ -157,10 +164,80 @@ A `thread::WaitGroup` tracks outstanding work.
 
 ## std/base64
 
-`base64::encode(bytes, mut allocator)` returns padded Base64 text.
+`base64::encode(bytes, mut allocator)` gives a `Str` and `base64::decode(text, mut allocator)` gives an
+`Array[u8] | base64::InvalidBase64`. The variants take the same arguments. Here is how each writes `[0xfb, 0xff]`.
 
-`base64::decode(text, mut allocator)` returns the decoded bytes, or `InvalidBase64` when the text is bad. Its
-`offset` field says where the invalid input is. Decoding checks the alphabet, the padding and the discarded bits.
+| RFC 4648 alphabet | With `=` padding | Without padding |
+|---|---|---|
+| Standard (`+`, `/`) | `encode`, `decode` (`+/8=`) | `encode_raw`, `decode_raw` (`+/8`) |
+| URL-safe (`-`, `_`) | `encode_url`, `decode_url` (`-_8=`) | `encode_raw_url`, `decode_raw_url` (`-_8`) |
+
+Each decoder accepts only what its encoder writes. Whitespace, wrong padding and nonzero discarded bits
+fail. `InvalidBase64.offset` points to the bad byte or, if the length is invalid, to the end of the input.
+
+## std/enc
+
+`enc::hex_encode(bytes, mut allocator)` gives a lowercase `Str`, two digits per byte. `hex_encode_upper` writes
+uppercase. `enc::hex_decode(text, mut allocator)` accepts mixed case and returns `Array[u8] | enc::InvalidHex`.
+An odd length gives `offset = text.len()`. Otherwise the offset points to the first non-hex byte.
+Whitespace and a `0x` prefix are errors.
+
+```pmr
+let mut buf = [4]u8(fill = 0)
+let count = enc::hex_encode_into("Hi", &mut buf)
+println(Str.from_bytes(buf.slice(0, count)))   // 4869
+let written = enc::hex_decode_into("4869", &mut buf) orelse return
+println(Str.from_bytes(buf.slice(0, written)))   // Hi
+```
+
+The `_into` forms return the byte count without allocating. A short buffer panics on valid input.
+On `InvalidHex` the buffer may hold the prefix decoded before the error.
+
+## std/crypto
+
+`crypto::sha256(data)` and `crypto::hmac_sha256(key, data)` return `[32]u8`. Only the hex forms allocate:
+`crypto::sha256_hex(mut allocator, data)` and `crypto::hmac_sha256_hex(mut allocator, key, data)` give 64
+lowercase digits. To check a message, pass the full 32-byte tag to `crypto::hmac_sha256_verify(key, data, tag)`.
+Any other length gives false.
+
+```pmr
+let mut digest = crypto::Sha256.new()
+mut digest.update("ab")
+mut digest.update("c")
+assert(crypto::ct_eq(digest.finish(), crypto::sha256("abc")))
+```
+
+`crypto::HmacSha256.new(key)` takes the same `update`, `finish` and `finish_hex(mut allocator)` calls.
+Both let you keep adding bytes after reading the result.
+
+- `crypto::chacha20_block(key, nonce, counter)` gives 64 keystream bytes for a 32-byte key, a 12-byte
+  nonce and a `u32` block counter. `crypto::chacha20_xor(key, nonce, counter, &mut data)` encrypts or
+  decrypts in place and panics before writing if the counter would wrap. Use a unique nonce for each
+  message under a key ([RFC 8439](https://datatracker.ietf.org/doc/html/rfc8439#section-2.4)).
+  ChaCha20 alone provides no authentication.
+- `ct_eq` compares bytes and `ct_eq_str` compares text. When the lengths match, they scan every byte.
+  The compiler gives no timing guarantee. `crypto::wipe(&mut buf)` writes zeros on a best-effort
+  basis. An optimizer may drop the writes, and copies elsewhere remain.
+
+## std/hash
+
+These checksums and hashes allocate nothing.
+
+- `hash::crc32c(data)` uses the Castagnoli polynomial. For gzip's IEEE CRC use `gzip::crc32`. To process chunks, start
+  `hash::crc32c_update(crc, chunk)` at zero and pass each result to the next call.
+- `hash::fnv1a64(data)` works the same way with `hash::fnv1a64_update(previous, chunk)` starting at
+  `hash::FNV1A_OFFSET`.
+- `hash::wyhash(data, seed)` uses wyhash 4.2 for trusted keys. `hash::wyhash_u64(value, seed)` hashes the
+  eight little-endian bytes of `value` without a buffer.
+- `hash::siphash24(data, key0, key1)` and `hash::siphash13(data, key0, key1)` take the two little-endian
+  `u64` halves of a secret key. For chunks use `SipHasher.with_key_24` or `SipHasher.with_key_13`.
+
+```pmr
+let mut hasher = hash::SipHasher.with_key_24(key0, key1)
+mut hasher.write("ab")
+mut hasher.write("c")
+assert(hasher.finish() == hash::siphash24("abc", key0, key1))
+```
 
 ## std/gzip
 
@@ -226,6 +303,49 @@ mut mods.insert(flag)  remove(flag)  toggle(flag)  clear()     // in place; inse
 for flag in mods { }   mods.iter().count()   "${mods}"         // {Shift, Ctrl}; == and Map keys work
 ```
 
+Three maps do what the builtin `Map` does not. Keys and values are plain types, `get` copies a value out, and `for`
+gives key and value. `BTreeMap` and `SecureMap` store with `put` and `fetch_put`, as `Map` does. All have `len`, `is_empty`, `has`, `get_ptr`, `remove`, `clear` and `free`.
+
+- `BTreeMap[K, V]` keeps its keys sorted by `<`, so a key is a number, a `Str` or a type with a pub `op::cmp`. A float
+  key must not be NaN. Every operation on a key is O(log n) whatever the keys are.
+- `SecureMap[K, V]` is a hash map for keys that come from outside. It hashes with SipHash-2-4 under a secret of its
+  own from the OS, so nobody can choose keys that collide. The builtin `Map` and `Set` have no secret. They are
+  faster, and for trusted keys only.
+- `SlotMap[T]` makes the keys itself: `insert` returns a `SlotKey`, which finds nothing once its value is removed,
+  even when the slot is used again. Use a key only with the map that made it.
+
+```
+let mut scores = collections::BTreeMap[Str, int].empty()          // no with_cap: it allocates at the first put
+mut scores.put(mut allocator, "bob", 3)                           // stores, whether the key is new or not
+let old = mut scores.fetch_put(mut allocator, "bob", 4)           // ?int: the value it replaced
+scores.get("bob")  scores.min_key()  scores.max_key()             // ?int, ?Str, ?Str
+for name, score in scores { }   for _, mut score in &mut scores { set *score += 1 }   // in key order
+for name in scores.keys() { }   scores.values()                   // iterators, in key order
+
+let mut headers = collections::SecureMap[Str, Str].with_cap(mut allocator, 16)   // panics if the OS gives no random bytes
+mut headers.put(mut allocator, name, value)
+collections::SecureMap[Str, int].with_seed(mut allocator, 16, 1, 2)   // a fixed secret, the same order each run: for tests
+
+let mut ships = collections::SlotMap[Ship].with_cap(mut allocator, 64)
+let key = mut ships.insert(mut allocator, Ship(health = 10))      // a collections::SlotKey: ==, and a Map key
+if let mut ship = mut ships.get_ptr(key) { set ship.health -= 1 }
+let gone = mut ships.remove(key)                                  // ?Ship; from here on ships.get(key) is none
+```
+
+Numbers, `bool` and `Str` are `SecureMap` keys as they are; a float is not. A key type of your own needs `op::eq` and
+`collections::feed_key`, which feeds each part that `op::eq` compares. A type with only `op::hash` does not compile
+as a key.
+
+`json::encode` and `json::decode` take a `SecureMap[Str, V]` or a `BTreeMap[Str, V]` as a JSON object, also as a struct
+field. A decoded `SecureMap` gets a fresh secret from the OS. All three maps print their live entries with `"${map}"`.
+
+```
+pub #impl(collections::feed_key) fn feed(key: Route, hasher: *mut collections::SipHasher) {
+    collections::feed_key(key.method, mut hasher)
+    collections::feed_key(key.id, mut hasher)
+}
+```
+
 ## std/heap
 
 `std/heap` (`import "std/heap"`) is the allocator for data freed one by one, such as open documents or an
@@ -237,7 +357,7 @@ let mut documents_heap = #alloc heap::Heap.create(64 * mem::MB, name = "document
 let mut documents = mut documents_heap.allocator()
 let path = fmt(&mut documents, "${dir}/${name}")
 path.free(&mut documents)                  // gives the block back; reused by the next allocation that fits
-mut documents_heap.free_all()              // everything at once; the cap stays
+mut documents_heap.free_all()              // everything at once; the cap stays. release = true: its pages go back to the OS
 documents_heap.usage()                     // a mem::Usage: cap, in use, peak, allocations
 ```
 
@@ -354,13 +474,26 @@ re.replace_all(mut allocator, s, "$2=\${k} $$")  regex::quote(mut allocator, s) 
 ## std/json
 
 `std/json` (`import "std/json"`): RFC 8259, strict (JSONTestSuite's y_ files parse, its n_ files do not). It has
-a `Value` tree, a writer that nests with blocks, and automatic `encode` and `decode` for plain structs.
+a `Value` tree, a writer that nests with blocks, a reader that pulls one value at a time, and automatic `encode`
+and `decode` for plain structs.
 
 - Numbers keep their text, so big ids keep every digit.
 - Unescaped strings are slices of the parsed text. Keep the input alive while decoded `Str` fields are in use.
   `String` fields copy the text into the supplied allocator.
-- Parsing returns `BadJson` when the allocator is full. Its diagnostic text needs no allocation.
+- `Value.parse` returns `BadJson` when the allocator is full. Its diagnostic text needs no allocation.
 - Printing a `Value` streams through the output writer with a fixed nesting stack.
+- Both directions stream. `encode` writes into one `json::Writer`. `decode` reads from one `json::Reader`, a
+  position in the text, straight into the type: it builds no `Value` tree, and a member that no field reads costs
+  no memory.
+- `decode` stops at the first thing wrong in the text. A member of the wrong type is reported before a syntax
+  error that comes after it.
+- An `Array` nested 16 levels or less is allocated once, at its exact size. Its items wait in the stack until
+  the closing `]`, so no text is read twice. Past 16 KB of waiting items the rest of the array is counted first,
+  which reads that text once more. A `Map` is always counted first. A deeper `Array` or `Map` grows by doubling.
+- A document too large to hold as text goes out a buffer at a time. `json::Writer.streaming(mut allocator, indent,
+  &mut sink, send)` calls `send(&mut sink, bytes)` for each full buffer, 64 KB unless `buf_cap` says otherwise, and
+  `json::flush(&mut w)` sends the rest and tells whether every send succeeded. A string longer than the buffer
+  leaves in pieces, so the memory is that one buffer whatever the size of the document.
 - Parsing and decoding can retain scratch in the supplied allocator, so use a cycle arena when you discard a
   whole document.
 
@@ -369,22 +502,25 @@ struct Point { x: int, y: int }
 let text = json::encode(mut allocator, Point(x = 1, y = 2))           // {"x":1,"y":2}
 let p = json::decode[Point](mut allocator, text) orelse e { panic(e) } // JsonError = BadJson | Mismatch { path, why }
 let v = json::Value.parse(mut allocator, text) orelse e { panic(e) }        // BadJson { at, why }; MAX_DEPTH nesting
-let x = json::read[int](&v, mut allocator, "x") orelse e { panic(e) }
+let q = json::from_value[Point](&v, mut allocator) orelse e { panic(e) }    // a tree you hold, read into a type
 ```
 
 How structs convert:
 
-- Every declared field, private ones included, becomes an object member, in declaration order.
-- Nested structs, generic structs, `?T`, `Array[T]` and `Map[Str, T]` compose automatically.
-- Missing optional fields become `none`. Missing required fields fail. Unknown keys are ignored. For duplicate
-  keys the last value wins.
+- Every declared field, private ones included, becomes an object member, in declaration order. A `std/` struct with
+  private fields (`SlotMap`, `SlotKey`, `BitSet`) is the exception: it converts only if it defines JSON hooks.
+- Nested structs, generic structs, `?T`, `Array[T]` and `Map[Str, T]` compose automatically. For keys from outside,
+  use `collections::SecureMap[Str, T]` or `collections::BTreeMap[Str, T]` in place of `Map`.
+- The members come in any order. Missing optional fields become `none`. Missing required fields fail. Unknown
+  keys are skipped, checked as JSON only. For duplicate keys the last value wins, and each one must fit the field.
 - Even an empty struct requires an object.
 - Errors name paths such as `users[2].name`.
 - An unsupported field produces a compile-time diagnostic that names it. Pointers, own resources and enums
   need an explicit representation.
 
 Custom `pub` functions in the type's module override either direction independently. Encoding keeps one shared
-mutable writer. Decoding returns the constructed value, with no zero-initialized output allocation:
+mutable writer. Decoding keeps one shared mutable reader and returns the constructed value. A hook reads the value
+the reader is at and leaves the reader after it:
 
 ```pmr
 pub #impl(json::to_json) fn write_json(p: Point, w: *mut json::Writer) {
@@ -393,18 +529,43 @@ pub #impl(json::to_json) fn write_json(p: Point, w: *mut json::Writer) {
         json::field(mut w, "vertical", p.y)
     })
 }
-pub #impl(json::from_json) fn read_point(v: *json::Value, allocator: *mut mem::Allocator) -> Point | json::Mismatch {
-    let x = json::read[int](v, mut allocator, "horizontal") orelse return
-    let y = json::read[int](v, mut allocator, "vertical") orelse return
-    return Point(x = x, y = y)
+pub #impl(json::from_json) fn read_point(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Point | json::JsonError {
+    let mut x: ?int = none
+    let mut y: ?int = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break   // none: the closing }
+        if key == {
+            "horizontal" => set x = some(json::member[int](mut r, mut allocator, key) orelse return)
+            "vertical"   => set y = some(json::member[int](mut r, mut allocator, key) orelse return)
+            else         => json::skip_value(mut r) orelse return
+        }
+    }
+    return Point(x = json::required(x, "horizontal") orelse return, y = json::required(y, "vertical") orelse return)
+}
+pub #impl(json::from_json) fn read_mode(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Mode | json::JsonError {
+    let word = json::from_json[Str](mut r, mut allocator) orelse return             // an enum written as a word
+    return Mode.parse(word) orelse json::Mismatch(path = "", why = "not a mode")
 }
 ```
 
-- `json::from_value[T](&v, mut allocator)` decodes an existing tree.
-- `json::read[T](v, mut allocator, key)` returns the member value and adds the key to any mismatch path.
-- Internally `json::from_json[T](v, mut allocator)` selects the hook by its successful return type. The
-  parameters of a generic hook are inferred from that type.
-- These replace the former output-pointer forms of `json::from_json` and `read`.
+- `json::from_json[T](mut r, mut allocator)` reads one value and selects the hook by its successful return type.
+  The parameters of a generic hook are inferred from that type. The result is `T | json::JsonError`, since any
+  read can meet text that is not JSON.
+- An object: `json::expect_object(mut r, mut allocator)`, then `json::next_key(mut r, mut allocator)` for each
+  member. After a key, read the value or `json::skip_value(mut r)` it. `json::member[T](mut r, mut allocator, key)`
+  reads it and adds the key to any mismatch path. `json::required(found, key)` is the value or the `Mismatch`
+  "missing".
+- An array: `json::expect_array(mut r, mut allocator)`, then `json::next_item(mut r)` before each element, until
+  it gives false. `json::size_hint(r)` counts the items or members still to come, to size an `Array`: call it
+  right after the `expect_` call, or after a whole value.
+- `json::peek(mut r)` is the `json::Kind` of the next value, which stays unread.
+- A hook that needs its members in an order of its own, such as a tag that says how to read the rest, reads that
+  part as a tree: `let v = json::from_json[json::Value](mut r, mut allocator) orelse return`, then `v.get("type")`.
+- `json::from_value[T](&v, mut allocator)` decodes a tree you hold. It writes the tree as text and reads that, so
+  the text stays in the allocator.
+- By hand: `let mut r = json::Reader(text)`, the reads, then `json::finish(&mut r)`, which checks that only
+  whitespace is left. `json::decode` is these three steps.
 
 ```
 v.get("k")  v.at(0)  v.pointer(mut allocator, "/a/0")  -> ?Value      v.len()  v.kind() -> json::Kind (Null Bool Number String Array Object; prints as "array")  v.is_null()
@@ -422,6 +583,32 @@ The library supplies conversions for bool, every number type, `Str`, `String` an
 containers above. Slices and fixed arrays also encode. `finish` panics while an object or array is open.
 Encoding NaN or infinity panics.
 
+## std/toml
+
+`toml::Doc.parse(mut allocator, text)` reads a TOML 1.0 document. `toml::validate(mut allocator, text)`
+checks it and discards the result. Both return `TomlError = BadToml | MemoryFull` on failure.
+`BadToml` gives the reason in `why` and counts `line` and byte column `col` from 1.
+
+```pmr
+let mut writer = toml::Writer(mut allocator)
+mut writer.table(mut allocator, "server")
+mut writer.kv_int_array(mut allocator, "ports", [8080, 8081])
+let doc = toml::Doc.parse(mut allocator, writer.finish()) orelse return
+let root = doc.root()
+if let first = root.path("server.ports.0") { println(first.as_int() orelse 0) }   // 8080
+for key, value in root.members() { println(key, " ", value.len()) }   // server 1
+```
+
+- A `Value` points into its `Doc`. Keep the document in place and the input alive while reading it.
+  Unescaped strings and keys share the input. On a heap, call `doc.free(mut allocator)` when done.
+- `get("a.b")` looks up one literal key. `path("a.b")` walks two keys. In an array, `at(0)` reads the
+  first item. All three return `?Value`. Use `for item in value.items()` for arrays and `members()` for
+  tables, both in input order.
+- `as_str()`, `as_int()`, `as_f64()`, `as_bool()` and `as_datetime()` give `none` on a type mismatch.
+  `as_f64()` also accepts integers. Dates and times keep their original spelling as a `Str`.
+- A `Writer` emits lines in call order. Write root keys before the first `table` or `array_table` header.
+  It leaves duplicate checks to the parser. `finish()` shares the buffer until the next write.
+
 ## std/bin
 
 `std/bin` (`import "std/bin"`, after Go's encoding/binary) reads and writes numbers in bytes.
@@ -435,7 +622,7 @@ Encoding NaN or infinity panics.
 bin::u32le(b, at)  u16 u64 i16 i32 i64 f32 f64, and the be forms     // read at a byte offset
 bin::put_u32le(&mut b, at, x)                                          // overwrite, same set
 bin::append_u32le(&mut b, mut allocator, x)                            // push 4 bytes at the end, as push does
-let u = bin::uvarint(b, at)  // u.value, u.n: bytes used, 0 = cut short, negative = overflow (as Go)
+let u = bin::uvarint(b, at)  // u.value, u.size: bytes used, 0 = cut short, negative = overflow (as Go)
 bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   // LEB128, zigzag for varint
 ```
 
@@ -444,6 +631,12 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `std/core`, `std/str`, `std/array`, `std/map`, `std/string`, `std/mem` and `std/op` are the prelude (guide: Builtins, Str,
 Array and Map; `mem::` and `op::` work with no import). They are in every program and are never imported. A function of your own module may have the same name as
 one of them. Then `str::len(s)` or `array::len(a)` names the prelude one as written.
+
+`let view = #unsafe xs.unchecked()` borrows an array or slice as an `UncheckedSlice[T, ro]` without copying.
+For writes, use `let mut view = #unsafe mut xs.unchecked()` on a writable source to get an `UncheckedSlice[T, mut]`.
+The compiler lowers `view[i]` directly to a buffer access (`N_INDEX`) for reads, writes and addresses.
+Debug builds check bounds at the index expression. `--release` emits no bounds checks for this view.
+Keep the buffer alive and in place. Every index must be in `0..view.len()`. Use `view.as_slice()` for checked reads.
 
 Reading and writing a Map:
 
@@ -466,7 +659,8 @@ Map keys:
 
 A Map of own values:
 
-- Fill it with `set m[k] = own v`. The key must be new, otherwise it panics.
+- Fill it with `set m[k] = own v` (the key must be new, otherwise it panics) or
+  `mut m.fetch_put(mut allocator, k, own v)` (returns any replaced value as `?own V` to consume).
 - Swap a value with `mem::replace(&mut m[k], own v)`.
 - Empty it with `for k, v in consume(own m)`, or with `for k, v in free(own m, mut allocator)`, which also gives
   the tables back.
@@ -475,12 +669,12 @@ A Map of own values:
 
 - `args() -> Array[Str]`
 - `read_file(mut allocator, path) -> Array[u8] | IoError` and `read_text(mut allocator, path) -> Str | IoError`
-- `write_file(path, data: []u8)`
+- `write_file(path, data: []u8) -> Nothing | IoError`
 - `remove_file(path) -> Nothing | FsError`
-- `stat(path) -> FileInfo` with `size` in bytes, `mtime` in seconds since 1970, and `is_dir`
-- `file_size(path) -> int`
-- `file_mtime(path) -> f64`, in seconds since 1970
-- `read_file_at(mut allocator, path, offset, n) -> Array[u8]`, which gives fewer bytes at the end of the file
+- `stat(path) -> FileInfo | IoError` with `size` in bytes, `mtime` in seconds since 1970, and `is_dir`
+- `file_size(path) -> int | IoError`
+- `file_mtime(path) -> f64 | IoError`, in seconds since 1970
+- `read_file_at(mut allocator, path, offset, n) -> Array[u8] | IoError`, which gives fewer bytes at the end of the file
 - `make_dir(path) -> Nothing | DirFailed`, which makes one folder. A folder that already exists is fine.
 - `read_stdin(mut allocator) -> Str`
 - `now() -> f64`, `sleep(s)` and `exit(code)`
@@ -582,8 +776,8 @@ Writing to a peer that has closed gives `NetFailed` instead of killing the progr
 
 The sockets are C code (`std/c/net.c`). A wasm build has no sockets, so there every call fails with
 the reason `no sockets under wasm`. Looking up a name (`getaddrinfo`) and TLS keep memory in the C heap,
-outside any arena, so `dial`, `listen`, `resolve` and the http client are not marked `#alloc`. That is a
-known gap; a FIXME in std/net.pmr says how to close it.
+outside any arena, yet `dial`, `listen`, `resolve` and the http client are not marked `#alloc`. That is a
+known gap; [defaults](defaults.md) says how to keep it to setup.
 
 ```
 let own c = net::Conn.dial(mut allocator, "example.com", 80) orelse return   // a name or an address, IPv4 or IPv6
@@ -997,6 +1191,11 @@ spin.rotate(v)  a * b  conjugate(q)  normalize(q)  slerp(a, b, 0.5)       // a *
 `math32::PI` and `math32::EPSILON_F32`. Import `std/rand`, `std/math` or `std/math32` as needed. The Array and
 Map helpers are in the prelude and are called on the value.
 
+`math::rotl32`, `rotr32`, `rotl64` and `rotr64` rotate by a count modulo the word width. Negative counts
+reverse direction. `bswap16`, `bswap32` and `bswap64` reverse byte order. `reverse_bits32` and
+`reverse_bits64` reverse all the bits. `saturating_add_int`, `saturating_sub_int` and `saturating_mul_int`
+clamp to the type's limits, as do the `_i32`, `_u32` and `_u64` forms.
+
 ```
 let mut r = rand::Rng(42)          // seeded xoshiro256**, no global state; same seed, same numbers everywhere
 rand::intn(&mut r, 10)  rand::range(&mut r, lo, hi)   // 0..n and lo..hi, no modulo bias; n <= 0 panics
@@ -1020,9 +1219,9 @@ for key in m.keys() { }  for value in m.values() { } // iterators, no allocation
 m.keys().into_array(mut allocator)  m.values().into_array(mut allocator) // retained Arrays in unsorted order
 ```
 
-Generic functions are checked per element type. The ones that use `==` and `<` work for numbers, but not for
-`Str` or structs; use the `_where` and `_by` forms there. `E` is a type name, so Euler's number is
-`math::EULER`.
+Generic functions are checked per element type. The ones that use `==` and `<` work for numbers, `Str`, and
+types with `op::eq` or `op::cmp`; for other structs or custom orderings, use the `_where` and `_by` forms.
+`E` is a type name, so Euler's number is `math::EULER`.
 
 ## std/os: folders and files
 
@@ -1035,12 +1234,12 @@ os::exists(p)  os::is_dir(p)  os::is_file(p)    // links followed
 os::rename(a, b)  os::remove_dir(p) (empty)  os::remove_all(mut allocator, p) (a tree, nothing there is fine, links not followed)
 os::make_dir_all(p) -> Nothing | DirFailed     os::append_file(p, bytes)  os::copy_file(mut allocator, src, dst)
 os::file_mode(p) -> int | FsError  os::chmod(p, 0o755) -> Nothing | FsError   // mode & 0o7777, link followed; Windows: 0o444 or 0o666 (+0o111 a folder), chmod only the owner write bit; wasm: 0o644, chmod fails
-os::cwd(mut allocator) -> Str | FsError  os::abs_path(mut allocator, p) -> Str | FsError  os::chdir(p)  os::executable(mut allocator) -> Str | FsError  os::temp_dir(mut allocator) -> Str  os::home_dir(mut allocator) -> ?Str  os::getenv(mut allocator, name) -> ?Str  os::setenv(name, v) -> Nothing | FsError
+os::cwd(mut allocator) -> Str | FsError  os::abs_path(mut allocator, p) -> Str | FsError  os::chdir(p)  os::executable(mut allocator) -> Str | FsError  os::temp_dir(mut allocator) -> Str  os::home_dir(mut allocator) -> ?Str  os::getenv(mut allocator, name) -> ?Str  #alloc os::setenv(name, v) -> Nothing | FsError
 os::is_terminal(fd) -> bool                     // 0 stdin, 1 stdout, 2 stderr; on Windows also turns on ANSI colors
 let own f = os::File.open(p) orelse return   // File is own: os::close(own f) on every path, also the early returns
 os::File.create(p)  os::File.open_append(p)                 // write (truncate), write at the end
-os::read(&mut f, &mut buf) -> int | FsError   // buf: []mut u8, an Array, a [N]u8 or a slice; up to len(buf) bytes, nothing grows; 0 is the end
-os::read_all(&mut f, mut allocator)   os::write(&mut f, data)       // data: []u8, a Str, a String, an Array[u8], a [N]u8 or a slice
+os::read(&mut f, &mut buf) -> int | OpFailed   // buf: []mut u8, an Array, a [N]u8 or a slice; up to len(buf) bytes, nothing grows; 0 is the end
+os::read_all(&mut f, mut allocator) -> Array[u8] | OpFailed   os::write(&mut f, data) -> Nothing | FsError       // data: []u8, a Str, a String, an Array[u8], a [N]u8 or a slice
 os::seek(&mut f, off, os::Whence.Start | Current | End) -> int   os::tell(&f)  os::size(&f)   // int | FsError: a pipe cannot tell
 os::close(own f) -> bool                             // false when closing failed (a write that did not land)
 for line in os::lines(&mut f, mut allocator) { }                    // no \n or \r\n; valid inside the block only; panics on a read error
@@ -1060,8 +1259,8 @@ because the descriptor cannot be made non-blocking: `fcntl` is variadic, so no e
 and keeps the rest for the next turn, so it never waits on a child that is itself waiting to be read.
 
 The functions that make a file or a folder take `mode = os::Mode.X`, the permissions it is made with:
-`File.create`, `File.create_new`, `File.open_append`, `write_file`, `append_file`, `make_dir` and
-`make_dir_all`. It sets the bits in the same call that makes the file, like the third argument of Go's
+`File.create`, `File.create_new`, `File.open_append`, `write_file`, `write_file_atomic`, `append_file`,
+`make_dir` and `make_dir_all`. It sets the bits in the same call that makes the file, like the third argument of Go's
 `os.OpenFile`, so there is no moment when the file has wider permissions.
 
 ```
@@ -1080,6 +1279,31 @@ let own lock = os::File.create_new(path, mode = os::Mode.Private) orelse return
 - On Windows only the owner's write bit counts: without it the file is read-only. Folders ignore the mode.
 - Under wasm the mode is ignored.
 
+`write_file_atomic` replaces a file in one step: a reader sees the old file or all of the new one. It writes a new
+file in the same folder, syncs it and renames it over `path`. A failure is a `WriteFailed` and leaves `path` as it was.
+
+```
+os::write_file_atomic(mut allocator, path, bytes) orelse return                              // Nothing | os::IoError
+os::write_file_atomic(mut allocator, path, bytes, mode = os::Mode.Private) orelse return
+```
+
+- The new file gets the permissions of `mode`, less the umask on Unix, whatever the old file had. To replace a
+  private file, pass `Mode.Private`: the default makes it `0o644`. A link at `path` is replaced, not followed.
+- The folder is not synced, so after a power loss `path` can still hold the old file. On macOS the sync is `fsync`,
+  not `F_FULLFSYNC`, so the drive may still hold the data in its cache. Under wasm there is no sync.
+- On Windows a read-only file at `path` cannot be replaced.
+
+A `TempDir` is a new folder with a random name, which only this user can enter on Unix. It is own: every path ends it
+with `remove`, which deletes the tree, or `keep`, which leaves it and returns its path.
+
+```
+let own dir = os::TempDir.create(mut allocator, prefix = "build-") orelse return   // own TempDir | FsError; parent = some(folder)
+let out = dir.join(mut allocator, "out.txt")                  // a path inside it; dir.path() is the folder
+os::remove(own dir, mut allocator) orelse return              // Nothing | FsError; or let kept = os::keep(own dir)
+```
+
+The defaults are `prefix = "pomar-"` and the system's temp folder. The allocator must outlive the `TempDir`.
+
 In a browser, files are an in-memory map.
 
 - A folder must exist before a file goes in it (`make_dir`).
@@ -1087,6 +1311,42 @@ In a browser, files are an in-memory map.
 - `getenv` sees only what `setenv` set.
 - `cwd` starts at `/`.
 - Under wasm a `File` is held by the host, and its writes reach the file when it is closed.
+
+## std/prop
+
+`std/prop` (`import "std/prop"`, in a `_test` file): property tests. `prop::check` runs a body on many generated
+inputs. The body draws its input from a `Tape` of random bytes and gives whether the property holds.
+
+```
+#alloc fn test_sort() {
+    let mut arena = #alloc mem::Arena.create(mem::MB)
+    prop::check(&mut arena, { mut tape, mut scratch =>          // scratch is emptied after every run
+        let mut data = mut tape.bytes(mut scratch, 20)
+        let before   = data.len()
+        mut data.sort()
+        data.is_sorted() and data.len() == before
+    })
+}
+```
+
+On a failure it shrinks the tape and panics with the shortest one it found, as hex. Pin that input with
+`prop::replay(&mut arena, "0a1f", { mut tape, mut scratch => ... })`, with the same body.
+
+```
+mut tape.next_u8()  next_u64()  next_bool()  pick(limit)  range(low, high)       // 0..limit, low..high: the end is not included
+mut tape.bytes(mut scratch, max_len)  ascii(mut scratch, max_len)  utf8(mut scratch, max_len)   // up to max_len bytes
+prop::check(&mut arena, seed = 7, trials = 50, max_bytes = 64, { ... })          // the defaults: 1, 200, 256
+let failure = prop::try_check(&mut arena, { ... })                               // ?prop::Failure: seed, trial, shrink_steps, replay_hex
+let tape = prop::Tape.from_hex(mut allocator, "0a1f") orelse return              // Tape | BadReplay; to_hex writes it, used counts bytes read
+```
+
+- Every draw maps zero bytes to its simplest value, and a tape that has run out reads as zeros. So shrinking needs
+  nothing from the body. The body must depend on its tape alone.
+- The same seed makes the same tapes on every OS. Changing a body's draws changes what an old tape means.
+- **A panic or a failed `assert` in the body ends the test at once:** nothing is shrunk and no tape is printed. Give
+  `false` instead.
+- `return` in the body leaves the function around it and skips the check. Put a body that needs it in its own function.
+- Tests must be fast: lower `trials` for a slow body. Shrinking tries at most `prop::MAX_SHRINK_STEPS` (1000) tapes.
 
 ## std/path
 

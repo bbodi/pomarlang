@@ -1,0 +1,177 @@
+// A folder of its own for one test.
+fn TempDir.scratch(allocator: *mut mem::Allocator) -> own TempDir {
+    return TempDir.create(mut allocator, prefix = "os-test-") orelse panic("cannot make a temporary folder")
+}
+
+fn drop(dir: own TempDir, allocator: *mut mem::Allocator) {
+    remove(own dir, mut allocator) orelse panic("cannot delete the temporary folder")
+}
+
+fn entry_count(allocator: *mut mem::Allocator, folder: Str) -> int {
+    let entries = read_dir(mut allocator, folder) orelse panic("cannot list ", folder)
+    return entries.len()
+}
+
+fn text_of(allocator: *mut mem::Allocator, file_path: Str) -> Str {
+    return read_text(mut allocator, file_path) orelse panic("cannot read ", file_path)
+}
+
+fn write_fails(allocator: *mut mem::Allocator, file_path: Str) -> bool {
+    if let _ = write_file_atomic(mut allocator, file_path, "new") {
+        return false
+    } else err {
+        if err as WriteFailed then return err.path == file_path
+        return false
+    }
+}
+
+#alloc fn test_write_file_atomic_creates_and_replaces() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    let file_path = dir.join(&mut memory, "a.txt")
+    write_file_atomic(&mut memory, file_path, "first, and longer") orelse panic("create failed")
+    assert(text_of(&mut memory, file_path) == "first, and longer")
+    write_file_atomic(&mut memory, file_path, "second") orelse panic("replace failed")
+    assert(text_of(&mut memory, file_path) == "second")
+    write_file_atomic(&mut memory, file_path, "") orelse panic("empty data failed")
+    assert(is_file(file_path))
+    assert(text_of(&mut memory, file_path) == "")
+    assert(entry_count(&mut memory, dir.path()) == 1)
+    drop(own dir, &mut memory)
+}
+
+// Each test has its own process, so the working folder can change.
+#alloc fn test_write_file_atomic_relative_paths() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let start = cwd(&mut memory) orelse panic("no working folder")
+    let own dir = TempDir.scratch(&mut memory)
+    make_dir(dir.join(&mut memory, "sub"))                     orelse panic("make_dir failed")
+    chdir(dir.path())                                          orelse panic("chdir failed")
+    write_file_atomic(&mut memory, "bare.txt", "bare")         orelse panic("no separator failed")
+    write_file_atomic(&mut memory, "sub/nested.txt", "nested") orelse panic("nested failed")
+    chdir(start)                                               orelse panic("chdir back failed")
+    assert(text_of(&mut memory, dir.join(&mut memory, "bare.txt")) == "bare")
+    assert(text_of(&mut memory, dir.join(&mut memory, "sub/nested.txt")) == "nested")
+    assert(entry_count(&mut memory, dir.path()) == 2)
+    assert(entry_count(&mut memory, dir.join(&mut memory, "sub")) == 1)
+    drop(own dir, &mut memory)
+}
+
+#alloc fn test_write_file_atomic_failure_leaves_nothing() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    assert(write_fails(&mut memory, ""))
+    assert(write_fails(&mut memory, "/"))
+    assert(write_fails(&mut memory, fmt(&mut memory, dir.path(), "/")))
+    assert(write_fails(&mut memory, dir.join(&mut memory, "a\0b")))
+    assert(write_fails(&mut memory, dir.join(&mut memory, "missing/a.txt")))
+    assert(entry_count(&mut memory, dir.path()) == 0)
+    // a folder at the path: everything works up to the rename
+    let taken = dir.join(&mut memory, "taken")
+    make_dir(taken) orelse panic("make_dir failed")
+    assert(write_fails(&mut memory, taken))
+    assert(is_dir(taken))
+    assert(entry_count(&mut memory, dir.path()) == 1)
+    drop(own dir, &mut memory)
+}
+
+#alloc fn test_write_file_atomic_overlong_path_leaves_nothing() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    let start = cwd(&mut memory) orelse panic("no working folder")
+    assert(write_fails(&mut memory, dir.join(&mut memory, "a".repeat(&mut memory, 4096))))
+    // a bare name has its new file in the working folder, whose path is short
+    chdir(dir.path()) orelse panic("chdir failed")
+    assert(write_fails(&mut memory, "a".repeat(&mut memory, 4096)))
+    // the path fits, and the new file's longer one does not
+    let folder = fmt(&mut memory, dir.path(), "/", "a".repeat(&mut memory, 4090 - dir.path().len()), "/b")
+    assert(folder.len() < 4096)
+    assert(write_fails(&mut memory, folder))
+    chdir(start) orelse panic("chdir back failed")
+    assert(entry_count(&mut memory, dir.path()) == 0)
+    drop(own dir, &mut memory)
+}
+
+#alloc fn test_temp_dir_remove_deletes_the_tree() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.create(&mut memory) orelse panic("create failed")
+    let folder = dir.path()
+    assert(is_dir(folder))
+    assert(filepath::base(folder).starts_with("pomar-"))
+    make_dir(dir.join(&mut memory, "sub"))              orelse panic("make_dir failed")
+    write_file(dir.join(&mut memory, "a.txt"), "a")     orelse panic("write failed")
+    write_file(dir.join(&mut memory, "sub/b.txt"), "b") orelse panic("write failed")
+    remove(own dir, &mut memory)                        orelse panic("remove failed")
+    assert(not exists(folder))
+}
+
+#alloc fn test_temp_dir_keep_leaves_the_folder() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    write_file(dir.join(&mut memory, "a.txt"), "a") orelse panic("write failed")
+    let kept = keep(own dir)
+    assert(text_of(&mut memory, filepath::join(&mut memory, kept, "a.txt")) == "a")
+    remove_all(&mut memory, kept) orelse panic("remove_all failed")
+}
+
+#alloc fn test_temp_dir_parent_and_prefix() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own outer  = TempDir.scratch(&mut memory)
+    let own first  = TempDir.create(&mut memory, prefix = "in-", parent = some(outer.path())) orelse panic("first failed")
+    let own second = TempDir.create(&mut memory, prefix = "in-", parent = some(outer.path())) orelse panic("second failed")
+    assert(first.path() != second.path())
+    assert(filepath::dir(&mut memory, first.path()) == outer.path())
+    assert(filepath::base(first.path()).starts_with("in-"))
+    assert(entry_count(&mut memory, outer.path()) == 2)
+    remove(own first, &mut memory) orelse panic("remove failed")
+    assert(is_dir(second.path()))
+    drop(own second, &mut memory)
+    drop(own outer, &mut memory)
+}
+
+fn create_fails(allocator: *mut mem::Allocator, prefix: Str, parent: Str) -> bool {
+    if let dir = TempDir.create(mut allocator, prefix = prefix, parent = some(parent)) {
+        drop(own dir, mut allocator)
+        return false
+    } else err {
+        return err as DirFailed
+    }
+}
+
+#alloc fn test_temp_dir_errors() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    assert(create_fails(&mut memory, "x-", ""))
+    assert(create_fails(&mut memory, "x-", dir.join(&mut memory, "missing")))
+    assert(create_fails(&mut memory, "../x-", dir.path()))
+    assert(create_fails(&mut memory, "a\0b", dir.path()))
+    assert(create_fails(&mut memory, "x-", dir.join(&mut memory, "a\0b")))
+    assert(create_fails(&mut memory, "a".repeat(&mut memory, 4096), dir.path()))
+    assert(entry_count(&mut memory, dir.path()) == 0)
+    // Empty prefix is allowed, and remove succeeds when the folder is already gone.
+    let own bare = TempDir.create(&mut memory, prefix = "", parent = some(dir.path())) orelse panic("empty prefix failed")
+    assert(is_dir(bare.path()))
+    remove_all(&mut memory, bare.path()) orelse panic("pre-remove failed")
+    remove(own bare, &mut memory)        orelse panic("remove of gone folder failed")
+    assert(entry_count(&mut memory, dir.path()) == 0)
+    drop(own dir, &mut memory)
+}
+
+// What keeps TempDir.create from taking over a folder that somebody else made.
+#alloc fn test_create_dir_refuses_what_exists() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    let folder = dir.join(&mut memory, "one")
+    assert(create_dir(folder, 0o700))
+    assert(not create_dir(folder, 0o700))
+    drop(own dir, &mut memory)
+}

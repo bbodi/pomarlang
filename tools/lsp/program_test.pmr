@@ -7,18 +7,18 @@ import "../pomarc/pomarc"
     let first  = """{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr","text":"fn first() {}"}}}"""
     let second = """{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///pomar-review/second.pmr","text":"fn second() {}"}}}"""
     let edit   = """{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr"},"contentChanges":[{"text":"fn first() { missing() }"}]}}"""
-    handle(&mut memory, &mut memory, &mut server, first)
-    handle(&mut memory, &mut memory, &mut server, second)
-    handle(&mut memory, &mut memory, &mut server, edit)
+    let _ = handle(&mut memory, &mut memory, &mut server, first)
+    let _ = handle(&mut memory, &mut memory, &mut server, second)
+    let _ = handle(&mut memory, &mut memory, &mut server, edit)
     let answers = idle(&mut memory, &mut server)
     assert(answers.len() == 2)
     assert(answers.contains_where({ answer => answer.contains("first.pmr") and answer.contains("missing") }))
     assert(answers.contains_where({ answer => answer.contains("second.pmr") }))
     assert(idle(&mut memory, &mut server).is_empty())
-    handle(&mut memory, &mut memory, &mut server, edit)
+    let _ = handle(&mut memory, &mut memory, &mut server, edit)
     assert(idle(&mut memory, &mut server).is_empty())
     let undo = """{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///pomar-review/first.pmr"},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":" "},{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"text":""}]}}"""
-    handle(&mut memory, &mut memory, &mut server, undo)
+    let _ = handle(&mut memory, &mut memory, &mut server, undo)
     assert(idle(&mut memory, &mut server).is_empty())
     pomarc::overlay_drop("/pomar-review/first.pmr")
     pomarc::overlay_drop("/pomar-review/second.pmr")

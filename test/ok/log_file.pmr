@@ -22,7 +22,7 @@ fn work(id: int) -> int {
     mut path_arena.free_all()
     let own threads = Array[own thread::Thread[int]].with_cap(&mut memory, 8)
     for k in 0..8 { push(&mut threads, &mut memory, own #alloc thread::spawn(work, k)) }
-    for worker in consume(own threads) { thread::join(own worker) }
+    for worker in consume(own threads) { let _ = thread::join(own worker) }
     log::to_stderr()
     log::info("back on stderr")
     let text = Str.from_bytes(os::read_file(&mut memory, path) orelse { panic("no log file") })

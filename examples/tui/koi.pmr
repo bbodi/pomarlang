@@ -168,7 +168,7 @@ fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mu
     if area.h < 2 then return false
     let state = if pond.paused then "paused · " else ""
     let line  = fmt(mut allocator, "${state}${pond.pellets.len()} pellets")
-    tui::put(mut frame, area.w - str_width(line) - 1, area.h - 1, line, style = theme::colored(theme::dim()))
+    let _ = tui::put(mut frame, area.w - str_width(line) - 1, area.h - 1, line, style = theme::colored(theme::dim()))
     let keys = [
         "click",
         "feed",
@@ -181,7 +181,7 @@ fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mu
         "q",
         "quit",
     ]
-    help(
+    let _ = help(
         mut frame,
         Rect(x = 1, y = area.h - 1, w = area.w - str_width(line) - 3, h = 1),
         keys,
@@ -256,7 +256,7 @@ fn drop_food(session: *mut mem::Allocator, pond: *mut Pond, x: f64, y: f64) {
         let angle = random(mut pond) * math::PI * 2.0
         let reach = if i == 0 then 0.0 else 3.0 + (random(mut pond) * 9.0)
         if pond.pellets.len() >= PELLETS_MAX {
-            mut pond.pellets.remove_at(0)
+            let _ = mut pond.pellets.remove_at(0)
         }
         let pellet = Pellet(
             x    = x + (cos(angle) * reach),
@@ -274,11 +274,11 @@ fn add_ring(session: *mut mem::Allocator, pond: *mut Pond, ring: Ring) {
     while i > 0 {
         set i -= 1
         if (pond.now - pond.rings[i].born) > RING_LIFE {
-            mut pond.rings.swap_remove(i)
+            let _ = mut pond.rings.swap_remove(i)
         }
     }
     if pond.rings.len() >= RINGS_MAX {
-        mut pond.rings.remove_at(0)
+        let _ = mut pond.rings.remove_at(0)
     }
     mut pond.rings.push(mut session, ring)
 }
@@ -297,7 +297,7 @@ fn swim(session: *mut mem::Allocator, pond: *mut Pond, dt: f64) {
             set want.x += ((pellet.x - koi.x) / (near + 0.01)) * 2.2
             set want.y += ((pellet.y - koi.y) / (near + 0.01)) * 2.2
             if near < (8.0 * pond.size) {
-                mut pond.pellets.remove_at(food)
+                let _ = mut pond.pellets.remove_at(food)
                 set pond.fish[k].fed = pond.now
                 eaten(mut session, mut pond, pellet)
             }

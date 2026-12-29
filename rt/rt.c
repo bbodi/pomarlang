@@ -233,20 +233,24 @@ static void plat_commit(u8 *base, u8 **have, u8 *end, size_t cap) {
 	if (!VirtualAlloc(c, (size_t)(base + want - c), MEM_COMMIT, PAGE_READWRITE)) { fprintf(stderr, "out of memory\n"); exit(1); }
 	*have = base + want;
 }
-/* used is from the start of a span: big blocks are decommitted, which zeroes them */
-static void plat_release(u8 *base, size_t used, u8 **have) {
-	if (used > ((size_t)64 << 20) && *have) { VirtualFree(base, (size_t)(*have - base), MEM_DECOMMIT); *have = 0; }
-	else memset(base, 0, used);
-}
+static size_t plat_page_size(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (size_t)si.dwPageSize; }
+/* gives the pages of [lo, hi), all committed, back to the OS; 0 when it refuses. They need a plat_commit before reuse */
+static int plat_release_pages(u8 *lo, u8 *hi) { return VirtualFree(lo, (size_t)(hi - lo), MEM_DECOMMIT) != 0; }
 #else
 static void *plat_reserve(size_t n) { return mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
 #define RESERVE_FAILED MAP_FAILED
 static void plat_commit(u8 *base, u8 **have, u8 *end, size_t cap) { (void)base; (void)have; (void)end; (void)cap; }
-/* keep the memory zero for the next block, and give big blocks back to the OS */
-static void plat_release(u8 *base, size_t used, u8 **have) {
-	(void)have;
-	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
-	else memset(base, 0, used);
+static size_t plat_page_size(void) { return (size_t)sysconf(_SC_PAGESIZE); }
+/* gives the pages of [lo, hi) back to the OS; 0 when it refuses. They stay usable. On Linux they read as zero
+ * from then on; macOS may keep the old bytes until it needs the page */
+static int plat_release_pages(u8 *lo, u8 *hi) {
+#if defined(__APPLE__) && defined(MADV_FREE_REUSABLE)
+	return madvise(lo, (size_t)(hi - lo), MADV_FREE_REUSABLE) == 0;
+#elif defined(__APPLE__)
+	return madvise(lo, (size_t)(hi - lo), MADV_FREE) == 0;
+#else
+	return madvise(lo, (size_t)(hi - lo), MADV_DONTNEED) == 0;
+#endif
 }
 #endif
 /* the lowest address of the calling thread's stack, 0 where the system does not say */

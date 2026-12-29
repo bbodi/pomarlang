@@ -1,0 +1,305 @@
+// Checksums and hashes that are not cryptographic: CRC-32C, FNV-1a, wyhash and SipHash, with no allocation.
+// A result depends only on the bytes and the key or seed, so it is the same on every OS, CPU and build.
+// CRC-32C and FNV-1a find accidental changes. wyhash is the fast hash for trusted keys. SipHash under a key that
+// stays secret is the one for keys an attacker chooses. None of them is a signature or a password hash.
+
+import "std/bin"
+import "std/math"
+
+// A streaming SipHash (Aumasson and Bernstein): a 64-bit hash under a secret key of 128 bits, key0 and key1.
+// Without the key nobody can find inputs that collide. Bytes may come in any number of writes: only their order counts.
+// with_key_24 makes SipHash-2-4, the original and more conservative one; with_key_13 makes SipHash-1-3, which is
+// faster and is what the hash tables of Rust and Python use.
+pub struct SipHasher {
+    v0:              u64,
+    v1:              u64,
+    v2:              u64,
+    v3:              u64,
+    tail:            u64,   // the bytes that do not fill a word yet, first byte lowest
+    length:          u64,   // all bytes so far, modulo 2^64
+    compress_rounds: int,   // the rounds for each word of input: the c of SipHash-c-d
+    finish_rounds:   int,   // the rounds at the end: the d of SipHash-c-d
+}
+
+// An unsigned 128-bit integer as two words.
+struct Wide { low: u64, high: u64 }
+
+// ---- CRC-32C ----
+
+// The CRC-32C of each byte value: the Castagnoli polynomial 0x1edc6f41, reflected to 0x82f63b78.
+let CRC32C_TABLE: [256]u32 = [
+    0x00000000, 0xf26b8303, 0xe13b70f7, 0x1350f3f4, 0xc79a971f, 0x35f1141c, 0x26a1e7e8, 0xd4ca64eb,
+    0x8ad958cf, 0x78b2dbcc, 0x6be22838, 0x9989ab3b, 0x4d43cfd0, 0xbf284cd3, 0xac78bf27, 0x5e133c24,
+    0x105ec76f, 0xe235446c, 0xf165b798, 0x030e349b, 0xd7c45070, 0x25afd373, 0x36ff2087, 0xc494a384,
+    0x9a879fa0, 0x68ec1ca3, 0x7bbcef57, 0x89d76c54, 0x5d1d08bf, 0xaf768bbc, 0xbc267848, 0x4e4dfb4b,
+    0x20bd8ede, 0xd2d60ddd, 0xc186fe29, 0x33ed7d2a, 0xe72719c1, 0x154c9ac2, 0x061c6936, 0xf477ea35,
+    0xaa64d611, 0x580f5512, 0x4b5fa6e6, 0xb93425e5, 0x6dfe410e, 0x9f95c20d, 0x8cc531f9, 0x7eaeb2fa,
+    0x30e349b1, 0xc288cab2, 0xd1d83946, 0x23b3ba45, 0xf779deae, 0x05125dad, 0x1642ae59, 0xe4292d5a,
+    0xba3a117e, 0x4851927d, 0x5b016189, 0xa96ae28a, 0x7da08661, 0x8fcb0562, 0x9c9bf696, 0x6ef07595,
+    0x417b1dbc, 0xb3109ebf, 0xa0406d4b, 0x522bee48, 0x86e18aa3, 0x748a09a0, 0x67dafa54, 0x95b17957,
+    0xcba24573, 0x39c9c670, 0x2a993584, 0xd8f2b687, 0x0c38d26c, 0xfe53516f, 0xed03a29b, 0x1f682198,
+    0x5125dad3, 0xa34e59d0, 0xb01eaa24, 0x42752927, 0x96bf4dcc, 0x64d4cecf, 0x77843d3b, 0x85efbe38,
+    0xdbfc821c, 0x2997011f, 0x3ac7f2eb, 0xc8ac71e8, 0x1c661503, 0xee0d9600, 0xfd5d65f4, 0x0f36e6f7,
+    0x61c69362, 0x93ad1061, 0x80fde395, 0x72966096, 0xa65c047d, 0x5437877e, 0x4767748a, 0xb50cf789,
+    0xeb1fcbad, 0x197448ae, 0x0a24bb5a, 0xf84f3859, 0x2c855cb2, 0xdeeedfb1, 0xcdbe2c45, 0x3fd5af46,
+    0x7198540d, 0x83f3d70e, 0x90a324fa, 0x62c8a7f9, 0xb602c312, 0x44694011, 0x5739b3e5, 0xa55230e6,
+    0xfb410cc2, 0x092a8fc1, 0x1a7a7c35, 0xe811ff36, 0x3cdb9bdd, 0xceb018de, 0xdde0eb2a, 0x2f8b6829,
+    0x82f63b78, 0x709db87b, 0x63cd4b8f, 0x91a6c88c, 0x456cac67, 0xb7072f64, 0xa457dc90, 0x563c5f93,
+    0x082f63b7, 0xfa44e0b4, 0xe9141340, 0x1b7f9043, 0xcfb5f4a8, 0x3dde77ab, 0x2e8e845f, 0xdce5075c,
+    0x92a8fc17, 0x60c37f14, 0x73938ce0, 0x81f80fe3, 0x55326b08, 0xa759e80b, 0xb4091bff, 0x466298fc,
+    0x1871a4d8, 0xea1a27db, 0xf94ad42f, 0x0b21572c, 0xdfeb33c7, 0x2d80b0c4, 0x3ed04330, 0xccbbc033,
+    0xa24bb5a6, 0x502036a5, 0x4370c551, 0xb11b4652, 0x65d122b9, 0x97baa1ba, 0x84ea524e, 0x7681d14d,
+    0x2892ed69, 0xdaf96e6a, 0xc9a99d9e, 0x3bc21e9d, 0xef087a76, 0x1d63f975, 0x0e330a81, 0xfc588982,
+    0xb21572c9, 0x407ef1ca, 0x532e023e, 0xa145813d, 0x758fe5d6, 0x87e466d5, 0x94b49521, 0x66df1622,
+    0x38cc2a06, 0xcaa7a905, 0xd9f75af1, 0x2b9cd9f2, 0xff56bd19, 0x0d3d3e1a, 0x1e6dcdee, 0xec064eed,
+    0xc38d26c4, 0x31e6a5c7, 0x22b65633, 0xd0ddd530, 0x0417b1db, 0xf67c32d8, 0xe52cc12c, 0x1747422f,
+    0x49547e0b, 0xbb3ffd08, 0xa86f0efc, 0x5a048dff, 0x8ecee914, 0x7ca56a17, 0x6ff599e3, 0x9d9e1ae0,
+    0xd3d3e1ab, 0x21b862a8, 0x32e8915c, 0xc083125f, 0x144976b4, 0xe622f5b7, 0xf5720643, 0x07198540,
+    0x590ab964, 0xab613a67, 0xb831c993, 0x4a5a4a90, 0x9e902e7b, 0x6cfbad78, 0x7fab5e8c, 0x8dc0dd8f,
+    0xe330a81a, 0x115b2b19, 0x020bd8ed, 0xf0605bee, 0x24aa3f05, 0xd6c1bc06, 0xc5914ff2, 0x37faccf1,
+    0x69e9f0d5, 0x9b8273d6, 0x88d28022, 0x7ab90321, 0xae7367ca, 0x5c18e4c9, 0x4f48173d, 0xbd23943e,
+    0xf36e6f75, 0x0105ec76, 0x12551f82, 0xe03e9c81, 0x34f4f86a, 0xc69f7b69, 0xd5cf889d, 0x27a40b9e,
+    0x79b737ba, 0x8bdcb4b9, 0x988c474d, 0x6ae7c44e, 0xbe2da0a5, 0x4c4623a6, 0x5f16d052, 0xad7d5351,
+]
+
+// The CRC-32C (Castagnoli) of data, as iSCSI (RFC 3720), ext4 and the crc32 instruction of SSE4.2 compute it.
+// It is another checksum than gzip's CRC32, which is gzip::crc32.
+// cost: O(n), no allocation
+pub fn crc32c(data: []u8) -> u32 { return crc32c_update(0, data) }
+
+// Continues crc, the CRC-32C of the bytes before data, over data.
+// crc32c_update(crc32c(a), b) is the CRC-32C of a then b.
+// cost: O(n), no allocation
+pub fn crc32c_update(crc: u32, data: []u8) -> u32 {
+    let mut state = ~crc
+    for byte in data {
+        set state = CRC32C_TABLE[int((state ^ u32(byte)) & 0xff)] ^ (state >> 8)
+    }
+    return ~state
+}
+
+// ---- FNV-1a ----
+
+// The 64-bit FNV offset basis: the FNV-1a hash of no bytes, and the hash that fnv1a64_update starts from.
+pub let FNV1A_OFFSET: u64 = 0xcbf29ce484222325
+
+// The 64-bit FNV prime.
+let FNV1A_PRIME: u64 = 0x100000001b3
+
+// The 64-bit FNV-1a hash of data (Fowler, Noll and Vo): simple, and good for short keys.
+// Its collisions are easy to compute, so it is for trusted keys only.
+// cost: O(n), no allocation
+pub fn fnv1a64(data: []u8) -> u64 { return fnv1a64_update(FNV1A_OFFSET, data) }
+
+// Continues hash, the FNV-1a hash of the bytes before data, over data.
+// fnv1a64_update(fnv1a64(a), b) is the hash of a then b.
+// cost: O(n), no allocation
+pub fn fnv1a64_update(hash: u64, data: []u8) -> u64 {
+    let mut state = hash
+    for byte in data {
+        set state = wrapping_mul(state ^ u64(byte), FNV1A_PRIME)
+    }
+    return state
+}
+
+// ---- wyhash ----
+
+// The default secret of wyhash final version 4.2: its _wyp.
+let WY_SECRET0: u64 = 0x2d358dccaa6c78a5
+let WY_SECRET1: u64 = 0x8bb84b93962eacc9
+let WY_SECRET2: u64 = 0x4b33a62ed433d4a3
+let WY_SECRET3: u64 = 0x4d5a2da51de1aa47
+
+let LOW32: u64 = 0xffffffff
+
+// The wyhash of data under seed (Wang Yi, final version 4.2 with its default secret), as the reference
+// wyhash(data, len, seed, _wyp) computes it. It is a fast hash for tables of trusted keys.
+// The seed is not a secret key: for keys an attacker chooses, use siphash13 or siphash24.
+// cost: O(n), no allocation
+pub fn wyhash(data: []u8, seed: u64) -> u64 {
+    let state = wy_start(seed)
+    if data.len() <= 16 then return wyhash_short(data, state)
+    return wyhash_long(data, state)
+}
+
+// The wyhash of the 8 bytes of value, lowest byte first, under seed: what wyhash gives for those bytes, with no buffer.
+// It is not the reference's wyhash64, which mixes two words in another way.
+// cost: O(1), no allocation
+pub fn wyhash_u64(value: u64, seed: u64) -> u64 {
+    // wyhash reads 8 bytes as two overlapping words: the halves swapped, then the value itself
+    return wy_finish(math::rotl64(value, 32), value, wy_start(seed), 8)
+}
+
+// The state that wyhash starts from under seed.
+fn wy_start(seed: u64) -> u64 { return seed ^ wymix(seed ^ WY_SECRET0, WY_SECRET1) }
+
+// wyhash of at most 16 bytes: two words that together cover every byte.
+fn wyhash_short(data: []u8, state: u64) -> u64 {
+    let length = data.len()
+    if length >= 4 {
+        let step   = (length >> 3) << 2
+        let first  = (u64(bin::u32le(data, 0)) << 32) | u64(bin::u32le(data, step))
+        let second = (u64(bin::u32le(data, length - 4)) << 32) | u64(bin::u32le(data, length - 4 - step))
+        return wy_finish(first, second, state, length)
+    }
+    if length == 0 then return wy_finish(0, 0, state, 0)
+    let first = (u64(data[0]) << 16) | (u64(data[length >> 1]) << 8) | u64(data[length - 1])
+    return wy_finish(first, 0, state, length)
+}
+
+// wyhash of more than 16 bytes: blocks of 48 bytes in three lanes, then blocks of 16, then the last 16 bytes,
+// which may overlap what was already mixed.
+fn wyhash_long(data: []u8, start: u64) -> u64 {
+    let length = data.len()
+    let mut state  = start
+    let mut offset = 0
+    if length >= 48 {
+        let mut lane1 = state
+        let mut lane2 = state
+        while offset + 48 <= length {
+            set state = wymix(bin::u64le(data, offset) ^ WY_SECRET1, bin::u64le(data, offset + 8) ^ state)
+            set lane1 = wymix(bin::u64le(data, offset + 16) ^ WY_SECRET2, bin::u64le(data, offset + 24) ^ lane1)
+            set lane2 = wymix(bin::u64le(data, offset + 32) ^ WY_SECRET3, bin::u64le(data, offset + 40) ^ lane2)
+            set offset += 48
+        }
+        set state = state ^ lane1 ^ lane2
+    }
+    while length - offset > 16 {
+        set state = wymix(bin::u64le(data, offset) ^ WY_SECRET1, bin::u64le(data, offset + 8) ^ state)
+        set offset += 16
+    }
+    return wy_finish(bin::u64le(data, length - 16), bin::u64le(data, length - 8), state, length)
+}
+
+// The end of wyhash: first and second are the last two words read, length is the number of bytes hashed.
+fn wy_finish(first: u64, second: u64, state: u64, length: int) -> u64 {
+    let product = Wide.mul(first ^ WY_SECRET1, second ^ state)
+    return wymix(product.low ^ WY_SECRET0 ^ u64(length), product.high ^ WY_SECRET1)
+}
+
+// wyhash's _wymix: the two words of the 128-bit product of left and right, xored.
+fn wymix(left: u64, right: u64) -> u64 {
+    let product = Wide.mul(left, right)
+    return product.low ^ product.high
+}
+
+// wyhash's _wymum: the exact 128-bit product of left and right, from the four products of their 32-bit halves.
+// No u128 is needed, so native and wasm32 builds give the same words.
+fn Wide.mul(left: u64, right: u64) -> Wide {
+    let left_low   = left & LOW32
+    let left_high  = left >> 32
+    let right_low  = right & LOW32
+    let right_high = right >> 32
+    let low_low    = wrapping_mul(left_low, right_low)
+    let high_low   = wrapping_mul(left_high, right_low)
+    let low_high   = wrapping_mul(left_low, right_high)
+    let high_high  = wrapping_mul(left_high, right_high)
+    // bits 32..96 of the product; the sum is at most 2^64 - 1, so it loses no carry
+    let middle = wrapping_add(wrapping_add(low_low >> 32, high_low & LOW32), low_high)
+    return Wide(
+        low  = (middle << 32) | (low_low & LOW32),
+        high = wrapping_add(wrapping_add(high_high, high_low >> 32), middle >> 32),
+    )
+}
+
+// ---- SipHash ----
+
+// The SipHash-2-4 of data under the 128-bit key whose first 8 bytes are key0 and last 8 bytes key1, both little-endian.
+// With a key that stays secret it is safe for keys an attacker chooses; it is the hash of collections::SecureMap.
+// cost: O(n), no allocation
+pub fn siphash24(data: []u8, key0: u64, key1: u64) -> u64 {
+    let mut hasher = SipHasher.with_key_24(key0, key1)
+    mut hasher.write(data)
+    return hasher.finish()
+}
+
+// The SipHash-1-3 of data under the 128-bit key whose first 8 bytes are key0 and last 8 bytes key1, both little-endian.
+// It does fewer rounds than siphash24, so it is faster, and it is still safe for the keys of a hash table.
+// cost: O(n), no allocation
+pub fn siphash13(data: []u8, key0: u64, key1: u64) -> u64 {
+    let mut hasher = SipHasher.with_key_13(key0, key1)
+    mut hasher.write(data)
+    return hasher.finish()
+}
+
+// A SipHash-2-4 hasher for the key whose first 8 bytes are key0 and last 8 bytes key1, both little-endian.
+// cost: O(1), no allocation
+pub fn SipHasher.with_key_24(key0: u64, key1: u64) -> SipHasher {
+    return SipHasher.keyed(key0, key1, compress_rounds = 2, finish_rounds = 4)
+}
+
+// A SipHash-1-3 hasher for the key whose first 8 bytes are key0 and last 8 bytes key1, both little-endian.
+// cost: O(1), no allocation
+pub fn SipHasher.with_key_13(key0: u64, key1: u64) -> SipHasher {
+    return SipHasher.keyed(key0, key1, compress_rounds = 1, finish_rounds = 3)
+}
+
+fn SipHasher.keyed(key0: u64, key1: u64, compress_rounds: int, finish_rounds: int) -> SipHasher {
+    return SipHasher(
+        v0              = key0 ^ 0x736f6d6570736575,
+        v1              = key1 ^ 0x646f72616e646f6d,
+        v2              = key0 ^ 0x6c7967656e657261,
+        v3              = key1 ^ 0x7465646279746573,
+        tail            = 0,
+        length          = 0,
+        compress_rounds = compress_rounds,
+        finish_rounds   = finish_rounds,
+    )
+}
+
+// Adds data to the input: write(a) then write(b) is the same as one write of a then b.
+// cost: O(n), no allocation
+pub fn write(hasher: *mut SipHasher, data: []u8) {
+    let pending       = int(hasher.length & 7)
+    set hasher.length = wrapping_add(hasher.length, u64(data.len()))
+    // the bytes of data that complete the pending word, when there is one
+    let topped = if pending == 0 then 0 else min(8 - pending, data.len())
+    for i in 0..topped {
+        set hasher.tail = hasher.tail | (u64(data[i]) << ((pending + i) * 8))
+    }
+    if pending > 0 {
+        if pending + topped < 8 then return
+        compress(mut hasher, hasher.tail)
+        set hasher.tail = 0
+    }
+    let whole_end = topped + ((data.len() - topped) / 8) * 8
+    let mut offset = topped
+    while offset < whole_end {
+        compress(mut hasher, bin::u64le(data, offset))
+        set offset += 8
+    }
+    for i, byte in data.slice(whole_end, data.len()) {
+        set hasher.tail = hasher.tail | (u64(byte) << (i * 8))
+    }
+}
+
+// The hash of the input so far. The hasher stays as it is, so more can be written after it.
+// cost: O(1), no allocation
+pub fn finish(hasher: *SipHasher) -> u64 {
+    let mut last = *hasher
+    compress(&mut last, last.tail | ((last.length & 0xff) << 56))
+    set last.v2 = last.v2 ^ 0xff
+    for _ in 0..last.finish_rounds { sip_round(&mut last) }
+    return last.v0 ^ last.v1 ^ last.v2 ^ last.v3
+}
+
+// Mixes one 8-byte word of input into the state.
+fn compress(hasher: *mut SipHasher, word: u64) {
+    set hasher.v3 = hasher.v3 ^ word
+    for _ in 0..hasher.compress_rounds { sip_round(mut hasher) }
+    set hasher.v0 = hasher.v0 ^ word
+}
+
+// One SipRound.
+fn sip_round(hasher: *mut SipHasher) {
+    set hasher.v0 = wrapping_add(hasher.v0, hasher.v1)
+    set hasher.v1 = math::rotl64(hasher.v1, 13) ^ hasher.v0
+    set hasher.v0 = math::rotl64(hasher.v0, 32)
+    set hasher.v2 = wrapping_add(hasher.v2, hasher.v3)
+    set hasher.v3 = math::rotl64(hasher.v3, 16) ^ hasher.v2
+    set hasher.v0 = wrapping_add(hasher.v0, hasher.v3)
+    set hasher.v3 = math::rotl64(hasher.v3, 21) ^ hasher.v0
+    set hasher.v2 = wrapping_add(hasher.v2, hasher.v1)
+    set hasher.v1 = math::rotl64(hasher.v1, 17) ^ hasher.v2
+    set hasher.v2 = math::rotl64(hasher.v2, 32)
+}

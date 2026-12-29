@@ -33,11 +33,11 @@ pub fn input(
     let bad = invalid.len() > 0
     let ink = if bad then frame.theme.danger else frame.theme.text
     if bad {
-        put_in(mut frame, r.x, r.y + 1, invalid, ink, Rect(x = r.x, y = r.y + 1, w = max(frame.area.w - r.x, 0), h = 1))
+        let _ = put_in(mut frame, r.x, r.y + 1, invalid, ink, Rect(x = r.x, y = r.y + 1, w = max(frame.area.w - r.x, 0), h = 1))
     }
     if not focused {
         if content.len() == 0 {
-            put_in(mut frame, r.x, r.y, hint, frame.theme.muted, r)
+            let _ = put_in(mut frame, r.x, r.y, hint, frame.theme.muted, r)
         } else {
             field_text(mut frame, r, content.as_str(), ink, mask)
         }
@@ -93,7 +93,7 @@ pub fn input(
             }
         } else if pressed(mut frame, Key.Delete) or pressed(mut frame, Key.D, ctrl = true) {
             if terminal.edit_at < text.len() {
-                splice(
+                let _ = splice(
                     mut allocator,
                     mut content,
                     terminal.edit_at,
@@ -118,7 +118,7 @@ pub fn input(
         } else if pressed(mut frame, Key.U, ctrl = true) {
             set terminal.edit_at = splice(mut allocator, mut content, 0, terminal.edit_at, "")
         } else if pressed(mut frame, Key.K, ctrl = true) {
-            splice(mut allocator, mut content, terminal.edit_at, text.len(), "")
+            let _ = splice(mut allocator, mut content, terminal.edit_at, text.len(), "")
         } else if pressed(mut frame, Key.W, ctrl = true) or pressed(mut frame, Key.Backspace, alt = true) {
             let mut from = terminal.edit_at
             while (from > 0) and (text.as_bytes()[from - 1] == c' ') { set from -= 1 }
@@ -160,7 +160,7 @@ pub fn input(
     if (terminal.edit_at == shown.len()) and (len(now) > 0) {
         let rest = now[terminal.edit_sug % len(now)]
         let x    = r.x + field_width(shown.slice(terminal.edit_from, shown.len()), mask)
-        put_in(mut frame, x, r.y, rest.slice(shown.len(), rest.len()), frame.theme.muted.underline(), r)
+        let _ = put_in(mut frame, x, r.y, rest.slice(shown.len(), rest.len()), frame.theme.muted.underline(), r)
         set terminal.keep_tab = true
     }
     cursor_in(mut frame, r.x + field_width(shown.slice(terminal.edit_from, terminal.edit_at), mask), r.y, r)
@@ -195,7 +195,7 @@ fn field_width(text: Str, mask: u32) -> int {
 // s on r's first row in st, every character as mask when there is one
 fn field_text(frame: *mut Frame, r: Rect, text: Str, style: Style, mask: u32) {
     if mask == 0 {
-        put_in(mut frame, r.x, r.y, text, style, r)
+        let _ = put_in(mut frame, r.x, r.y, text, style, r)
         return
     }
     let mask_width = width(mask)
@@ -229,7 +229,7 @@ pub fn button(frame: *mut Frame, r: Rect, label: Str) -> bool {
     let style   = if focused then frame.theme.selected.bold() else frame.theme.strong
     fill(mut frame, r, style)
     let w = str_width(label)
-    put_in(mut frame, r.x + max((r.w - w) / 2, 0), r.y + (r.h / 2), label, style, r)
+    let _ = put_in(mut frame, r.x + max((r.w - w) / 2, 0), r.y + (r.h / 2), label, style, r)
     return hit
 }
 
@@ -244,7 +244,7 @@ pub fn checkbox(frame: *mut Frame, r: Rect, label: Str, checked: *mut bool) -> b
     }
     let style = if focused then frame.theme.selected else frame.theme.text
     let x     = put_in(mut frame, r.x, r.y, if *checked then "[x] " else "[ ] ", style, r)
-    put_in(mut frame, x, r.y, label, style, r)
+    let _ = put_in(mut frame, x, r.y, label, style, r)
     return hit
 }
 

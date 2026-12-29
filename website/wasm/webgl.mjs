@@ -56,11 +56,16 @@ class Table {
 
 export default function (h) {
 	let gl = null;
+	// The canvas's context, or null when there is no canvas or no WebGL2.
+	function open() {
+		// Single-sampled, as a desktop window's framebuffer is: WebGL2 cannot blit into a multisampled one.
+		if (!gl && h.canvas) gl = h.canvas.getContext('webgl2', { stencil: true, antialias: false });
+		return gl;
+	}
 	function ctx() {
 		if (gl) return gl;
 		if (!h.canvas) throw new Error('vendor/gl: no canvas to draw on, WebGL2 needs the page\'s canvas');
-		// Single-sampled, as a desktop window's framebuffer is: WebGL2 cannot blit into a multisampled one.
-		gl = h.canvas.getContext('webgl2', { stencil: true, antialias: false });
+		open();
 		if (!gl) throw new Error('vendor/gl: no WebGL2 context (the browser lacks WebGL2, or the canvas has another context)');
 		return gl;
 	}
@@ -516,6 +521,11 @@ export default function (h) {
 			const b = enc.encode(s).subarray(0, Math.max(0, cap));
 			u8().set(b, ptr(buf));
 			return b.length;
+		},
+		// Asked again on every call: a context can be lost and come back. getContext throws on a canvas
+		// that was transferred to an OffscreenCanvas: that is no context either.
+		pmr_gl_has_context() {
+			try { return open() && !gl.isContextLost() ? 1 : 0; } catch { return 0; }
 		},
 	};
 	// pomar_glFoo for vendor/gl, glFoo for a program's own #link("glFoo") extern

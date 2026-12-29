@@ -134,17 +134,11 @@ pub fn Cmd.program(allocator: *mut mem::Allocator, name: Str) -> Cmd {
 
 // Appends one argument to cmd.args, growing it through allocator.
 pub fn arg(cmd: *mut Cmd, allocator: *mut mem::Allocator, argument: Str) {
-    if cmd.args.len() == cmd.args.cap() {
-        mut cmd.args.grow(mut allocator, max(8, 2 * cmd.args.cap()))
-    }
     mut cmd.args.push(mut allocator, argument)
 }
 
 // Adds the setting name=value to cmd.env, growing it through allocator, so the child gets that variable.
 pub fn set_env(cmd: *mut Cmd, allocator: *mut mem::Allocator, name: Str, value: Str) {
-    if cmd.env.len() == cmd.env.cap() {
-        mut cmd.env.grow(mut allocator, max(8, 2 * cmd.env.cap()))
-    }
     mut cmd.env.push(mut allocator, fmt(mut allocator, name, "=", value))
 }
 
@@ -240,13 +234,13 @@ pub fn poll(child: *mut Child) -> ?Status {
 pub fn wait(child: own Child) -> Status {
     // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
     if let file = take_value(&mut child.stdin) {
-        os::close(own file)
+        let _ = os::close(own file)
     }
     if let file = take_value(&mut child.stdout) {
-        os::close(own file)
+        let _ = os::close(own file)
     }
     if let file = take_value(&mut child.stderr) {
-        os::close(own file)
+        let _ = os::close(own file)
     }
     let mut result = child.status
     if not child.done {
@@ -286,12 +280,12 @@ pub fn Output.capture(
     if merged(cmd.stderr) {
         let own both = take_stdout(&mut child)
         let out = os::read_all(&mut both, mut allocator) orelse err {
-            os::close(own both)
+            let _ = os::close(own both)
             kill(&mut child)
-            wait(own child)
+            let _ = wait(own child)
             return err
         }
-        os::close(own both)
+        let _ = os::close(own both)
         let status = wait(own child)
         return Output(status = status, stdout = out, stderr = Array[u8].with_len(mut stderr_allocator, 0))
     }
@@ -299,7 +293,7 @@ pub fn Output.capture(
     let own errp = take_stderr(&mut child)
     let drained = Drained.drain_both(mut allocator, mut stderr_allocator, own outp, own errp) orelse err {
         kill(&mut child)
-        wait(own child)
+        let _ = wait(own child)
         return err
     }
     let status = wait(own child)
@@ -321,8 +315,8 @@ fn Drained.drain_both(
     let mut stdout = Collect(bytes = Array[u8].with_len(mut allocator, 4096), filled = 0, open = true)
     let mut stderr = Collect(bytes = Array[u8].with_len(mut stderr_allocator, 4096), filled = 0, open = true)
     let result = drain_pipes(mut allocator, mut stderr_allocator, &mut stdout, &mut stderr, &mut out, &mut errs)
-    os::close(own out)
-    os::close(own errs)
+    let _ = os::close(own out)
+    let _ = os::close(own errs)
     result orelse err {
         stdout.bytes.free(mut allocator)
         stderr.bytes.free(mut stderr_allocator)

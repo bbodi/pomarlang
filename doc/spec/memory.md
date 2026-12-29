@@ -62,7 +62,7 @@ pub struct Allocator {
 
 - **Callers never build a Request.** `mem::alloc_bytes(allocator, size, align)`,
   `try_alloc_bytes` (an option, none when there is no room), `resize_bytes`, `free_bytes(allocator, p)`,
-  `free_everything` and `owns(allocator, p)` do, as do `alloc[T]`, `new`, the containers' `grow` and `free`.
+  `free_everything` and `owns(allocator, p)` do, as do `alloc[T]`, `new`, the containers' `ensure_cap` and `free`.
   `Free` carries no size: an arena ignores frees and a heap keeps each block's size in front of it.
 - **The call site.** Arenas and heaps are not Allocators. Each gives one: `mut frame_arena.allocator()`. Keep
   it in a local and pass `&mut frame` to allocating calls, or `mut allocator` for a pointer. Every allocating
@@ -75,7 +75,7 @@ pub struct Allocator {
   and `try_alloc_bytes` hand it to the caller instead), with the allocator's name when it has one:
   `allocation of 2097152 bytes failed: frame is full`.
 - **`IsOwner`** asks whether `memory` came from this allocator: the answer is `memory` for yes and `none`
-  for no. `grow` and `free` ask it before they resize or free (§6). An allocator that can't tell answers
+  for no. `ensure_cap` and `free` ask it before they resize or free (§6). An allocator that can't tell answers
   yes, which leaves that check off. A wrapper passes the question to its parent.
 - **No OS memory behind the interface.** `handler` is a plain `*fn`, not `#alloc` (§1). So a custom
   allocator can't call malloc or reserve memory after setup. It hands out memory it got from an arena or a
@@ -97,6 +97,7 @@ fn frame_title(allocator: *mut mem::Allocator, frame_number: int) -> String {
 }
 frame_title(&mut frame, 3)        // allocates through the arena's Allocator
 mut frame_arena.free_all()        // everything in it is gone; the cap stays
+mut frame_arena.free_all(release = true)   // the same, and its pages go back to the OS
 ```
 
 - `Arena.create(cap, commit_now = false, name = "")` reserves the address space. With `commit_now` every page
@@ -106,6 +107,13 @@ mut frame_arena.free_all()        // everything in it is gone; the cap stays
   costs no memory until it is filled.
 - Allocating needs only its Allocator. `free_all`, `temp_begin` and `usage` need the arena itself.
 - The owner frees an arena at its cycle boundary. Helpers allocate from it and never free it.
+- `free_all` keeps the pages, so an arena reset every cycle does not fault them in again. `free_all(release = true)`
+  gives every page past the first back to the OS, also those left by an earlier `temp_end`, `free_all` or
+  `commit_now`. The range, the cap and the `usage()` counts stay, and new allocations are zeroed as always.
+  Use it after a rare large load. `FreeAll` through an Allocator never releases.
+  - Linux drops the pages at once (`MADV_DONTNEED`). macOS takes them when it needs them, so a release build's
+    stale pointer can read old bytes until then. Windows decommits them, and a later allocation commits them again.
+  - On wasm, where memory cannot shrink, `release` does nothing more than `free_all`.
 - `a.usage()` gives a `mem::Usage`: the cap, the bytes in use, the most it held, its allocation and reset counts, and its
   reach, the furthest byte it handed out. `mem::print_usage()` prints the cap, peak and resident bytes of every arena and heap.
   A debug build prints more at exit (§13).
@@ -156,7 +164,8 @@ saved_path.free(&mut documents)                          // gives saved_path's b
 - A heap gives an Allocator like an arena, so any allocating function can build straight into it.
 - `xs.free(mut allocator)` gives back the one buffer of an Array, a String or a Str (§6). On an arena it does
   nothing. There is no deep free: what the elements hold is freed one by one, by whoever knows it.
-- `heap::free(&mut h, p)` frees a pointer the heap handed out; `mut h.free_all()` empties the heap.
+- `heap::free(&mut h, p)` frees a pointer the heap handed out; `mut h.free_all()` empties the heap, and
+  `mut h.free_all(release = true)` also gives its pages back to the OS (§3).
 - Scratch that a function throws away stays in the allocator it was given. On an arena it dies at the next
   `free_all`. On a heap it stays until freed. Which allocator each call gets is the caller's choice (§11),
   and each std function's `cost:` line says what it leaves behind.
@@ -207,26 +216,26 @@ instead of wrapping allocators: it records every arena and heap, with each call'
 ## 6 Containers
 
 `Array`, `Map` and `String` stay, with a fixed capacity. A container doesn't remember its allocator: `push`,
-`grow` and `free` take it.
+`ensure_cap` and `free` take it.
 
 ```
 let mut scores = Array[int].with_cap(mut allocator, 100)
 push(&mut scores, mut allocator, 1)        // past 100 it grows through allocator, to 200
 if not mut scores.try_push(1) { }          // never allocates: false when full
-mut scores.grow(mut allocator, 200)        // a Resize request
+mut scores.ensure_cap(mut allocator, 200)  // a Resize request; nothing when the capacity is 200 already
 scores.free(mut allocator)                 // a Free request for its buffer
 ```
 
 - `push`, `insert_at`, `put` and `push_str` take an allocator and grow the container to twice its capacity when full; `try_push`, `try_insert_at`, `try_put` and `try_push_str` never allocate and return `false` when full.
-- The header stays as it is: a pointer, a length and a capacity. Because a container does not store its allocator, every allocating operation (`push`, `grow`, `free`) names the allocator explicitly. Zig's `ArrayList` works this way since 0.15.
+- The header stays as it is: a pointer, a length and a capacity. Because a container does not store its allocator, every allocating operation (`push`, `ensure_cap`, `free`) names the allocator explicitly. Zig's `ArrayList` works this way since 0.15.
 - `free` on an Array, a String or a Str gives back that buffer only. An `Array[String]` frees its strings
   first, one by one, then itself. An Array of own elements frees in a loop that hands each one out first:
   `for x in free(own xs, mut allocator) { close(own x) }` (ownership chapter, 5).
-- Passing the wrong allocator would corrupt a heap. `grow` and `free` ask the allocator with `IsOwner` (§2)
+- Passing the wrong allocator would corrupt a heap. `ensure_cap` and `free` ask the allocator with `IsOwner` (§2)
   and panic when the buffer isn't its: `the buffer does not belong to this allocator`. For an Array and a
   Map the compiler supplies both, and a release build leaves the question out.
 - `Slice` and `Str` stay views.
-- A grow that moves the buffer leaves a pointer or slice into the old one stale. A heap frees the old buffer;
+- An `ensure_cap` or a `push` that moves the buffer leaves a pointer or slice into the old one stale. A heap frees the old buffer;
   an arena keeps its bytes, which a release build leaves as they were and a debug build lets die (Debug
   checks below). Either way, not keeping such pointers is the programmer's job. The same holds after `free`
   of an Array or a Map: an arena keeps the bytes, and a debug build lets them die.
@@ -356,12 +365,12 @@ These C calls in std and the examples allocate after setup:
 
 | Where | What | State |
 |---|---|---|
-| `std/c/tls.c` | one malloc per root set (`Anchors`) and per identity (`Identity`), at load | accepted for now (FIXME in `std/tls.pmr`): a connection's `Tls` state is the caller's memory (`mem::alloc` in `std/tls.pmr`) |
-| `std/c/net.c` | `getaddrinfo` per dial, listen and resolve | accepted for now (FIXME in `std/net.pmr`): `net::Conn.dial` and `http::Response.send` are not `#alloc`; `net::resolve` once and `http::send_to` avoid it |
+| `std/c/tls.c` | one malloc per root set (`Anchors`) and per identity (`Identity`), at load | accepted for now (known limit in `std/tls.pmr`): a connection's `Tls` state is the caller's memory (`mem::alloc` in `std/tls.pmr`) |
+| `std/c/net.c` | `getaddrinfo` per dial, listen and resolve | accepted for now (known limit in `std/net.pmr`): `net::Conn.dial` and `http::Response.send` are not `#alloc`; `net::Address.resolve` once and `http::Response.send_to` avoid it |
 | `std/process_unix.pmr` | `posix_spawn` file actions grow a malloc'd list | done: `std/c/process.c` starts with vfork and execve, and `output` polls both pipes |
 | `std/process_windows.pmr` | `CreateProcessW` uses the process heap | accepted: it frees it before returning |
 | `rt/rt.c` | `pthread_create` | `spawn` is `#alloc` anyway |
-| `rt/rt.c` | a malloc for a float text longer than 128 bytes | parse from a fixed buffer, or fail |
+| `rt/rt.c`, for native `std/fetch` | `calloc` and `realloc` for a copy of each open request: method, URL, headers and body | accepted for now: `fetch::Request.send` is not `#alloc`; `fetch::finish` and `fetch::abort` free the copy |
 | `src/*.c`, through `tools/pomarc` | the compiler front end, malloc throughout | give the C side an arena |
 | `examples/30_mini_minecraft.pmr` | `glBufferData` on each chunk rebuild | make the GPU buffers at setup, update them with `glBufferSubData` |
 
@@ -369,10 +378,10 @@ These C calls in std and the examples allocate after setup:
 
 - Choosing which allocator each call gets, and whether a function takes one allocator or two.
 - Keeping an arena or a heap where it is, and alive, while an Allocator made from it is in use.
-- Passing a container's own allocator to its `grow` and `free`. `IsOwner` checks it.
+- Passing a container's own allocator to its `ensure_cap` and `free`. `IsOwner` checks it.
 - Freeing what a container's elements hold before the container: there is no deep free.
 - Not keeping a pointer into an arena past its `free_all`, or past a `temp_end` below it.
-- Not keeping a pointer into a container's buffer past a grow.
+- Not keeping a pointer into a container's buffer past an `ensure_cap` or a `push` that moves it.
 - Keeping the memory a channel message points at alive until the receiver is done with it.
 - Using each arena and heap from one thread at a time.
 - Sizing the arenas and heaps.
@@ -494,7 +503,7 @@ panic: read through a pointer into frame, which was freed or reset at main.pmr:1
 - **Custom allocators.** The scans run inside the arena's and the heap's code. A custom allocator that passes
   its requests on to them, like the tracker, is checked through them. One that reuses memory by itself,
   without telling its parent, is not checked.
-- A pointer that dies with a grow says so: `read through a pointer into frame, into a container that grew and
+- A pointer that dies when its container grows says so: `read through a pointer into frame, into a container that grew and
   moved at main.pmr:31`.
 - Some copies are not recorded: copies into locals that are not a pointer or a slice (a `Str`, an `Array`, a
   struct), parameters, and copies the runtime makes itself, such as Array growth moving elements. For those,

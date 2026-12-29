@@ -15,12 +15,10 @@ fn show(event: web::Event, allocator: *mut mem::Allocator) {
                 "touch ",
                 event.id,
                 " ",
-                if event.phase == web::TouchPhase.Start {
-                    "start"
-                } else if event.phase == web::TouchPhase.Move {
-                    "move"
-                } else {
-                    "end"
+                if event.phase as web::TouchPhase.{
+                    Start => "start"
+                    Move  => "move"
+                    End   => "end"
                 },
                 " at ",
                 event.x,
@@ -77,16 +75,15 @@ fn frame(frame_state: *mut Frames, allocator: *mut mem::Allocator, elapsed: f64)
     let mut setup_arena  = #alloc mem::Arena.create(1 * mem::MB, name = "setup")
     let mut setup        = mut setup_arena.allocator()
     let mut frames_arena = #alloc mem::Arena.create(1 * mem::MB, name = "frames")
-    let frames = mut frames_arena.allocator()
-    let hi     = "from pomarlang"
+    let hi = "from pomarlang"
     println("lib returned ", #unsafe test_lib_len(hi.ptr(), hi.len()))
     let a = os::args()
     println("args ", len(a), " ", a[0])
     let b = os::read_file(&mut setup, "data/hello.txt") orelse panic("no preloaded file")
     print(Str.from_bytes(b))
-    if let contents = os::read_file(&mut setup, "data/missing.txt") {
+    if let _ = os::read_file(&mut setup, "data/missing.txt") {
         println("read a missing file")
-    } else failure {
+    } else {
         println("missing file: not found")
     }
     os::write_file("data/written.txt", "kept") orelse panic("cannot write")

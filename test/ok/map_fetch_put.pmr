@@ -1,0 +1,78 @@
+// put stores and gives nothing; fetch_put stores and gives the value it replaced, plain or own. Both grow a full Map.
+own struct Conn { fd: int }
+fn close(conn: own Conn) {
+    println("close ", conn.fd)
+    #unsafe forget(own conn)
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(256 * mem::KB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    plain_values(&mut memory)
+    big_values(&mut memory)
+    own_values(&mut memory)
+    empty_values(&mut memory)
+}
+
+fn plain_values(memory: *mut mem::Allocator) {
+    let mut ages = Map[Str, int].with_cap(mut memory, 0)
+    mut ages.put(mut memory, "ann", 30)
+    mut ages.put(mut memory, "ann", 31)
+    println(ages["ann"], " ", ages.len())
+    println(mut ages.fetch_put(mut memory, "ann", 32), " ", mut ages.fetch_put(mut memory, "bob", 40), " ", ages["ann"], " ", ages["bob"])
+    // a value read from the Map itself, stored while the Map grows
+    let mut filled = 0
+    while ages.len() < ages.cap() {
+        set filled += 1
+        mut ages.put(mut memory, fmt(mut memory, "n${filled}").as_str(), filled)
+    }
+    let cap = ages.cap()
+    mut ages.put(mut memory, "copy", ages["ann"])
+    println(ages.cap() > cap, " ", ages["copy"], " ", ages["n1"])
+    let mut squares = Map[int, int].with_cap(mut memory, 1)
+    for i in 0..100 { mut squares.put(mut memory, i, i * i) }
+    let mut replaced = 0
+    for i in 0..200 {
+        if mut squares.fetch_put(mut memory, i, i) == some(i * i) {
+            set replaced += 1
+        }
+    }
+    println(replaced, " ", squares.len(), " ", squares[99], " ", squares[199])
+}
+
+struct Track { name: Str, start: int, end: int }
+fn big_values(memory: *mut mem::Allocator) {
+    let mut tracks = Map[int, Track].with_cap(mut memory, 1)
+    mut tracks.put(mut memory, 1, Track(name = "up", start = 1, end = 2))
+    mut tracks.put(mut memory, 2, tracks[1])
+    let old = mut tracks.fetch_put(mut memory, 1, Track(name = "down", start = 3, end = 4)) orelse panic("1 is there")
+    println(old.name, " ", old.end, " ", tracks[1].name, " ", tracks[2].name)
+}
+
+fn own_values(memory: *mut mem::Allocator) {
+    let own conns = Map[int, own Conn].with_cap(mut memory, 1)
+    for i in 0..3 { store(mut memory, &mut conns, i, own Conn(fd = i)) }
+    store(mut memory, &mut conns, 1, own Conn(fd = 11))
+    println(conns.len(), " ", conns.has(1))
+    let mut sum = 0
+    for _, conn in consume(own conns) {
+        set sum += conn.fd
+        #unsafe forget(own conn)
+    }
+    println(sum)
+}
+
+fn store(memory: *mut mem::Allocator, conns: *mut Map[int, own Conn], key: int, conn: own Conn) {
+    if let old = mut conns.fetch_put(mut memory, key, own conn) {
+        close(own old)
+    } else {
+        println("new ", key)
+    }
+}
+
+struct Unit {}
+fn empty_values(memory: *mut mem::Allocator) {
+    let mut seen = Map[int, Unit].with_cap(mut memory, 1)
+    mut seen.put(mut memory, 1, Unit())
+    println(mut seen.fetch_put(mut memory, 1, Unit()) != none, " ", mut seen.fetch_put(mut memory, 2, Unit()) != none, " ", seen.len())
+}

@@ -1,0 +1,135 @@
+import "std/prop"
+
+#alloc fn test_hex_encode_known_vectors() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "enc")
+    let mut memory = mut arena.allocator()
+    let empty: []u8 = []
+    assert(hex_encode(empty, &mut memory) == "")
+    assert(hex_encode_upper(empty, &mut memory) == "")
+    assert(hex_encode("foobar", &mut memory) == "666f6f626172")
+    let edges: [6]u8 = [0x00, 0x09, 0x0A, 0x7F, 0x80, 0xFF]
+    assert(hex_encode(edges, &mut memory) == "00090a7f80ff")
+    assert(hex_encode_upper(edges, &mut memory) == "00090A7F80FF")
+}
+
+fn test_hex_encode_into_writes_a_prefix() {
+    let mut buffer = [8]u8(fill = c'.')
+    let data: [3]u8 = [0xDE, 0xAD, 0x0B]
+    assert(hex_encode_into(data, &mut buffer) == 6)
+    assert(Str.from_bytes(buffer) == "dead0b..")
+    let empty: []u8 = []
+    assert(hex_encode_into(empty, &mut buffer) == 0)
+    assert(hex_encode_into(empty, []) == 0)
+    assert(Str.from_bytes(buffer) == "dead0b..")
+    let mut exact = [2]u8(fill = 0)
+    assert(hex_encode_into(data.slice(2, 3), &mut exact) == 2)
+    assert(Str.from_bytes(exact) == "0b")
+}
+
+#alloc fn test_hex_decode_takes_both_cases() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "enc")
+    let mut memory = mut arena.allocator()
+    let empty = hex_decode("", &mut memory) orelse panic("the empty text is hex")
+    assert(empty.len() == 0)
+    let expected: [6]u8 = [0x00, 0x09, 0x0A, 0x7F, 0x80, 0xFF]
+    for text in ["00090a7f80ff", "00090A7F80FF", "00090a7F80Ff"] {
+        let bytes = hex_decode(text, &mut memory) orelse panic("rejected ${text}")
+        assert(Str.from_bytes(bytes) == Str.from_bytes(expected), text)
+    }
+    let digits = hex_decode("0123456789abcdefABCDEF", &mut memory) orelse panic("rejected the digits")
+    assert(hex_encode(digits, &mut memory) == "0123456789abcdefabcdef")
+}
+
+#alloc fn test_hex_decode_says_where_the_text_is_not_hex() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "enc")
+    let mut memory = mut arena.allocator()
+    // Odd lengths, a bad digit in each half of a pair, the bytes next to each range of digits ('/' and ':',
+    // '@' and 'G', '`' and 'g'), then other text. An odd length wins over a bad digit.
+    let cases: []Str = ["0", "0g0", "g0", "0g", "00/0", "00:0", "@0", "0G", "`0", "ag", "0x00", " 000", "00 1", "é"]
+    let offsets      = [1, 3, 0, 1, 2, 2, 0, 1, 0, 1, 1, 0, 2, 0]
+    for i, text in cases {
+        if let _ = hex_decode(text, &mut memory) {
+            panic("accepted ${text}")
+        } else err {
+            assert(err.offset == offsets[i], text)
+        }
+        let mut buffer = [8]u8(fill = 0)
+        if let _ = hex_decode_into(text, &mut buffer) {
+            panic("accepted ${text} into a buffer")
+        } else err {
+            assert(err.offset == offsets[i], text)
+        }
+    }
+}
+
+fn test_hex_decode_into_writes_a_prefix() {
+    let mut buffer = [4]u8(fill = 0xEE)
+    let count = hex_decode_into("DEad0b", &mut buffer) orelse panic("rejected hex")
+    assert(count == 3)
+    assert(buffer[0] == 0xDE and buffer[1] == 0xAD and buffer[2] == 0x0B and buffer[3] == 0xEE)
+    let mut exact = [3]u8(fill = 0)
+    let exact_count = hex_decode_into("DEad0b", &mut exact) orelse panic("rejected hex into exact buffer")
+    assert(exact_count == 3 and exact[0] == 0xDE and exact[1] == 0xAD and exact[2] == 0x0B)
+    let none_written = hex_decode_into("", &mut buffer) orelse panic("rejected the empty text")
+    assert(none_written == 0 and buffer[0] == 0xDE)
+    let no_room = hex_decode_into("", []) orelse panic("rejected the empty text")
+    assert(no_room == 0)
+}
+
+// Text that is not hex is an InvalidHex, not a panic, even when dst is too short for its length.
+fn test_hex_decode_into_reports_bad_text_before_a_short_dst() {
+    let mut buffer = [1]u8(fill = 0)
+    if let _ = hex_decode_into("00112g", &mut buffer) {
+        panic("accepted a bad digit")
+    } else err {
+        assert(err.offset == 5)
+    }
+    if let _ = hex_decode_into("0011223", &mut buffer) {
+        panic("accepted an odd length")
+    } else err {
+        assert(err.offset == 7)
+    }
+    // The bytes decoded before the bad digit are in dst.
+    let mut partial = [3]u8(fill = 0)
+    if let _ = hex_decode_into("abcdzz", &mut partial) {
+        panic("accepted a bad digit")
+    } else err {
+        assert(err.offset == 4 and partial[0] == 0xAB and partial[1] == 0xCD and partial[2] == 0)
+    }
+}
+
+#alloc fn test_hex_round_trips_any_bytes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "enc")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let data       = mut tape.bytes(mut scratch, 64)
+        let lower      = hex_encode(data, mut scratch)
+        let upper      = hex_encode_upper(data, mut scratch)
+        let from_lower = hex_decode(lower, mut scratch) orelse panic("hex_encode wrote bad hex")
+        let from_upper = hex_decode(upper, mut scratch) orelse panic("hex_encode_upper wrote bad hex")
+        let mut text = Array[u8].with_len(mut scratch, data.len() * 2)
+        let written = hex_encode_into(data, &mut text)
+        let mut back = Array[u8].with_len(mut scratch, data.len())
+        let read = hex_decode_into(upper, &mut back) orelse panic("hex_encode_upper wrote bad hex")
+        (lower.len() == data.len() * 2) and
+            (upper == lower.to_upper_ascii(mut scratch)) and
+            (Str.from_bytes(from_lower) == Str.from_bytes(data)) and
+            (Str.from_bytes(from_upper) == Str.from_bytes(data)) and
+            (written == lower.len()) and
+            (Str.from_bytes(text) == lower) and
+            (read == data.len()) and
+            (Str.from_bytes(back) == Str.from_bytes(data))
+    })
+}
+
+// Any text either decodes to bytes that encode back to it, case aside, or reports an offset inside it.
+#alloc fn test_hex_decode_of_any_text_is_canonical_or_an_error() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "enc")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let text = mut tape.ascii(mut scratch, 24)
+        if let bytes = hex_decode(text, mut scratch) {
+            hex_encode(bytes, mut scratch) == text.to_lower_ascii(mut scratch)
+        } else err {
+            (err.offset >= 0) and (err.offset <= text.len()) and ((err.offset == text.len()) == ((text.len() % 2) != 0))
+        }
+    })
+}

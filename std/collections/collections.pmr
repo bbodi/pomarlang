@@ -1,8 +1,9 @@
-// Hash sets, double-ended queues and binary max-heaps of plain values, and bit sets of enum flags.
+// Hash sets, double-ended queues and binary max-heaps of plain values, bit sets of enum flags, and three maps:
+// BTreeMap keeps its keys sorted, SecureMap hashes keys from outside under a secret, SlotMap makes the keys itself.
 //
 // Each collection grows through the allocator you pass when you add to it. Call free with that same allocator
 // when you are done with the collection. A set's elements follow Map's key rules, and a binary heap orders its
-// elements by <. A bit set is one u64 and needs no allocator.
+// elements by <. A bit set is one unsigned integer (u8 to u64) and needs no allocator.
 
 import "std/iterator"
 
@@ -20,7 +21,7 @@ pub fn contains[T](values: *Set[T], value: T) -> bool { return values.entries.ha
 
 // Inserts value and returns true if it was not in the set yet.
 pub fn insert[T](values: *mut Set[T], allocator: *mut mem::Allocator, value: T) -> bool {
-    return mut values.entries.put(mut allocator, value, true) == none
+    return mut values.entries.fetch_put(mut allocator, value, true) == none
 }
 
 // Removes value and returns true if it was in the set.

@@ -1,0 +1,533 @@
+import "std/prop"
+
+// The vectors come from FIPS 180-4 and its example files, RFC 4231 and RFC 8439. Those marked "computed" are
+// not in a standard: Python's hashlib and hmac and OpenSSL's ChaCha20 gave them.
+
+let EMPTY_DIGEST      = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+let ABC_DIGEST        = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+let TWO_BLOCK_TEXT    = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+let TWO_BLOCK_DIGEST  = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+let LONG_BLOCK_TEXT   = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+let LONG_BLOCK_DIGEST = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+
+// The digest of size bytes of 'a' (computed): the sizes around the two places where the padding grows by a block.
+struct Padded { size: int, digest: Str }
+
+let PADDED: Array[Padded] = [
+    Padded(size = 55,  digest = "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
+    Padded(size = 56,  digest = "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"),
+    Padded(size = 63,  digest = "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"),
+    Padded(size = 64,  digest = "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
+    Padded(size = 65,  digest = "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"),
+    Padded(size = 119, digest = "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"),
+    Padded(size = 120, digest = "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"),
+    Padded(size = 128, digest = "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e"),
+]
+
+// The key of RFC 8439's examples: 00 01 02 .. 1f.
+let RFC_KEY: [32]u8 = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+]
+
+// The nonces of RFC 8439, 2.3.2 (the block function) and 2.4.2 (the encryption).
+let BLOCK_NONCE: [12]u8 = [0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+let TEXT_NONCE: [12]u8  = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+
+let SUNSCREEN        = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+let SUNSCREEN_CIPHER = "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d"
+
+#alloc fn test_sha256_fips_180_4_vectors() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let empty: []u8 = []
+    assert(sha256_hex(&mut memory, empty) == EMPTY_DIGEST)
+    assert(sha256_hex(&mut memory, "") == EMPTY_DIGEST)
+    assert(sha256_hex(&mut memory, "abc") == ABC_DIGEST)
+    assert(sha256_hex(&mut memory, TWO_BLOCK_TEXT) == TWO_BLOCK_DIGEST)
+    assert(sha256_hex(&mut memory, LONG_BLOCK_TEXT) == LONG_BLOCK_DIGEST)
+    assert(enc::hex_encode(sha256("abc"), &mut memory) == ABC_DIGEST)
+    assert(ct_eq(sha256("abc"), unhex(&mut memory, ABC_DIGEST)))
+}
+
+// Verifies that finish writes the full 64-bit bit length, including bit counts past 2^32.
+fn test_sha256_length_past_32_bits() {
+    let total: u64 = 0x2000_0000   // 512 MiB = 2^32 bits
+    let hash       = Sha256(state = INITIAL_STATE, block = [64]u8(fill = 0), total = total, buffered = 0)
+    let mut expected_block = [64]u8(fill = 0)
+    set expected_block[0] = 0x80
+    bin::put_u64be(&mut expected_block, 56, total << 3)
+    let mut expected_state = INITIAL_STATE
+    compress(&mut expected_state, expected_block, 0)
+    let mut expected = [32]u8(fill = 0)
+    for i, word in expected_state {
+        bin::put_u32be(&mut expected, i * 4, word)
+    }
+    assert(ct_eq(hash.finish(), expected))
+    // Truncating the bit length to 32 bits would write 0 and give a different digest.
+    let truncated = Sha256(state = INITIAL_STATE, block = [64]u8(fill = 0), total = 0, buffered = 0)
+    assert(not ct_eq(hash.finish(), truncated.finish()))
+}
+
+// 55 bytes are the most that share a block with the padding; 56 to 64 need a second block.
+#alloc fn test_sha256_padding_boundaries() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let letters = [128]u8(fill = c'a')
+    for padded in PADDED {
+        let data = letters.slice(0, padded.size)
+        assert(sha256_hex(&mut memory, data) == padded.digest, "${padded.size} bytes at once")
+        let mut hash = Sha256.new()
+        for byte in data {
+            mut hash.update([byte])
+        }
+        assert(hash.finish_hex(&mut memory) == padded.digest, "${padded.size} bytes one by one")
+    }
+}
+
+#alloc fn test_sha256_in_chunks_matches_one_call() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let data = counting_bytes()
+    // computed: the bytes 0, 1, .. 199
+    let expected = "1901da1c9f699b48f6b2636e65cbf73abf99d0441ef67f5c540a42f7051dec6f"
+    assert(sha256_hex(&mut memory, data) == expected)
+    for chunk in [1, 7, 55, 56, 63, 64, 65, 127, 128, 129, 199, 200] {
+        let mut hash   = Sha256.new()
+        let mut offset = 0
+        while offset < data.len() {
+            let end = min(offset + chunk, data.len())
+            mut hash.update(data.slice(offset, end))
+            mut hash.update([])
+            set offset = end
+        }
+        assert(hash.finish_hex(&mut memory) == expected, "chunks of ${chunk}")
+    }
+}
+
+#alloc fn test_sha256_finish_leaves_the_hash_as_it_was() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let mut hash   = Sha256.new()
+    assert(hash.finish_hex(&mut memory) == EMPTY_DIGEST)
+    mut hash.update("ab")
+    // computed: "ab"
+    assert(hash.finish_hex(&mut memory) == "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603")
+    assert(hash.finish_hex(&mut memory) == "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603")
+    mut hash.update("c")
+    assert(hash.finish_hex(&mut memory) == ABC_DIGEST)
+    assert(ct_eq(hash.finish(), sha256("abc")))
+}
+
+#alloc fn test_sha256_copy_goes_its_own_way() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let hash = {
+        let mut abc = Sha256.new()
+        mut abc.update("abc")
+        abc
+    }
+    let mut fork = hash
+    mut fork.update("d")
+    // computed: "abcd"
+    assert(fork.finish_hex(&mut memory) == "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589")
+    assert(hash.finish_hex(&mut memory) == ABC_DIGEST)
+}
+
+// A finish with 60 bytes waiting pads into two blocks; the bytes that follow must still land after those 60.
+#alloc fn test_sha256_finish_then_update_across_a_block() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let letters = [128]u8(fill = c'a')
+    let mut hash = Sha256.new()
+    mut hash.update(letters.slice(0, 60))
+    assert(hash.finish_hex(&mut memory) == sha256_hex(&mut memory, letters.slice(0, 60)))
+    mut hash.update(letters.slice(60, 65))
+    assert(hash.finish_hex(&mut memory) == PADDED[4].digest)
+    mut hash.update(letters.slice(65, 128))
+    assert(hash.finish_hex(&mut memory) == PADDED[7].digest)
+}
+
+#alloc fn test_sha256_of_any_split_matches_one_call() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "crypto")
+    prop::check(&mut arena, max_bytes = 512, { mut tape, mut scratch =>
+        let data = mut tape.bytes(mut scratch, 200)
+        let mut hash = Sha256.new()
+        for piece in each_drawn_piece(mut tape, data) {
+            mut hash.update(piece)
+        }
+        ct_eq(hash.finish(), sha256(data)) and (hash.finish_hex(mut scratch) == sha256_hex(mut scratch, data))
+    })
+}
+
+// RFC 4231, 4.2 to 4.8: every case of the RFC.
+#alloc fn test_hmac_sha256_rfc_4231_cases() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let key_0b    = [20]u8(fill = 0x0b)
+    let key_aa    = [20]u8(fill = 0xaa)
+    let key_count = unhex(&mut memory, "0102030405060708090a0b0c0d0e0f10111213141516171819")
+    let key_0c    = [20]u8(fill = 0x0c)
+    let long_key  = [131]u8(fill = 0xaa)
+    let data_dd   = [50]u8(fill = 0xdd)
+    let data_cd   = [50]u8(fill = 0xcd)
+    // 1: a 20-byte key
+    expect_mac(&mut memory, key_0b, "Hi There", "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    // 2: a key shorter than the digest
+    expect_mac(
+        &mut memory,
+        "Jefe",
+        "what do ya want for nothing?",
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    )
+    // 3: key and data that together pass a block
+    expect_mac(&mut memory, key_aa, data_dd, "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe")
+    // 4: a 25-byte key
+    expect_mac(&mut memory, key_count, data_cd, "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b")
+    // 5: the RFC gives only the first 128 bits of this MAC
+    let truncated = hmac_sha256(key_0c, "Test With Truncation")
+    assert(enc::hex_encode(truncated.slice(0, 16), &mut memory) == "a3b6167473100ee06e0c796c2955552b")
+    // 6: a 131-byte key, longer than a block: hashed first
+    expect_mac(
+        &mut memory,
+        long_key,
+        "Test Using Larger Than Block-Size Key - Hash Key First",
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+    )
+    // 7: the 131-byte key and data longer than a block
+    expect_mac(
+        &mut memory,
+        long_key,
+        "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+    )
+}
+
+// Computed. 64 bytes is the longest key used as it is; one byte more and its digest is the key.
+#alloc fn test_hmac_sha256_key_lengths_around_a_block() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let counting    = counting_bytes()
+    let empty: []u8 = []
+    expect_mac(&mut memory, empty, empty, "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")
+    expect_mac(
+        &mut memory,
+        counting.slice(0, 64),
+        "abc",
+        "6ab541b4869dca71c4ca11d8bb1b02533b789a557583161429292c7404bc21f6",
+    )
+    expect_mac(
+        &mut memory,
+        counting.slice(0, 65),
+        "abc",
+        "dfbffee4671bad00ed5d1e1999d55ed3b0cc774ac357f9ebf649c1612414fcec",
+    )
+    assert(ct_eq(hmac_sha256(sha256(counting.slice(0, 65)), "abc"), hmac_sha256(counting.slice(0, 65), "abc")))
+}
+
+#alloc fn test_hmac_sha256_finish_leaves_the_mac_as_it_was() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let mut mac    = HmacSha256.new("Jefe")
+    mut mac.update("what do ya want ")
+    assert(ct_eq(mac.finish(), hmac_sha256("Jefe", "what do ya want ")))
+    assert(mac.finish_hex(&mut memory) == hmac_sha256_hex(&mut memory, "Jefe", "what do ya want "))
+    mut mac.update("for nothing?")
+    assert(mac.finish_hex(&mut memory) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+    assert(mac.finish_hex(&mut memory) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+}
+
+fn test_hmac_sha256_verify_rejects_every_changed_bit() {
+    let key  = "Jefe"
+    let data = "what do ya want for nothing?"
+    let mac  = hmac_sha256(key, data)
+    assert(hmac_sha256_verify(key, data, mac))
+    for index in 0..32 {
+        for bit in 0..8 {
+            let mut forged = mac
+            set forged[index] = forged[index] ^ u8(1 << bit)
+            assert(not hmac_sha256_verify(key, data, forged), "byte ${index}, bit ${bit}")
+        }
+    }
+    assert(not hmac_sha256_verify("Jeff", data, mac))
+    assert(not hmac_sha256_verify(key, "what do ya want for nothing!", mac))
+    assert(not hmac_sha256_verify(key, "", mac))
+}
+
+fn test_hmac_sha256_verify_rejects_other_lengths() {
+    let key    = "Jefe"
+    let data   = "what do ya want for nothing?"
+    let mac    = hmac_sha256(key, data)
+    let longer = {
+        let mut bytes = [33]u8(fill = 0)
+        for i, byte in mac {
+            set bytes[i] = byte
+        }
+        bytes
+    }
+    assert(hmac_sha256_verify(key, data, longer.slice(0, 32)))
+    assert(not hmac_sha256_verify(key, data, longer))
+    assert(not hmac_sha256_verify(key, data, mac.slice(0, 31)))
+    assert(not hmac_sha256_verify(key, data, mac.slice(1, 32)))
+    assert(not hmac_sha256_verify(key, data, mac.slice(0, 16)))
+    assert(not hmac_sha256_verify(key, data, []))
+}
+
+// The streamed MAC, the one-call MAC and RFC 2104's formula over plain sha256 agree for any key, data and split.
+#alloc fn test_hmac_sha256_of_any_split_matches_the_definition() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "crypto")
+    prop::check(&mut arena, max_bytes = 512, { mut tape, mut scratch =>
+        let key  = mut tape.bytes(mut scratch, 100)
+        let data = mut tape.bytes(mut scratch, 150)
+        let mut mac = HmacSha256.new(key)
+        for piece in each_drawn_piece(mut tape, data) {
+            mut mac.update(piece)
+        }
+        let whole   = hmac_sha256(key, data)
+        let defined = hmac_by_definition(mut scratch, key, data)
+        ct_eq(mac.finish(), whole) and ct_eq(whole, defined) and hmac_sha256_verify(key, data, defined)
+    })
+}
+
+#alloc fn test_chacha20_block_rfc_8439_2_3_2() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let block = chacha20_block(RFC_KEY, BLOCK_NONCE, 1)
+    assert(
+        enc::hex_encode(block, &mut memory) ==
+            "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e",
+    )
+    // RFC 8439, A.1, test vector 1: a key, a nonce and a counter of zeros.
+    let zero_key   = [32]u8(fill = 0)
+    let zero_nonce = [12]u8(fill = 0)
+    assert(
+        enc::hex_encode(chacha20_block(zero_key, zero_nonce, 0), &mut memory) ==
+            "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7da41597c5157488d7724e03fb8d84a376a43b8f41518a11cc387b669b2ee6586",
+    )
+}
+
+// The 114 bytes of the RFC: a whole block and a partial one. Encrypt, compare, decrypt.
+#alloc fn test_chacha20_xor_rfc_8439_2_4_2() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let mut data   = clone(&mut memory, SUNSCREEN.as_bytes())
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 1, &mut data)
+    assert(enc::hex_encode(data, &mut memory) == SUNSCREEN_CIPHER)
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 1, &mut data)
+    assert(Str.from_bytes(data) == SUNSCREEN)
+}
+
+// Any length is the same bytes XOR the blocks from the counter on, and nothing past the length is written.
+fn test_chacha20_xor_partial_and_whole_blocks() {
+    let plain     = counting_bytes()
+    let keystream = {
+        let mut bytes = [200]u8(fill = 0)
+        for i in 0..200 {
+            let block    = chacha20_block(RFC_KEY, TEXT_NONCE, u32(7 + (i / 64)))
+            set bytes[i] = block[i % 64]
+        }
+        bytes
+    }
+    for size in [0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 200] {
+        let mut data = plain
+        chacha20_xor(RFC_KEY, TEXT_NONCE, 7, mut data.slice(0, size))
+        for i, byte in data {
+            let expected = if i < size then plain[i] ^ keystream[i] else plain[i]
+            assert(byte == expected, "${size} bytes, byte ${i}")
+        }
+    }
+}
+
+// Block n of the data uses counter + n, so whole blocks may be done in separate calls.
+fn test_chacha20_xor_in_pieces_of_whole_blocks() {
+    let plain = counting_bytes()
+    let whole = {
+        let mut bytes = plain
+        chacha20_xor(RFC_KEY, TEXT_NONCE, 5, &mut bytes)
+        bytes
+    }
+    let mut pieces = plain
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 5, mut pieces.slice(0, 128))
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 7, mut pieces.slice(128, 200))
+    assert(ct_eq(whole, pieces))
+    assert(not ct_eq(whole, plain))
+}
+
+// The last counter is used, and nothing after it: the call that would need one more block panics, and
+// chacha_counter_has_room is the test it makes first.
+#alloc fn test_chacha20_xor_counter_boundary() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "crypto")
+    let mut memory = mut arena.allocator()
+    let last = {
+        let mut zeros = [64]u8(fill = 0)
+        chacha20_xor(RFC_KEY, TEXT_NONCE, 0xFFFFFFFF, &mut zeros)
+        zeros
+    }
+    // computed: block 0xFFFFFFFF of the RFC's key and nonce
+    assert(
+        enc::hex_encode(last, &mut memory) ==
+            "6d29da5bd16a472910e8c0bdb47edfc8499c3222cc168d3721747fc2b21266d9f15c8339f10f354d16cc9b8e118eb182bf858ce5718fa4e76389ea4eb50a9475",
+    )
+    assert(ct_eq(last, chacha20_block(RFC_KEY, TEXT_NONCE, 0xFFFFFFFF)))
+    assert(not ct_eq(last, chacha20_block(RFC_KEY, TEXT_NONCE, 0)))
+    let mut pair = [128]u8(fill = 0)
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 0xFFFFFFFE, &mut pair)
+    assert(ct_eq(pair.slice(64, 128), last))
+    chacha20_xor(RFC_KEY, TEXT_NONCE, 0xFFFFFFFF, [])
+
+    assert(chacha_counter_has_room(0xFFFFFFFF, 0))
+    assert(chacha_counter_has_room(0xFFFFFFFF, 1))
+    assert(chacha_counter_has_room(0xFFFFFFFF, 64))
+    assert(not chacha_counter_has_room(0xFFFFFFFF, 65))
+    assert(chacha_counter_has_room(0xFFFFFFFE, 128))
+    assert(not chacha_counter_has_room(0xFFFFFFFE, 129))
+    assert(chacha_counter_has_room(0, 64 * 0x1_0000_0000))
+    assert(not chacha_counter_has_room(0, (64 * 0x1_0000_0000) + 1))
+    assert(not chacha_counter_has_room(1, 64 * 0x1_0000_0000))
+    assert(not chacha_counter_has_room(0xFFFFFFFF, math::MAX_INT))
+}
+
+// XOR twice with the same key, nonce and counter gives the data back, and a cut at any block gives the same bytes.
+#alloc fn test_chacha20_xor_twice_is_the_identity() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "crypto")
+    prop::check(&mut arena, max_bytes = 512, { mut tape, mut scratch =>
+        let key      = draw_key(mut tape)
+        let nonce    = draw_nonce(mut tape)
+        let counter  = u32(mut tape.pick(0x1_0000_0000 - 4))
+        let original = mut tape.bytes(mut scratch, 200)
+        let cut      = min(64 * mut tape.pick(4), original.len())
+        let mut data = clone(mut scratch, original)
+        chacha20_xor(key, nonce, counter, &mut data)
+        let mut pieces = clone(mut scratch, original)
+        chacha20_xor(key, nonce, counter, mut pieces.slice(0, cut))
+        chacha20_xor(key, nonce, counter + u32(cut / 64), mut pieces.slice(cut, original.len()))
+        let same_in_pieces = ct_eq(data, pieces)
+        chacha20_xor(key, nonce, counter, &mut data)
+        same_in_pieces and ct_eq(data, original)
+    })
+}
+
+fn test_ct_eq() {
+    let empty: []u8 = []
+    assert(ct_eq(empty, empty))
+    assert(ct_eq("secret", "secret"))
+    assert(not ct_eq("Xecret", "secret"))
+    assert(not ct_eq("secreX", "secret"))
+    assert(not ct_eq("secret", "secre"))
+    assert(not ct_eq("secre", "secret"))
+    assert(not ct_eq(empty, "s"))
+    assert(not ct_eq("s", empty))
+    // Differences that cancel in a sum do not cancel here.
+    assert(not ct_eq([1, 2], [2, 1]))
+    assert(not ct_eq([0x0f, 0xf0], [0xf0, 0x0f]))
+    let base = [16]u8(fill = 0xa5)
+    assert(ct_eq(base, base))
+    for index in 0..16 {
+        for bit in 0..8 {
+            let mut other = base
+            set other[index] = other[index] ^ u8(1 << bit)
+            assert(not ct_eq(base, other), "byte ${index}, bit ${bit}")
+            assert(not ct_eq(other, base), "byte ${index}, bit ${bit}")
+        }
+    }
+}
+
+fn test_ct_eq_str() {
+    assert(ct_eq_str("", ""))
+    assert(ct_eq_str("token", "token"))
+    assert(ct_eq_str("árvíztűrő", "árvíztűrő"))
+    assert(not ct_eq_str("Xoken", "token"))
+    assert(not ct_eq_str("tokeX", "token"))
+    assert(not ct_eq_str("token", "toke"))
+    assert(not ct_eq_str("toke", "token"))
+    assert(not ct_eq_str("", "t"))
+    assert(not ct_eq_str("t", ""))
+    assert(not ct_eq_str("Token", "token"))
+}
+
+fn test_wipe() {
+    let mut key = [32]u8(fill = 0xff)
+    wipe(&mut key)
+    assert(ct_eq(key, [32]u8(fill = 0)))
+    let mut partial = [8]u8(fill = 7)
+    wipe(mut partial.slice(2, 5))
+    assert(ct_eq(partial, [7, 7, 0, 0, 0, 7, 7, 7]))
+    wipe(mut partial.slice(8, 8))
+    assert(ct_eq(partial, [7, 7, 0, 0, 0, 7, 7, 7]))
+    wipe([])
+}
+
+// Checks one key, message and MAC through every way to compute it.
+fn expect_mac(allocator: *mut mem::Allocator, key: []u8, data: []u8, mac_hex: Str) {
+    assert(hmac_sha256_hex(mut allocator, key, data) == mac_hex)
+    let expected = unhex(mut allocator, mac_hex)
+    assert(ct_eq(hmac_sha256(key, data), expected))
+    assert(hmac_sha256_verify(key, data, expected))
+    let mut mac = HmacSha256.new(key)
+    for byte in data {
+        mut mac.update([byte])
+    }
+    assert(mac.finish_hex(mut allocator) == mac_hex)
+}
+
+fn unhex(allocator: *mut mem::Allocator, text: Str) -> Array[u8] {
+    return enc::hex_decode(text, mut allocator) orelse panic("a test vector is not hex")
+}
+
+// The bytes 0, 1, .. 199.
+fn counting_bytes() -> [200]u8 {
+    let mut bytes = [200]u8(fill = 0)
+    for i in 0..200 {
+        set bytes[i] = u8(i)
+    }
+    return bytes
+}
+
+// Calls body with data cut into consecutive pieces at drawn places, each of one byte or more.
+fn each_drawn_piece(tape: *mut prop::Tape, data: []u8, body: #block(piece: []u8)) {
+    let mut offset = 0
+    while offset < data.len() {
+        let end = offset + mut tape.range(1, (data.len() - offset) + 1)
+        body(data.slice(offset, end))
+        set offset = end
+    }
+}
+
+// RFC 2104 written out over sha256: H((K ^ opad) || H((K ^ ipad) || text)), K hashed first when longer than a block.
+fn hmac_by_definition(allocator: *mut mem::Allocator, key: []u8, data: []u8) -> [32]u8 {
+    let mut block_key = [64]u8(fill = 0)
+    if key.len() > 64 {
+        for i, byte in sha256(key) {
+            set block_key[i] = byte
+        }
+    } else {
+        for i, byte in key {
+            set block_key[i] = byte
+        }
+    }
+    let mut inner_text = Array[u8].with_cap(mut allocator, 64 + data.len())
+    let mut outer_text = Array[u8].with_cap(mut allocator, 64 + 32)
+    for byte in block_key {
+        mut inner_text.push(mut allocator, byte ^ 0x36)
+        mut outer_text.push(mut allocator, byte ^ 0x5c)
+    }
+    mut inner_text.extend(mut allocator, data)
+    mut outer_text.extend(mut allocator, sha256(inner_text))
+    return sha256(outer_text)
+}
+
+fn draw_key(tape: *mut prop::Tape) -> [32]u8 {
+    let mut key = [32]u8(fill = 0)
+    for mut slot in &mut key {
+        set *slot = mut tape.next_u8()
+    }
+    return key
+}
+
+fn draw_nonce(tape: *mut prop::Tape) -> [12]u8 {
+    let mut nonce = [12]u8(fill = 0)
+    for mut slot in &mut nonce {
+        set *slot = mut tape.next_u8()
+    }
+    return nonce
+}

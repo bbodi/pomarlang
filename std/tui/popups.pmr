@@ -124,7 +124,7 @@ pub fn select(frame: *mut Frame, r: Rect, options: []Str, sel: *mut int) -> bool
     let style = if focused then frame.theme.selected else frame.theme.field
     fill(mut frame, r, style)
     if option_count > 0 {
-        put_in(mut frame, r.x + 1, r.y, options[*sel], style, Rect(x = r.x, y = r.y, w = r.w - 2, h = r.h))
+        let _ = put_in(mut frame, r.x + 1, r.y, options[*sel], style, Rect(x = r.x, y = r.y, w = r.w - 2, h = r.h))
     }
     if r.w >= 3 {
         set_cell_in(mut frame, (r.x + r.w) - 2, r.y, 0x25BE, style, r)
@@ -237,12 +237,12 @@ fn popup_draw(frame: *mut Frame, key: PopupKey, box: Rect, items: []Str) {
     let shown                      = max(inner.h, 1)
     overlay(mut frame, box, {
         fill(mut frame, box, frame.theme.surface)
-        block(mut frame, box, border = Border.Rounded)
+        let _ = block(mut frame, box, border = Border.Rounded)
         for i in popup.top..min(popup.top + shown, item_count) {
             let row   = Rect(x = inner.x, y = inner.y + (i - popup.top), w = inner.w, h = 1)
             let style = if i == popup.lit then frame.theme.selected else frame.theme.text
             fill(mut frame, row, style)
-            put_in(mut frame, row.x + 1, row.y, items[i], style, row)
+            let _ = put_in(mut frame, row.x + 1, row.y, items[i], style, row)
         }
         if item_count > shown {
             scrollbar(mut frame, inner, popup.top, item_count, shown)
@@ -369,12 +369,12 @@ pub fn Reply.dialog(
     set frame.top                  = some(key)
     overlay(mut frame, box, {
         fill(mut frame, box, frame.theme.surface)
-        block(mut frame, box, title = title, style = style, border = Border.Rounded)
-        spans(mut frame, mut allocator, Rect(x = inner.x, y = inner.y, w = inner.w, h = body_h), body)
+        let _ = block(mut frame, box, title = title, style = style, border = Border.Rounded)
+        let _ = spans(mut frame, mut allocator, Rect(x = inner.x, y = inner.y, w = inner.w, h = body_h), body)
         for i, button_label in buttons {
             let look = if i == highlighted then active else frame.theme.text
             fill(mut frame, spots[i], look)
-            put_in(mut frame, spots[i].x + 1, buttons_y, button_label, look, spots[i])
+            let _ = put_in(mut frame, spots[i].x + 1, buttons_y, button_label, look, spots[i])
         }
     })
     return Reply.Pending

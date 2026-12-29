@@ -435,22 +435,26 @@ The first implementation follows this plan with these differences:
 
 - All modules share one node array and one token array. Parsing and checking
   run on one thread; together they take about 25 ms for 50,000 lines.
-- Code generation runs on worker threads. The functions wait in one queue,
-  largest first, and a worker takes the next one whenever it is free. Each
-  file has its own tinygen module, and a worker writes one object (or one C
-  file) at a time; file 0 also writes the statics, the printers, the key
-  calls, the thread entries and the entry. Small programs use one worker.
-  The C paths split much finer, since a C compile is about 50 times slower
-  than tinygen: a C file stops taking functions at its share of the work,
-  and a worker that ends its file takes the next one in order. The C files
-  compile in parallel. Linking uses mold or lld when one is on PATH.
-- The workers share three writes: the function queue and the next file,
-  both under one lock, an `#embed` file read once under another, and, under
-  `--time-trace`, a worker's own zone list, taken at its first zone under a
-  third. A thread that cannot be joined may still record zones, so that
-  build stops with `_Exit` and writes no trace. The string
-  interner is filled before code generation; its id table is chunked and
-  never moves, so the workers read it (`intern_find`) with no lock.
+- Code generation runs on worker threads. Before workers start, the compiler
+  chooses the number of output files from program size (~3,000 nodes per
+  native object, capped at 16; ~4,000 nodes per C shard, capped at
+  `GEN_MAX_FILES`, or `-j n` when larger) and assigns functions largest-first
+  to the lightest file, breaking ties by file index. Each file has its own
+  tinygen module, and a worker writes one object (or one C file) at a time;
+  file 0 also writes the statics, the printers, the key calls, the thread
+  entries and the entry. Small programs use one worker. The C files compile
+  in parallel. Linking uses mold or lld when one is on PATH. On Linux with
+  GCC `--release`, `-j 1` selects single-partition LTO (`-flto-partition=one`)
+  rather than parallel LTO (`-flto=auto` or `-flto=n`), so `--release -j 1`
+  produces a different binary than a default parallel build while remaining
+  deterministic for each `-j` value.
+- The workers share three writes: the next file index under one lock, an
+  `#embed` file read once under another, and, under `--time-trace`, a
+  worker's own zone list, taken at its first zone under a third. A thread
+  that cannot be joined may still record zones, so that build stops with
+  `_Exit` and writes no trace. The string interner is filled before code
+  generation; its id table is chunked and never moves, so the workers read
+  it (`intern_find`) with no lock.
 - Loops use tinygen blocks and jumps, not the structured calls, so `break`
   and `continue` across inline expansions are plain jumps.
 - Inline functions are expanded by re-walking the callee's nodes with its

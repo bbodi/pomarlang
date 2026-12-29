@@ -47,7 +47,7 @@ fn scale(a: *mut Array[Point], factor: int) {
     let mut ages = Map[Str, int].with_cap(&mut memory, 16)
     put(&mut ages, &mut memory, "ann", 31)
     put(&mut ages, &mut memory, "bob", 25)
-    let old = put(&mut ages, &mut memory, "ann", 32) orelse 0
+    let old = fetch_put(&mut ages, &mut memory, "ann", 32) orelse 0
     println("old ", old, " ann ", ages.get("ann") orelse 0, " has bob ", ages.has("bob"), " has cid ", ages.has("cid"))
     if let mut bob_age = get_ptr(&mut ages, "bob") {
         set *bob_age += 1
@@ -56,7 +56,7 @@ fn scale(a: *mut Array[Point], factor: int) {
     let mut total = 0
     for k, age in ages { set total += age }
     println("total ", total, " len ", ages.len())
-    remove(&mut ages, "bob")
+    let _ = remove(&mut ages, "bob")
     println("after remove ", ages.len())
 
     let mut builder = String.with_cap(&mut memory, 64)

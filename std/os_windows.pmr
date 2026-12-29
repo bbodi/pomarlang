@@ -76,7 +76,7 @@ fn wide(text: Str) -> [65536]u8 {
     assert(text.len() < 32767, "path too long")
     let mut b = [65536]u8(fill = 0)
     if text.len() > 0 {
-        #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
+        let _ = #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
     }
     return b
 }
@@ -86,23 +86,24 @@ fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
     if fd < 0 then return none
     let size = fh_seek(fd, 0, 2)
     if (size < 0) or (fh_seek(fd, 0, 0) < 0) {
-        fh_close(fd)
+        let _ = fh_close(fd)
         return none
     }
     let mut buf = Array[u8].try_with_len(mut allocator, size) orelse {
-        fh_close(fd)
+        let _ = fh_close(fd)
         return none
     }
     let mut got = 0
     while got < size {
         let r = fh_read(fd, &mut buf[got], size - got)
         if r <= 0 {
-            fh_close(fd)
+            buf.free(mut allocator)
+            let _ = fh_close(fd)
             return none
         }
         set got += r
     }
-    fh_close(fd)
+    let _ = fh_close(fd)
     return some(buf)
 }
 
@@ -133,24 +134,25 @@ fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int)
     let fd = fh_open(path, 0, 0)
     if fd < 0 then return none
     if fh_seek(fd, offset, 0) < 0 {
-        fh_close(fd)
+        let _ = fh_close(fd)
         return none
     }
     let mut buf = Array[u8].try_with_len(mut allocator, length) orelse {
-        fh_close(fd)
+        let _ = fh_close(fd)
         return none
     }
     let mut got = 0
     while got < length {
         let r = fh_read(fd, &mut buf[got], length - got)
         if r < 0 {
-            fh_close(fd)
+            buf.free(mut allocator)
+            let _ = fh_close(fd)
             return none
         }
         if r == 0 then break
         set got += r
     }
-    fh_close(fd)
+    let _ = fh_close(fd)
     mut buf.resize(mut allocator, got)
     return some(buf)
 }
@@ -161,6 +163,12 @@ fn new_dir(path: Str, perm: int) -> bool {
     if (#unsafe c_mkdir(wide_path.ptr())) == 0 then return true
     let info = FileInfo.from_wide_path(wide_path.ptr()) orelse return false
     return info.is_dir
+}
+
+// makes the folder only when nothing is at path, in one step; new_dir also accepts a folder already there
+fn create_dir(path: Str, perm: int) -> bool {
+    let wide_path = wide(path)
+    return (#unsafe c_mkdir(wide_path.ptr())) == 0
 }
 
 fn put_file(path: Str, data: []u8, perm: int) -> bool {
@@ -188,7 +196,7 @@ fn delete_file(path: Str) -> bool {
 }
 
 fn stdin_bytes(allocator: *mut mem::Allocator) -> Str {
-    #unsafe c_setmode(0, O_BINARY)
+    let _ = #unsafe c_setmode(0, O_BINARY)
     let mut buf    = Array[u8].with_len(mut allocator, 65536)
     let mut filled = 0
     loop {
@@ -209,6 +217,9 @@ fn pause(seconds: f64) {
         #unsafe win_sleep(u32(seconds * 1000.0))
     }
 }
+
+// whether c_path takes path without panicking or truncating at an embedded nul
+fn path_fits(path: Str) -> bool { return (path.len() < 4096) and (not path.as_bytes().contains(0)) }
 
 // the string with a nul after it, for the runtime's calls (they take UTF-8 and widen it themselves)
 fn c_path(path: Str) -> [4096]u8 {
@@ -284,7 +295,7 @@ fn fd_is_tty(fd: int) -> bool {
     let mut mode: u32 = 0
     if (#unsafe win_get_console_mode(h, &mut mode)) == 0 then return false
     if fd > 0 {
-        #unsafe win_set_console_mode(h, mode | 4)
+        let _ = #unsafe win_set_console_mode(h, mode | 4)
     }
     return true
 }

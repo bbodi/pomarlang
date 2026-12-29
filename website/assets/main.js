@@ -80,10 +80,10 @@
     let own temp = mut arena.temp_begin()
     let raw = mut file.read_all(&mut allocator) orelse err {
         mem::temp_end(own temp)
-        os::close(own file)
+        let _ = os::close(own file)
         return err
     }
-    os::close(own file)
+    let _ = os::close(own file)
 
     let total = {
         let mut total = 0
@@ -275,7 +275,7 @@
 
 
   // ---- Hydrate live metadata from data/meta.json ----
-  fetch("data/meta.json")
+  fetch("data/meta.json?v=2")
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (!data) return;

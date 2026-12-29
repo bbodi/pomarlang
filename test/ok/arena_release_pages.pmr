@@ -1,0 +1,100 @@
+// free_all(release = true) gives an arena's or a heap's pages back to the OS, keeps the range and its counts,
+// and what is allocated afterwards is zero. test/release/arena_release_pages.pmr is the same for --release.
+import "std/build"
+import "std/heap"
+
+#link("rt_memory_resident")  extern fn rt_memory_resident (i: int) -> int
+#link("rt_memory_count_all") extern fn rt_memory_count_all()       -> int
+
+let BIG = 2 * mem::MB
+// one page, on every page size in use
+let ONE_PAGE = 64 * mem::KB
+
+// the index of the arena or heap created last
+fn newest() -> int { return (#unsafe rt_memory_count_all()) - 1 }
+
+// Only Linux drops the pages at once and can count them.
+fn holds_big     (range: int) -> bool { return (not build::LINUX) or ((#unsafe rt_memory_resident(range)) >= BIG) }
+fn holds_one_page(range: int) -> bool { return (not build::LINUX) or ((#unsafe rt_memory_resident(range)) <= ONE_PAGE) }
+
+fn fill(bytes: *mut u8, size: int) { for i in 0..size { set *#cast(*mut u8, #cast(int, bytes) + i) = 0xAB } }
+
+fn all_zero(bytes: *u8, size: int) -> bool {
+    for i in 0..size { if *#cast(*u8, #cast(int, bytes) + i) != 0 then return false }
+    return true
+}
+
+#alloc fn arena_in_use() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "in_use")
+    let mut a     = mut arena.allocator()
+    let range = newest()
+    fill(mut mem::alloc_bytes(&mut a, BIG), BIG)
+    let before = arena.usage()
+    println("arena: big ", holds_big(range))
+    mut arena.free_all(release = true)
+    let after = arena.usage()
+    println("arena: one page ", holds_one_page(range), " used ", after.used, " resets ", after.resets)
+    println("arena: cap ", after.cap == before.cap, " peak ", after.peak == before.peak, " reach ", after.reach == before.reach)
+    // starts in the first page, ends past it
+    println("arena: zero ", all_zero(mem::alloc_bytes(&mut a, BIG), BIG))
+    mut arena.free_all(release = true)
+    mut arena.free_all(release = true)
+    let small = mem::alloc_bytes(&mut a, 64)
+    println("arena: zero again ", all_zero(small, 64), " ", holds_one_page(range))
+}
+
+#alloc fn arena_rewound() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "rewound")
+    let mut a     = mut arena.allocator()
+    let range = newest()
+    let own scope = mut arena.temp_begin()
+    fill(mut mem::alloc_bytes(&mut a, BIG), BIG)
+    mem::temp_end(own scope)
+    println("rewound: used ", arena.usage().used, " big ", holds_big(range))
+    mut arena.free_all(release = true)
+    println("rewound: one page ", holds_one_page(range))
+    fill(mut mem::alloc_bytes(&mut a, BIG), BIG)
+    mut arena.free_all()
+    println("plain free_all: big ", holds_big(range))
+    mut arena.free_all(release = true)
+    println("plain free_all, then release: one page ", holds_one_page(range))
+}
+
+#alloc fn arena_committed() {
+    let mut arena = #alloc mem::Arena.create(2 * BIG, commit_now = true, name = "committed")
+    let mut a     = mut arena.allocator()
+    let range = newest()
+    println("commit_now: big ", holds_big(range))
+    mut arena.free_all(release = true)
+    println("commit_now: one page ", holds_one_page(range))
+    println("commit_now: zero ", all_zero(mem::alloc_bytes(&mut a, BIG), BIG))
+}
+
+#alloc fn heap_in_use() {
+    let mut store   = #alloc heap::Heap.create(8 * mem::MB, name = "store")
+    let mut objects = mut store.allocator()
+    let range = newest()
+    fill(mut mem::alloc_bytes(&mut objects, 100), 100)
+    let mut hole = mem::alloc_bytes(&mut objects, 5000)
+    fill(mut mem::alloc_bytes(&mut objects, BIG), BIG)
+    mem::free_bytes(&mut objects, mut hole)
+    let before = store.usage()
+    println("heap: big ", holds_big(range))
+    mut store.free_all(release = true)
+    let after = store.usage()
+    println("heap: one page ", holds_one_page(range), " used ", after.used, " resets ", after.resets)
+    println("heap: cap ", after.cap == before.cap, " peak ", after.peak == before.peak, " reach ", after.reach == before.reach)
+    let mut first  = mem::alloc_bytes(&mut objects, 100)
+    let mut second = mem::alloc_bytes(&mut objects, BIG)
+    println("heap: zero ", all_zero(first, 100), " ", all_zero(second, BIG))
+    mem::free_bytes(&mut objects, mut first)
+    mem::free_bytes(&mut objects, mut second)
+    println("heap: used ", store.usage().used)
+}
+
+#alloc fn main() {
+    #alloc arena_in_use()
+    #alloc arena_rewound()
+    #alloc arena_committed()
+    #alloc heap_in_use()
+}

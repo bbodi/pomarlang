@@ -3,7 +3,21 @@
  * Statements
  * ====================================================================== */
 
-static void check_stmt_after(u32 n, u32 prev);
+static void check_stmt_after(u32 n, u32 prev, u32 value_next);
+
+/* check_stmt_after for a statement next follows. When next is a return, or a break with no label, the loops it leaves
+   go on no more, so n may change what they iterate: let _ = mut xs.remove_at(i), then return. Not when n itself holds
+   a continue or a break, which could skip next. next_is_value: next is the value of the block they are in */
+static void check_stmt_before(u32 n, u32 prev, u32 next, int next_is_value) {
+	u32 marked_from = 0, marked_to = 0, lo, hi;
+	if (loops.n && next != NONE && (NK(next) == N_RETURN || (NK(next) == N_BREAK && NB(next) == NONE)) && node_tokens(n, &lo, &hi) && lo < NT(next)) {
+		while (lo < NT(next) && toks.v[lo].kind != T_CONTINUE && toks.v[lo].kind != T_BREAK) lo++;
+		if (lo == NT(next)) { marked_from = NK(next) == N_RETURN ? 0 : loops.n - 1; marked_to = loops.n; }
+	}
+	for (u32 i = marked_from; i < marked_to; i++) loops.v[i].leaving++;
+	check_stmt_after(n, prev, next_is_value ? next : NONE);
+	for (u32 i = marked_from; i < marked_to; i++) loops.v[i].leaving--;
+}
 
 /* ---- blocks ---- */
 static TypeId check_block(u32 n) {
@@ -12,7 +26,7 @@ static TypeId check_block(u32 n) {
 	for (u32 i = 0; i < NB(n); i++) {
 		u32 st = extra.v[NA(n) + i];
 		if (NK(st) == N_IF) lint_guard_run(n, i);
-		check_stmt_after(st, i ? extra.v[NA(n) + i - 1] : NONE);
+		check_stmt_before(st, i ? extra.v[NA(n) + i - 1] : NONE, i + 1 < NB(n) ? extra.v[NA(n) + i + 1] : NONE, 0);
 	}
 	lint_mut_scope(n);
 	scope_pop(NT(n));
@@ -38,14 +52,15 @@ static TypeId check_block_value(u32 n, TypeId exp) {
 	for (u32 i = 0; i + 1 < cnt; i++) {
 		u32 st = extra.v[NA(n) + i];
 		if (NK(st) == N_IF) lint_guard_run(n, i);
-		check_stmt_after(st, i ? extra.v[NA(n) + i - 1] : NONE);
+		u32 next = extra.v[NA(n) + i + 1];
+		check_stmt_before(st, i ? extra.v[NA(n) + i - 1] : NONE, next, i + 2 == cnt && NK(next) == N_EXPRSTMT);
 	}
 	if (cnt) {
 		u32 last = extra.v[NA(n) + cnt - 1];
 		if (tail_is_value(last)) { last = mk_node(N_EXPRSTMT, 0, 0, NT(last), last, 0); extra.v[NA(n) + cnt - 1] = last; }
 		if (NK(last) == N_EXPRSTMT) { t = check_value(NA(last), exp, MV_MOVE); node_type[last] = t; node_aux[n] = 1; }
 		else {
-			check_stmt_after(last, cnt > 1 ? extra.v[NA(n) + cnt - 2] : NONE);
+			check_stmt_after(last, cnt > 1 ? extra.v[NA(n) + cnt - 2] : NONE, NONE);
 			if (reach) {
 			if (exp != NONE && exp != TYPE_NOTHING) error_at(NT(last), "the block must end in a value of type %s, or leave", type_str(exp));
 			t = TYPE_NOTHING;
@@ -168,6 +183,13 @@ static void check_set(u32 n) {
 		}
 		else error_at(NT(place), "read-only place");
 	}
+	else if (loops.n) {
+		/* set m[k] = v inserts k when it is new; set m[k] += v needs the key there */
+		TypeId holder = op == T_EQ && NK(place) == N_INDEX ? node_type[NA(place)] : NONE;
+		if (holder != NONE && TK(holder) == TY_PTR) holder = types.v[holder].a;
+		if (holder != NONE && TK(holder) == TY_MAP) check_source_change(NA(place), CHANGE_LEND, NT(place));
+		else check_source_change(place, CHANGE_SET, NT(place));
+	}
 	if (op != T_EQ) {
 		TypeId vt = check_value(val, type_is_num(pt) ? pt : NONE, MV_BORROW);
 		if (!type_is_num(pt) && TK(pt) != TY_BAD) {
@@ -234,7 +256,7 @@ static void check_jump(u32 n, int is_break) {
 static void push_loop(int kind, StrId label, int is_while) {
 	LoopCtx lc = {0};
 	lc.kind = kind; lc.label = label; lc.locals_mark = locals.n; lc.entry = snap_take(); lc.is_while = is_while;
-	lc.block_ret = TYPE_NOTHING;
+	lc.block_ret = TYPE_NOTHING; lc.source = NONE;
 	vpush(loops, lc);
 }
 static void pop_loop(u32 tok, int is_while) {
@@ -822,6 +844,35 @@ static COLD void own_loop_advice(u32 iter) {
 	else error_at(NT(iter), "elements are own and %s is not this function's to consume: %s", a, by_ptr);
 }
 
+/* the container a for reads while its body runs, NONE when it is not a place: xs, &xs, or what a view or a std
+   iterator reads, xs in xs.slice(i, j), xs.iter().skip(1), m.keys() and text.lines() */
+static u32 iterated_place(u32 iter) {
+	int through_call = 0;
+	for (;; iter = NA(iter)) {
+		if (NK(iter) == N_ADDR || NK(iter) == N_MARK) continue;
+		if (NK(iter) != N_DOTCALL) break;
+		u32 d = node_ref[iter];
+		if (d == NONE) return NONE;
+		if (node_cfl[iter] & C_BUILTIN) {
+			if (d != BI_SLICE && d != BI_AS_STR && d != BI_STR_AS_BYTES && d != BI_AS_BYTES) return NONE;
+		} else {
+			/* a std loop function, or a call that gives an Iter. Any other call may give a copy, into_array */
+			if (d >= decls.n || !mods.v[decls.v[d].mod].is_std) return NONE;
+			if (!(decls.v[d].flags & DF_INLINE) && !is_iter_type(node_type[iter])) return NONE;
+		}
+		through_call = 1;
+	}
+	if (!is_place(iter)) return NONE;
+	TypeId t = node_type[iter];
+	if (t != NONE && TK(t) == TY_PTR) t = types.v[t].a;
+	if (t == NONE) return NONE;
+	switch (TK(t)) {
+	case TY_ARRAY: case TY_MAP: case TY_STRING: case TY_FIXED: return iter;
+	case TY_SLICE: case TY_STR: return through_call ? NONE : iter;   /* the call copied the view: set text = rest changes nothing */
+	}
+	return NONE;
+}
+
 static void check_for(u32 n) {
 	int errors_before = n_errors;
 	u32 rec = NA(n);
@@ -1005,6 +1056,7 @@ static void check_for(u32 n) {
 			vpush(extra, (u32)FK_INLINE); vpush(extra, nv);
 			for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
 			push_loop(LK_LOOP, label, 1); /* a labelled break may leave the whole for */
+			loops.v[loops.n - 1].source = iterated_place(iter);
 			u32 up = paste_up;
 			if (for_paste != NONE) paste_up = for_paste;
 			check_block_body(vtoks, nv, body, bt, 1, own_block, decls.v[d].name, NULL, NT(n), drec + 2);
@@ -1134,6 +1186,7 @@ static void check_for(u32 n) {
 	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	if (own_elems) l->own_block = 1;
+	else if (kind != FK_RANGE && kind != FK_SPLIT && kind != FK_CHAN) l->source = iterated_place(cont);
 	scope_push();
 	/* An element pointer shares the buffer's lifetime. A copy can carry pointers stored in its elements. */
 	int on_stack = 0;
@@ -1158,35 +1211,11 @@ static void check_for(u32 n) {
 
 static u32 fn_tail_expr = NONE;   /* the expression statement that ends a function returning a value: its missing return names it */
 
+/* #dump of a place flags the place, so the statement keeps the place's type; of anything else it is a call that gives Nothing */
 static int expr_has_dump(u32 e) {
 	for (;;) {
 		if (NF(e) & F_DUMP) return 1;
 		if (NK(e) == N_MARK || NK(e) == N_ADDR || NK(e) == N_UNSAFE) { e = NA(e); continue; }
-		return 0;
-	}
-}
-
-/* An expression that may stand alone as a statement: calls, control flow and #dump.
-   Operator rewrites (op::neg, op::add, op::eq) and plain struct/variant literals are excluded. */
-static int stmt_expr_ok(u32 e) {
-	if (expr_has_dump(e)) return 1;
-	switch (NK(e)) {
-	case N_CALL:
-		if (NK(NA(e)) == N_TYPEREF && node_ref[e] == NONE) return 0;
-		return 1;
-	case N_DOTCALL:
-		return !is_oprewrite(e);
-	case N_IF: case N_IFAS: case N_IFLET: case N_MATCH: case N_BLOCKEXPR:
-		return 1;
-	case N_UNSAFE: case N_ALLOC:
-		return stmt_expr_ok(NA(e));
-	case N_ORELSE: {
-		u32 kind = extra.v[NB(e)], rhs = extra.v[NB(e) + 2];
-		if (kind == ORELSE_BLOCK) return 1;
-		if (NK(rhs) == N_RETURN || NK(rhs) == N_BREAK || NK(rhs) == N_CONTINUE) return 1;
-		return stmt_expr_ok(NA(e)) || stmt_expr_ok(rhs);
-	}
-	default:
 		return 0;
 	}
 }
@@ -1211,9 +1240,10 @@ static COLD const char *continuation_op(u32 n, u32 prev) {
 	return l2 > l1 ? op : NULL;
 }
 
-static void check_stmt(u32 n) { check_stmt_after(n, NONE); }
+static void check_stmt(u32 n) { check_stmt_after(n, NONE, NONE); }
 
-static void check_stmt_after(u32 n, u32 prev) {
+/* value_next: the value of the block, when it is the expression right after n */
+static void check_stmt_after(u32 n, u32 prev, u32 value_next) {
 	sema_tables_grow();
 	switch (NK(n)) {
 	case N_USE: declare_use(n, cur_mod, 0); break;
@@ -1270,25 +1300,28 @@ static void check_stmt_after(u32 n, u32 prev) {
 		break;
 	}
 	case N_EXPRSTMT: {
-		u32 e = NA(n);
+		u32 e = NA(n), dumped = e;
+		while (NK(dumped) == N_UNSAFE || NK(dumped) == N_ALLOC) dumped = NA(dumped);
 		TypeId t;
 		if (NK(e) == N_IF) t = check_if(e, NONE, 0);
 		else if (NK(e) == N_MATCH) t = check_match(e, NONE, 0);
-		else if (NK(e) == N_CALL && NK(NA(e)) == N_IDENT && NA(NA(e)) == bi_ids[BI_DUMP]) {   /* #dump e as a statement */
-			u32 ds = dump_stmt_node; dump_stmt_node = e;
+		else if (NK(dumped) == N_CALL && NK(NA(dumped)) == N_IDENT && NA(NA(dumped)) == bi_ids[BI_DUMP]) {   /* #dump e as a statement */
+			u32 ds = dump_stmt_node; dump_stmt_node = dumped;
 			t = check_expr(e, NONE);
 			dump_stmt_node = ds;
 		}
 		else t = check_expr(e, NONE);
 		node_cfl[e] |= C_CHECKED;
-		if (reach && type_is_own(t) && NK(e) != N_MARK && NK(e) != N_IF && NK(e) != N_MATCH && !(NF(e) & F_DUMP)) {
+		if (reach && type_is_own(t) && NK(e) != N_MARK && NK(e) != N_IF && NK(e) != N_MATCH && !expr_has_dump(e)) {
 			if (is_place(e)) error_at(NT(e), "this value is not used");
 			else error_at(NT(e), "result not consumed");
-		} else if (reach && must_handle(t) && !is_place(e) && NK(e) != N_IF && NK(e) != N_MATCH && !(NF(e) & F_DUMP)) error_at(NT(e), "%s", result_dropped(t));
-		else if (TK(t) != TY_BAD && !(reach && n == fn_tail_expr) && !stmt_expr_ok(e)) {
+		} else if (reach && must_handle(t) && !is_place(e) && NK(e) != N_IF && NK(e) != N_MATCH && !expr_has_dump(e)) error_at(NT(e), "%s", result_dropped(t));
+		else if (TK(t) != TY_BAD && t != TYPE_NOTHING && t != TYPE_NEVER && !(reach && n == fn_tail_expr) && !expr_has_dump(e)) {
 			const char *op = continuation_op(n, prev);
-			if (op) error_at(NT(n), "this expression has no effect; if continuing the previous line, put %s at the end of that line", op);
-			else error_at(NT(n), "this expression has no effect; remove it, or write let _ = ... to discard it");
+			if (op) error_at(NT(n), "unused value of type %s; if continuing the previous line, put %s at the end of that line", type_str(t), op);
+			else if (value_next != NONE && (op = continuation_op(value_next, n)))
+				error_at(NT(n), "unused value of type %s; if continuing onto the next line, put %s at the end of this line, or write let _ = ... to discard it", type_str(t), op);
+			else error_at(NT(n), "unused value of type %s; bind it, remove it, or write let _ = ... to discard it", type_str(t));
 		}
 		break;
 	}

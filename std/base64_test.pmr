@@ -1,3 +1,22 @@
+import "std/prop"
+
+// One of the four forms: an alphabet with or without padding.
+struct Variant {
+    name:   Str,
+    encode: *fn(data: []u8, allocator: *mut mem::Allocator) -> Str,
+    decode: *fn(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64,
+}
+
+let VARIANTS: Array[Variant] = [
+    Variant(name = "standard", encode = encode,         decode = decode),
+    Variant(name = "url",      encode = encode_url,     decode = decode_url),
+    Variant(name = "raw",      encode = encode_raw,     decode = decode_raw),
+    Variant(name = "raw_url",  encode = encode_raw_url, decode = decode_raw_url),
+]
+
+// A text that a decoder must reject, and the offset it must report.
+struct Rejected { text: Str, offset: int }
+
 #alloc fn test_base64_padding_and_binary() {
     let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
     let mut memory = mut arena.allocator()
@@ -16,4 +35,220 @@
             panic("accepted ", invalid)
         }
     }
+}
+
+// RFC 4648 section 10: the prefixes of "foobar". The raw forms are the padded ones without their "=".
+#alloc fn test_base64_rfc_vectors_in_every_variant() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    let plain              = "foobar"
+    let padded: Array[Str] = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    let raw: Array[Str]    = ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"]
+    for i in 0..padded.len() {
+        let prefix = plain.slice(0, i)
+        assert(encode(prefix, &mut memory) == padded[i])
+        assert(encode_url(prefix, &mut memory) == padded[i])
+        assert(encode_raw(prefix, &mut memory) == raw[i])
+        assert(encode_raw_url(prefix, &mut memory) == raw[i])
+        for variant in VARIANTS {
+            let text  = variant.encode(prefix, &mut memory)
+            let bytes = variant.decode(text, &mut memory) orelse panic("${variant.name} rejected ${text}")
+            assert(Str.from_bytes(bytes) == prefix, variant.name)
+        }
+    }
+}
+
+#alloc fn test_base64_empty_input() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    let empty: []u8 = []
+    for variant in VARIANTS {
+        assert(variant.encode(empty, &mut memory) == "", variant.name)
+        let bytes = variant.decode("", &mut memory) orelse panic("${variant.name} rejected the empty text")
+        assert(bytes.len() == 0, variant.name)
+    }
+}
+
+// The digits 62 and 63 are the only ones that differ: "+/" in the standard alphabet, "-_" in the URL-safe one.
+#alloc fn test_base64_alphabets_differ_in_the_last_two_digits() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    let three: [3]u8 = [0xFB, 0xFF, 0xFF]
+    let two: [2]u8   = [0xFB, 0xFF]
+    let one: [1]u8   = [0xFB]
+    assert(encode(three, &mut memory) == "+///" and encode_url(three, &mut memory) == "-___")
+    assert(encode_raw(three, &mut memory) == "+///" and encode_raw_url(three, &mut memory) == "-___")
+    assert(encode(two, &mut memory) == "+/8=" and encode_url(two, &mut memory) == "-_8=")
+    assert(encode_raw(two, &mut memory) == "+/8" and encode_raw_url(two, &mut memory) == "-_8")
+    assert(encode(one, &mut memory) == "+w==" and encode_url(one, &mut memory) == "-w==")
+    assert(encode_raw(one, &mut memory) == "+w" and encode_raw_url(one, &mut memory) == "-w")
+    let mut bytes = Array[u8].with_len(&mut memory, 256)
+    for i in 0..256 { set bytes[i] = u8(i) }
+    for variant in VARIANTS {
+        let text = variant.encode(bytes, &mut memory)
+        let back = variant.decode(text, &mut memory) orelse panic("${variant.name} rejected its own text")
+        assert(Str.from_bytes(back) == Str.from_bytes(bytes), variant.name)
+    }
+}
+
+fn expect_rejected(variant: Variant, allocator: *mut mem::Allocator, cases: []Rejected) {
+    for rejected in cases {
+        if let _ = variant.decode(rejected.text, mut allocator) {
+            panic("${variant.name} accepted ${rejected.text}")
+        } else err {
+            assert(err.offset == rejected.offset, "${variant.name} ${rejected.text}")
+        }
+    }
+}
+
+#alloc fn test_base64_standard_rejections_and_offsets() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    expect_rejected(VARIANTS[0], &mut memory, [
+        Rejected(text = "A",         offset = 1),
+        Rejected(text = "AA",        offset = 2),
+        Rejected(text = "Zg",        offset = 2),
+        Rejected(text = "Zm8",       offset = 3),
+        Rejected(text = "A===",      offset = 1),
+        Rejected(text = "====",      offset = 0),
+        Rejected(text = "=AAA",      offset = 0),
+        Rejected(text = "AA=A",      offset = 2),
+        Rejected(text = "AA?A",      offset = 2),
+        Rejected(text = "A AA",      offset = 1),
+        Rejected(text = "A\tAA",     offset = 1),
+        Rejected(text = "A\rAA",     offset = 1),
+        Rejected(text = "AAAA\n",    offset = 5),
+        Rejected(text = "AA\0A",     offset = 2),
+        Rejected(text = "éAA",       offset = 0),
+        Rejected(text = "AB==",      offset = 1),
+        Rejected(text = "AAB=",      offset = 2),
+        Rejected(text = "AA==AA==",  offset = 2),
+        Rejected(text = "AAAAAA===", offset = 9),
+        Rejected(text = "AAAA====",  offset = 4),
+        Rejected(text = "-___",      offset = 0),
+        Rejected(text = "AA_A",      offset = 2),
+        Rejected(text = "AA-A",      offset = 2),
+    ])
+}
+
+#alloc fn test_base64_url_rejections_and_offsets() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    expect_rejected(VARIANTS[1], &mut memory, [
+        Rejected(text = "+///", offset = 0),
+        Rejected(text = "AA+A", offset = 2),
+        Rejected(text = "AA/A", offset = 2),
+        Rejected(text = "-_8",  offset = 3),
+        Rejected(text = "-w",   offset = 2),
+        Rejected(text = "-_9=", offset = 2),
+        Rejected(text = "-x==", offset = 1),
+        Rejected(text = "A===", offset = 1),
+        Rejected(text = "AA=A", offset = 2),
+        Rejected(text = "A AA", offset = 1),
+    ])
+}
+
+#alloc fn test_base64_raw_rejections_and_offsets() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    expect_rejected(VARIANTS[2], &mut memory, [
+        Rejected(text = "A",         offset = 1),
+        Rejected(text = "AAAAA",     offset = 5),
+        Rejected(text = "AAAAAAAAA", offset = 9),
+        Rejected(text = "Zg==",      offset = 2),
+        Rejected(text = "Zm8=",      offset = 3),
+        Rejected(text = "Zg=",       offset = 2),
+        Rejected(text = "=",         offset = 1),
+        Rejected(text = "==",        offset = 0),
+        Rejected(text = "AB",        offset = 1),
+        Rejected(text = "AAB",       offset = 2),
+        Rejected(text = "AA A",      offset = 2),
+        Rejected(text = "-___",      offset = 0),
+        Rejected(text = "AA_",       offset = 2),
+        Rejected(text = "-w",        offset = 0),
+    ])
+}
+
+#alloc fn test_base64_raw_url_rejections_and_offsets() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "base64")
+    let mut memory = mut arena.allocator()
+    expect_rejected(VARIANTS[3], &mut memory, [
+        Rejected(text = "A",     offset = 1),
+        Rejected(text = "AAAAA", offset = 5),
+        Rejected(text = "Zg==",  offset = 2),
+        Rejected(text = "Zm8=",  offset = 3),
+        Rejected(text = "-_8=",  offset = 3),
+        Rejected(text = "+///",  offset = 0),
+        Rejected(text = "AA+",   offset = 2),
+        Rejected(text = "AA/A",  offset = 2),
+        Rejected(text = "+w",    offset = 0),
+        Rejected(text = "AB",    offset = 1),
+        Rejected(text = "AAB",   offset = 2),
+        Rejected(text = "-_9",   offset = 2),
+        Rejected(text = "A AA",  offset = 1),
+    ])
+}
+
+#alloc fn test_base64_round_trips_any_bytes_in_every_variant() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "base64")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let data = mut tape.bytes(mut scratch, 48)
+        let mut holds = true
+        for variant in VARIANTS {
+            let text  = variant.encode(data, mut scratch)
+            let bytes = variant.decode(text, mut scratch) orelse panic("${variant.name} rejected its own text")
+            set holds = holds and (Str.from_bytes(bytes) == Str.from_bytes(data))
+        }
+        holds
+    })
+}
+
+// The four encodings of the same bytes differ only in the padding and in the last two digits.
+#alloc fn test_base64_variants_agree_on_any_bytes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "base64")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let data     = mut tape.bytes(mut scratch, 48)
+        let standard = encode(data, mut scratch)
+        let url      = encode_url(data, mut scratch)
+        let raw      = encode_raw(data, mut scratch)
+        let raw_url  = encode_raw_url(data, mut scratch)
+        let unpadded = standard.trim_suffix("=").trim_suffix("=")
+        (standard.len() == ((data.len() + 2) / 3) * 4) and
+            (raw.len() == ((data.len() * 4) + 2) / 3) and
+            (raw == unpadded) and
+            (url == standard.replace(mut scratch, "+", "-").replace(mut scratch, "/", "_")) and
+            (raw_url == raw.replace(mut scratch, "+", "-").replace(mut scratch, "/", "_")) and
+            (not url.contains("+")) and
+            (not url.contains("/")) and
+            (not raw.contains("=")) and
+            (not raw_url.contains("="))
+    })
+}
+
+// Strict decoding: text that a decoder accepts is exactly what its encoder writes for those bytes, and a
+// rejection reports an offset inside the text or at its end.
+#alloc fn test_base64_decode_of_any_text_is_canonical_or_an_error() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "base64")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let text = draw_text(mut tape, mut scratch)
+        let mut holds = true
+        for variant in VARIANTS {
+            if let bytes = variant.decode(text, mut scratch) {
+                set holds = holds and (variant.encode(bytes, mut scratch) == text)
+            } else err {
+                set holds = holds and (err.offset >= 0) and (err.offset <= text.len())
+            }
+        }
+        holds
+    })
+}
+
+// Up to 12 characters, mostly digits of both alphabets and "=", so that many drawn texts are nearly valid.
+fn draw_text(tape: *mut prop::Tape, allocator: *mut mem::Allocator) -> Str {
+    let likely = "AQgw0159+/-_=B "
+    let mut text = String.with_cap(mut allocator, 12)
+    for _ in 0..mut tape.pick(13) {
+        mut text.push(mut allocator, likely.byte_at(mut tape.pick(likely.len())))
+    }
+    return text.as_str()
 }

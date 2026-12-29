@@ -1,7 +1,8 @@
 # Writing pomar as an agent
 
 Read this before you write, port or clean up pomar code. It says how to use what pomar has over C. The
-forms are in `doc/guide.md` (read it all, it is short), std in `doc/std.md`, the reasons in `doc/spec/`.
+forms are in `doc/guide.md` (read it all, it is short), std in `doc/std.md`, the reasons in `doc/spec/`,
+the defaults and their limits in `doc/defaults.md` (read it before a program takes outside input or ships).
 This file repeats none of them. The suite keeps it under 160 lines.
 
 The most common failure is C written in pomar syntax: int constants for a closed set, `-1` for "none",
@@ -15,8 +16,10 @@ everywhere. Do not add to that.
 ```
 pomar api std/x                      # before you write a helper: std probably has it
 pomar check . --deny-warnings        # done means this passes; a warning names the pomar form
+pomar check . --fix                  # rewrites what a warning has one safe answer for, then checks
 pomar fmt .                          # before you finish
 pomar test .                         # x_test.pmr beside x.pmr, fn test_name(), like go test
+pomar test . --failed                # only what failed last time; --slowest 5 lists the slowest tests
 ```
 
 A warning is a finding, not noise. Fix it; do not rename things to dodge it.
@@ -70,6 +73,10 @@ Ordered by how often they turned up. Each row is a rule.
 | `#cast(f64, n)`, `#cast(f32, n)` of an integer | `f64(n)` or nothing (widening is implicit), `f32(n)`: the same conversion, unchecked either way |
 | `#cast(*u8, 0)`, `mem::null[T]()`, `mem::is_null(p)`, a `*T` that C may leave NULL | `?*T`: `none`, `p == none`, `let p = c_open(..) orelse return ...`. It is the pointer itself, so it costs nothing and an extern takes and returns it |
 | `import "std/mem"`, an import kept "just in case" | nothing: `mem::` works in every file with no import, and an import nothing names is a warning: delete it. `pomar check .` checks every module of the folder, imported or not, so never write a stub `main.pmr` that imports modules to get them checked |
+| a `Map` or `Set` keyed by outside input (headers, JSON members, user names) | `collections::SecureMap`, or `collections::BTreeMap` for sorted keys: chosen keys can collide in the builtin hash and make it slow |
+| an `Array` of slots plus a generation or a free list, an index kept as an id | `collections::SlotMap[T]`: `insert` returns a `SlotKey`, and a key whose value was removed finds nothing |
+| a temp file and a `rename`, a scratch folder deleted by hand | `os::write_file_atomic(mut allocator, path, bytes)`; `os::TempDir.create(mut allocator)`, which every path ends with `os::remove` or `os::keep` |
+| a test that loops over random or hand-listed inputs of a parser, a codec or a round trip | `prop::check` (`std/prop`): it generates the input and shrinks a failure; pin that failure with `prop::replay` |
 | a helper next to a std function: sort, digit test, pid, path base | the std function. `pomar api std/x \| grep word` finds it |
 
 ## Memory

@@ -43,6 +43,7 @@ typedef void (APIENTRY *GLDEBUGPROC)(GLenum source, GLenum type, GLuint id, GLen
 /* host imports from rt/wasm/webgl.mjs */
 __attribute__((noreturn)) void pmr_gl_unavailable(const char *name, int len);
 int pmr_gl_string(GLenum name, int index, char *buf, int cap);
+int pmr_gl_has_context(void);   /* only the page knows if its context is lost */
 #define PMR_GL_LACKS(f) pmr_gl_unavailable(f, sizeof f - 1)
 
 /* GL hands out strings that stay valid, so each one is copied into wasm memory once. */
@@ -64,6 +65,7 @@ static const GLubyte *pmr_gl_string_of(GLenum name, int index) {
 const GLubyte *pomar_glGetString(GLenum name) { return pmr_gl_string_of(name, -1); }
 const GLubyte *pomar_glGetStringi(GLenum name, GLuint index) { return pmr_gl_string_of(name, (int)index); }
 void pomar_gl_debug_output(void) { PMR_GL_LACKS("glDebugMessageCallback (gl::debug_output)"); }
+int pomar_gl_has_context(void) { return pmr_gl_has_context(); }
 
 /* imported from the host as pomar_glFoo, see rt/wasm/webgl.mjs:
    glCullFace glFrontFace glHint glLineWidth glScissor glTexParameterf glTexParameterfv glTexParameteri
@@ -1910,5 +1912,12 @@ void pomar_gl_debug_output(void) {
 	pomar_glEnable(0x92E0);   /* GL_DEBUG_OUTPUT */
 	pomar_glEnable(0x8242);   /* GL_DEBUG_OUTPUT_SYNCHRONOUS */
 	pomar_glDebugMessageCallback(pomar_gl_debug_print, 0);
+}
+
+/* Asks again on every call: a context can come and go. pomar_gl_need would stop the program without a GL library. */
+int pomar_gl_has_context(void) {
+	void *p = pomar_gl_proc("glGetString");
+	if (!p) return 0;
+	return ((const GLubyte *(APIENTRY *)(GLenum))p)(0x1F02) != 0;   /* GL_VERSION */
 }
 #endif

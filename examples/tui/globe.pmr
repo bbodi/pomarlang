@@ -238,7 +238,7 @@ fn steer(frame: *Frame, app: *mut App, dt: f64) {
 fn sample(session: *mut mem::Allocator, app: *mut App, dt: f64) {
     for mut region in &mut app.regions {
         let target = if region.samples.len() > 0 then region.samples[region.samples.len() - 1] else region.latency.pos
-        step(&mut region.latency, target, dt, freq = 6.0)
+        let _ = step(&mut region.latency, target, dt, freq = 6.0)
     }
     if app.clock < app.sample_at then return
     set app.sample_at = app.clock + 0.25
@@ -256,7 +256,7 @@ fn sample(session: *mut mem::Allocator, app: *mut App, dt: f64) {
         let latency = place.base * noise * (if slowed then 3.2 + random(mut app) else 1.0)
         let mut samples = &mut app.regions[i].samples
         if samples.len() >= SAMPLES {
-            mut samples.remove_at(0)
+            let _ = mut samples.remove_at(0)
         }
         // never grows past its first size: one went out above when it was full
         mut samples.push(mut session, latency)
@@ -410,10 +410,10 @@ fn cities(frame: *mut Frame, app: *App, stage: Rect) {
         let pulse  = (int((app.clock / 0.4) + f64(i)) % 3) == 0
         let color  = latency_color(app.regions[i].latency.pos)
         if (column >= (stage.x + stage.w)) or (row >= (stage.y + stage.h)) then continue
-        tui::put(mut frame, column, row, if pulse then "◉" else "●", style = Style().fg(color).bold())
+        let _ = tui::put(mut frame, column, row, if pulse then "◉" else "●", style = Style().fg(color).bold())
         let room = (stage.x + stage.w) - (column + 2)
         if (app.view.radius > 40.0) and (spot.facing > 0.45) and (str_width(place.name) <= room) {
-            tui::put(mut frame, column + 2, row, place.name, style = muted)
+            let _ = tui::put(mut frame, column + 2, row, place.name, style = muted)
         }
     }
 }
@@ -422,16 +422,16 @@ fn cities(frame: *mut Frame, app: *App, stage: Rect) {
 // four times the region's usual latency, so a quiet region sits low and a slow one hits the top.
 fn side_panel(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, r: Rect) {
     let muted = theme::colored(theme::dim())
-    tui::put(mut frame, r.x, r.y, "latency, last 12 s", style = muted)
+    let _ = tui::put(mut frame, r.x, r.y, "latency, last 12 s", style = muted)
     for i, place in PLACES {
         let y = r.y + 2 + (i * 2)
         if y >= (r.y + r.h) then break
         let region  = app.regions[i]
         let latency = region.latency.pos
         let color   = latency_color(latency)
-        tui::put(mut frame, r.x, y, place.name, style = Style().bold())
+        let _ = tui::put(mut frame, r.x, y, place.name, style = Style().bold())
         let number = fmt(mut allocator, "${int(round(latency))} ms")
-        tui::put(mut frame, r.x + r.w - str_width(number), y, number, style = Style().fg(color))
+        let _ = tui::put(mut frame, r.x + r.w - str_width(number), y, number, style = Style().fg(color))
         sparkline(
             mut frame,
             Rect(x = r.x + 14, y = y, w = r.w - 33, h = 1),
@@ -451,11 +451,11 @@ fn side_panel(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, r: R
 fn labels(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
     let area  = frame.area
     let muted = theme::colored(theme::dim())
-    tui::put(mut frame, 2, 0, "◆ edge", style = Style().fg(LEAF).bold())
-    tui::put(mut frame, 10, 0, "requests between regions", style = muted)
+    let _ = tui::put(mut frame, 2, 0, "◆ edge", style = Style().fg(LEAF).bold())
+    let _ = tui::put(mut frame, 10, 0, "requests between regions", style = muted)
     if let incident = app.incident {
         let warning = fmt(mut allocator, "▲ ${PLACES[incident.region].name} is slow")
-        tui::put(mut frame, area.w - str_width(warning) - 2, 0, warning, style = Style().fg(CORAL).bold())
+        let _ = tui::put(mut frame, area.w - str_width(warning) - 2, 0, warning, style = Style().fg(CORAL).bold())
     }
     let keys = [
         "drag",
@@ -469,7 +469,7 @@ fn labels(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
         "q",
         "quit",
     ]
-    help(
+    let _ = help(
         mut frame,
         Rect(x = 2, y = area.h - 1, w = area.w - 4, h = 1),
         keys,

@@ -1,0 +1,314 @@
+// TOML v1.0.0, read into a flat Doc and written line by line, in pure pomar: it builds for every target, wasm
+// included. Import it with `import "std/toml"`.
+//
+//     let doc = toml::Doc.parse(mut allocator, text) orelse err { ... }      // TomlError = BadToml | MemoryFull
+//     let top = doc.root()                                                  // a Value: the root table
+//     top.get("title")  top.path("database.ports.0")  top.len()  top.kind()  // ?Value, ?Value, int, Kind
+//     value.as_str()  as_int()  as_f64()  as_bool()  as_datetime()           // ?T: none on another kind
+//     for item in toml::items(routes) { }  for key, item in toml::members(top) { }
+//     toml::validate(mut allocator, text) orelse err { ... }                // only checks the text
+//
+//     let mut w = toml::Writer(mut allocator)
+//     mut w.comment(mut allocator, "written by the installer")
+//     mut w.kv_str(mut allocator, "title", "demo")
+//     mut w.table(mut allocator, "server.http")
+//     mut w.kv_int(mut allocator, "port", 8080)
+//     let text = w.finish()
+//
+// The text may come from strangers. Doc.parse and validate never panic on it: text that is not TOML is a
+// BadToml with its line and column, and an allocator with no room is a MemoryFull.
+//
+// Parsing is strict:
+//
+// - The text is UTF-8, with no control character but tab outside a line end, in comments too.
+// - A key is defined once, a table once, and an inline table or an array written with [ ] is closed: no later
+//   line adds to it. A dotted key adds only to tables that dotted keys of the same table made.
+// - Integers fit in an int, so 64 bits. Dates and times are checked: month 13, February 30 and hour 24 fail.
+// - Tables and arrays nest at most MAX_DEPTH deep.
+//
+// Memory: a Doc is flat. Its values are nodes in one Array, each table and array a record in a second one, and
+// two Arrays of numbers put them in order: no value is allocated by itself. Keys and strings are slices of the
+// parsed text, so keep that text alive as long as the Doc. Only a key or a string with an escape is decoded into
+// the allocator. The Arrays grow by doubling, so an arena holds about twice the final size after a parse.
+// In a table, get finds a key through a balanced tree over the keys. It needs no hash, so no choice of keys
+// makes it slow.
+
+// How deep tables and arrays may nest below the root table. Text that nests deeper is a BadToml, so neither
+// parsing nor a walk over the Doc can overflow the stack. A dotted key or a header counts one for each name.
+pub let MAX_DEPTH = 64
+
+// The error for text that is not TOML: line and col say where, both counted from 1 and col in bytes, and why
+// says what is wrong.
+pub error BadToml { line: int, col: int, why: Str }
+
+// The allocator has no room for the Doc.
+pub error MemoryFull
+
+// What parsing can fail with: text that is not TOML, or an allocator that is full.
+pub error TomlError = BadToml | MemoryFull
+
+// What a Value holds. The four TOML dates and times, with an offset or local, are all DateTime.
+pub enum Kind { Table, Array, String, Int, Float, Bool, DateTime }
+
+// A parsed TOML document.
+// Its Values are numbers into its Arrays, so a Doc can be moved and copied; a copy shares the Arrays.
+// cost: four Arrays in the allocator that parsed it, and one buffer for each key or string with an escape
+pub struct Doc {
+    nodes:      Array[Node],        // every value, the root table first
+    containers: Array[Container],   // every table and array, the root table first
+    order:      Array[int],         // the nodes of each container's members, in the order of the text
+    decoded:    Array[Str],         // the keys and strings with escapes, which are the allocator's and not the text's
+}
+
+// One value of a Doc: a handle of two words, copied freely. It is valid while its Doc is alive and stays where
+// it is.
+pub struct Value {
+    doc: *Doc,
+    id:  int,   // its node in doc.nodes
+}
+
+// One value, with its key in the table that holds it.
+struct Node {
+    key:     Str,    // "" for an element of an array and for the root table
+    content: Content,
+    next:    ?int,   // the node after it in the same table or array
+    // The members of one table also form an AA tree ordered by key, which get and the duplicate check walk.
+    lower:  ?int,
+    higher: ?int,
+    level:  int,
+}
+
+// What a node holds. A table or an array holds the number of its record in Doc.containers.
+enum Content {
+    Table:    int,
+    Array:    int,
+    String:   Str,
+    Int:      int,
+    Float:    f64,
+    Bool:     bool,
+    DateTime: Str,   // as the text wrote it
+}
+
+// The members of one table or the elements of one array.
+struct Container {
+    first:  ?int,   // its nodes in the order of the text, linked by Node.next
+    last:   ?int,
+    count:  int,
+    index:  ?int,   // a table: the root of the AA tree over its members' keys
+    start:  int,    // where its nodes start in Doc.order, once the whole text is parsed
+    origin: Origin,
+}
+
+// How the text made a table or an array, which decides what later text may add to it.
+enum Origin {
+    Implicit,   // a table named only on the way to a deeper header: [a.b] makes a so, and [a] may still define it
+    Header,     // a table that [a] defined, an element of [[a]], or the root table
+    Dotted,     // a table that a dotted key made, a.b = 1: only dotted keys add to it
+    Inline,     // { ... }: closed
+    Literal,    // an array written [ ... ]: closed
+    Tables,     // an array of tables: each [[a]] adds an element
+}
+
+// Where a line adds its keys: a table, and how deep that table is below the root.
+struct Spot {
+    table: int,   // its record in Doc.containers
+    depth: int,
+}
+
+// Parses text, a whole TOML document, into a Doc.
+// A failed parse gives back to allocator what it took.
+// cost: the Doc's Arrays and the keys and strings with escapes in allocator; every other key and string shares text
+pub fn Doc.parse(allocator: *mut mem::Allocator, text: Str) -> Doc | TomlError {
+    let mut parser = Parser(text = text, pos = 0, doc = Doc(nodes = [], containers = [], order = [], decoded = []))
+    parse_document(&mut parser, mut allocator) orelse err {
+        free(parser.doc, mut allocator)
+        return err
+    }
+    return parser.doc
+}
+
+// Checks that text is a TOML document, and keeps nothing.
+// cost: as Doc.parse, given back to allocator before it returns; an arena keeps it until it is reset
+pub fn validate(allocator: *mut mem::Allocator, text: Str) -> Nothing | TomlError {
+    let doc = Doc.parse(mut allocator, text) orelse return
+    free(doc, mut allocator)
+}
+
+// Gives the Doc's Arrays and decoded strings back to allocator, the one that parsed it. Its Values are dead
+// from then on.
+// A heap needs this to reuse the memory. An arena frees a Doc with everything else at its reset.
+pub fn free(doc: *Doc, allocator: *mut mem::Allocator) {
+    for text in doc.decoded { text.free(mut allocator) }
+    doc.decoded.free(mut allocator)
+    doc.order.free(mut allocator)
+    doc.containers.free(mut allocator)
+    doc.nodes.free(mut allocator)
+}
+
+// The root table of the Doc, which holds the keys written before the first header and every table.
+pub fn root(doc: *Doc) -> Value { return Value(doc = doc, id = 0) }
+
+// What value holds: toml::kind(value) == toml::Kind.Table.
+pub fn kind(value: Value) -> Kind {
+    let content = value.content()
+    return if content as Content.{
+        Table    => Kind.Table
+        Array    => Kind.Array
+        String   => Kind.String
+        Int      => Kind.Int
+        Float    => Kind.Float
+        Bool     => Kind.Bool
+        DateTime => Kind.DateTime
+    }
+}
+
+// The number of members of a table or of elements of an array. It is 0 for any other kind.
+pub fn len(value: Value) -> int {
+    let members = value.container() orelse return 0
+    return members.count
+}
+
+// The member of a table named key, or none when the table has no such key or value is of another kind.
+// key is one name: a dot in it is a part of the name. Use path to walk several tables.
+// cost: O(log n) key comparisons for a table of n members; no allocation
+pub fn get(value: Value, key: Str) -> ?Value {
+    let content = value.content()
+    if content as Content.Table {
+        let id = find(value.doc, content.value, key) orelse return
+        return Value(doc = value.doc, id = id)
+    }
+    return none
+}
+
+// The element of an array at index, counted from 0, or none when index is outside the array or value is of
+// another kind.
+// cost: O(1); no allocation
+pub fn at(value: Value, index: int) -> ?Value {
+    let content = value.content()
+    if content as Content.Array {
+        let elements = &value.doc.containers[content.value]
+        if (index >= 0) and (index < elements.count) {
+            return Value(doc = value.doc, id = value.doc.order[elements.start + index])
+        }
+    }
+    return none
+}
+
+// The value that dotted names from value, or none when nothing is there: "database.host" is member host of member
+// database, and "routes.1.path" goes through element 1 of the array routes.
+// A part names a key in a table and is an index in an array: digits, with no sign and no leading zero. The
+// empty path is value itself. A key with a dot in its name cannot be written here: use get for it.
+// cost: one get or at for each part; no allocation
+pub fn path(value: Value, dotted: Str) -> ?Value {
+    let mut current = value
+    if dotted.len() == 0 then return current
+    for part in dotted.split(".") {
+        let next = if current.kind() == Kind.Array {
+            at(current, element_index(part) orelse return)
+        } else {
+            get(current, part)
+        }
+        set current = next orelse return
+    }
+    return current
+}
+
+// The text a string holds, with its escapes decoded, or none for another kind.
+pub fn as_str(value: Value) -> ?Str {
+    let content = value.content()
+    if content as Content.String { return content.value }
+    return none
+}
+
+// The integer value holds, or none for another kind, a float included.
+pub fn as_int(value: Value) -> ?int {
+    let content = value.content()
+    if content as Content.Int { return content.value }
+    return none
+}
+
+// The number value holds as an f64: a float as it is, inf and nan included, and an integer as the nearest f64.
+// It is none for any other kind.
+pub fn as_f64(value: Value) -> ?f64 {
+    let content = value.content()
+    if content as Content.{
+        Float => return content.value
+        Int   => return f64(content.value)
+        Table, Array, String, Bool, DateTime => return none
+    }
+}
+
+// The bool value holds, or none for another kind.
+pub fn as_bool(value: Value) -> ?bool {
+    let content = value.content()
+    if content as Content.Bool { return content.value }
+    return none
+}
+
+// The date or time value holds, as the text wrote it, or none for another kind: 1979-05-27T07:32:00Z,
+// 1979-05-27 07:32:00.5, 1979-05-27 or 07:32:00. Its digits are checked, so it names a real day and time.
+pub fn as_datetime(value: Value) -> ?Str {
+    let content = value.content()
+    if content as Content.DateTime { return content.value }
+    return none
+}
+
+// Runs body on each element of an array, in order. It does nothing for a value of another kind.
+pub fn items(value: Value, body: #block(item: Value)) {
+    let content = value.content()
+    if content as Content.Array {
+        let elements = value.doc.containers[content.value]
+        for place in elements.start..(elements.start + elements.count) {
+            body(Value(doc = value.doc, id = value.doc.order[place]))
+        }
+    }
+}
+
+// Runs body on each member of a table, in the order of the text. It does nothing for a value of another kind.
+pub fn members(value: Value, body: #block(key: Str, item: Value)) {
+    let content = value.content()
+    if content as Content.Table {
+        let held = value.doc.containers[content.value]
+        for place in held.start..(held.start + held.count) {
+            let id = value.doc.order[place]
+            body(value.doc.nodes[id].key, Value(doc = value.doc, id = id))
+        }
+    }
+}
+
+fn content(value: Value) -> Content { return value.doc.nodes[value.id].content }
+
+// The record of the table or array value is, or none for a value that holds no others.
+fn container(value: Value) -> ?Container {
+    let content = value.content()
+    if content as Content.{
+        Table => return value.doc.containers[content.value]
+        Array => return value.doc.containers[content.value]
+        String, Int, Float, Bool, DateTime => return none
+    }
+}
+
+// The node of the member of table named key, through the tree over the table's keys.
+fn find(doc: *Doc, table: int, key: Str) -> ?int {
+    let mut cursor = doc.containers[table].index
+    loop {
+        let id = cursor orelse return
+        if Ordering.compare(key, doc.nodes[id].key) == {
+            Ordering.Less    => set cursor = doc.nodes[id].lower
+            Ordering.Equal   => return id
+            Ordering.Greater => set cursor = doc.nodes[id].higher
+        }
+    }
+}
+
+// An array index as path writes it: digits, no sign, no leading zero.
+fn element_index(part: Str) -> ?int {
+    if (part.len() == 0) or (part.len() > 18) then return none
+    if (part.len() > 1) and (part.byte_at(0) == c'0') then return none
+    let mut index = 0
+    for byte in part.as_bytes() {
+        if not is_digit(byte) then return none
+        set index = (index * 10) + int(byte - c'0')
+    }
+    return index
+}

@@ -14,10 +14,10 @@ import "std/os"
     println("handle ok ", os::handle(&file) > 2)
     os::write(&mut file, "data") orelse panic("write failed")
     os::sync(&mut file)          orelse panic("sync failed")
-    os::close(own file)
+    let _ = os::close(own file)
     if let again = os::File.create_new(path) {
         println("made twice")
-        os::close(own again)
+        let _ = os::close(own again)
     } else failure {
         if failure as os::CreateError.{
             Exists      => println("exists: ", failure.path == path)
@@ -72,20 +72,20 @@ import "std/os"
 
     let script = fmt(&mut memory, dir, "/script")
     let own exe = os::File.create(script, mode = os::Mode.Executable) orelse panic("create failed")
-    os::close(own exe)
+    let _ = os::close(own exe)
     show_mode(&mut memory, "create executable", script)
     let frozen = fmt(&mut memory, dir, "/frozen")
     let own frozen_file = os::File.create_new(frozen, mode = os::Mode.ReadOnly) orelse panic("create_new failed")
     os::write(&mut frozen_file, "still writable through this handle")           orelse panic("write failed")
-    os::close(own frozen_file)
+    let _ = os::close(own frozen_file)
     show_mode(&mut memory, "create_new read-only", frozen)
     let copied   = fmt(&mut memory, dir, "/copied")
     let previous = os::file_mode(secret) orelse panic("file_mode failed")
     let own bits = os::File.create_new(copied, mode = os::Mode.Bits(previous)) orelse panic("create_new failed")
-    os::close(own bits)
+    let _ = os::close(own bits)
     show_mode(&mut memory, "create_new bits", copied)
     let own app = os::File.open_append(fmt(&mut memory, dir, "/app"), mode = os::Mode.Bits(0o640)) orelse panic("open_append failed")
-    os::close(own app)
+    let _ = os::close(own app)
     show_mode(&mut memory, "open_append bits", fmt(&mut memory, dir, "/app"))
 
     // links: a relative target counts from the link's folder
@@ -108,7 +108,7 @@ import "std/os"
     }
     if let h = os::File.create_new(link) {
         println("made through a dangling link")
-        os::close(own h)
+        let _ = os::close(own h)
     } else failure {
         println("dangling link: refused")
     }

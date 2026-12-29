@@ -1,0 +1,37 @@
+// One of each trust boundary, on a line test/audit.sh names.
+import "std/net"
+
+#library("m")
+#c_source("native/add.c", include = "native", define = "OFFSET=4")
+
+#link("c_add") extern fn c_add(x: int) -> int
+#alloc extern fn c_buffer(size: int) -> *u8
+
+#unsafe let mut calls = 0
+
+#unsafe fn poke(p: *mut int) {
+    set *p = 1
+}
+
+#alloc fn grab(size: int) -> *u8 {
+    return #alloc #unsafe c_buffer(size)
+}
+
+fn count() -> int {
+    #unsafe set calls = calls + 1
+    return calls
+}
+
+#alloc fn main() {
+    let slot = {
+        let mut value = 0
+        #unsafe poke(&mut value)
+        value
+    }
+    let _ = #alloc grab(8)
+    let mut arena     = #alloc mem::Arena.create(64 * mem::KB, name = "audit")
+    let mut allocator = mut arena.allocator()
+    let own conn      = net::Conn.dial(&mut allocator, "example.org", 80) orelse _ { return }
+    net::close(own conn)
+    println(#unsafe c_add(count() + slot))
+}

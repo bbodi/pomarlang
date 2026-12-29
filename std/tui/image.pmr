@@ -466,15 +466,15 @@ fn send_placements(frame: *mut Frame) {
         // one of the two at most touches placements, so neither index moves under the other
         if let at = oldest {
             set frame.new_placements[i].drops_placement = some(terminal.placements[at])
-            mut terminal.placements.swap_remove(at)
+            let _ = mut terminal.placements.swap_remove(at)
         }
         if let at = gone_at {
             let gone = terminal.images[at].id
             set frame.new_placements[i].drops_image = some(gone)
-            mut terminal.images.remove_at(at)
+            let _ = mut terminal.images.remove_at(at)
             loop {
                 let held = terminal.placements.index_of_where({ placed => placed.image == gone }) orelse break
-                mut terminal.placements.swap_remove(held)
+                let _ = mut terminal.placements.swap_remove(held)
             }
         }
         if let data = new.data and not sent {
@@ -486,7 +486,7 @@ fn send_placements(frame: *mut Frame) {
             placement_ids(mut terminal, placed.id, placed.cols, placed.rows)
             kitty_end(mut terminal)
         }
-        mut terminal.placements.try_push(placed)
+        let _ = mut terminal.placements.try_push(placed)
     }
 }
 
@@ -537,7 +537,7 @@ fn send_image(terminal: *mut Terminal, new: NewPlacement, data: Str) {
         kitty_end(mut terminal)
         set from = until
     }
-    mut terminal.images.try_push(SentImage(id = placed.image))
+    let _ = mut terminal.images.try_push(SentImage(id = placed.image))
 }
 
 // The placements and images send_placements took out, deleted: show calls it after the cells, so each shows until

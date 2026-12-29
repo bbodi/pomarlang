@@ -42,6 +42,7 @@ pub struct Heap {
 // Creates a heap of cap bytes. Call it during setup, because it asks the OS for the address space.
 // Debug messages refer to the heap by name, or by the source line that created it if name is empty.
 // With commit_now every page is made usable at once, so running out of memory can only happen here.
+// panics: cap <= 0, no address space left, or too many arenas and heaps
 pub #alloc fn Heap.create(
     cap: int,
     commit_now: bool               = false,
@@ -49,15 +50,18 @@ pub #alloc fn Heap.create(
     loc:        SourceCodeLocation = #caller_location,
 ) -> Heap {
     let mut usage = #alloc mem::reserve_range(cap, "heap", name, loc)
-    if commit_now {
-        mem::commit_range(usage, cap)
+    let committed = if commit_now {
+        let committed = mem::commit_range(usage, cap)
         #unsafe mem::zero_bytes(mut mem::data_of(usage), cap)   // touches every page
+        committed
+    } else {
+        0
     }
     return Heap(
         usage     = usage,
         cap       = usage.limit,
         pos       = 0,
-        committed = 0,
+        committed = committed,
         last      = none,
         bins      = 0,
         sub       = [64]u8(fill = 0),
@@ -129,7 +133,8 @@ fn free_block(h: *mut Heap, memory: *mut u8, loc: SourceCodeLocation) {
 }
 
 // Frees every allocation in h at once. The cap stays the same.
-pub fn free_all(h: *mut Heap, loc: SourceCodeLocation = #caller_location) {
+// With release every page past the first goes back to the OS, as for mem::Arena's free_all.
+pub fn free_all(h: *mut Heap, release: bool = false, loc: SourceCodeLocation = #caller_location) {
     if build::MEMTRACE {
         #unsafe mem::rt_memtrace_event(
             mem::EVENT_FREE_ALL,
@@ -142,7 +147,11 @@ pub fn free_all(h: *mut Heap, loc: SourceCodeLocation = #caller_location) {
             loc.line,
         )
     }
-    mem::release_bytes(mem::data_of(h.usage), #unsafe mem::at(mem::data_of(h.usage), h.pos), loc)
+    if release {
+        set h.committed = mem::release_pages(h.usage, h.pos, loc)
+    } else {
+        mem::release_bytes(mem::data_of(h.usage), #unsafe mem::at(mem::data_of(h.usage), h.pos), loc)
+    }
     set h.pos        = 0
     set h.usage.used = 0
     set h.usage.resets += 1

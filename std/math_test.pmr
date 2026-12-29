@@ -1,0 +1,344 @@
+import "std/prop"
+
+// Values at which the saturating functions and the bit functions change behaviour: the limits of each width,
+// their neighbours, and the square roots of MAX_INT and MAX_I32.
+let EDGES: [23]int = [
+    0,
+    1,
+    -1,
+    2,
+    -2,
+    MAX_INT,
+    MIN_INT,
+    MAX_INT - 1,
+    MIN_INT + 1,
+    MAX_I32,
+    MIN_I32,
+    MAX_I32 - 1,
+    MIN_I32 + 1,
+    MAX_U32,
+    MAX_U32 + 1,
+    3037000499,
+    3037000500,
+    -3037000500,
+    46340,
+    46341,
+    -46341,
+    65535,
+    65536,
+]
+
+// ---- rotations ----
+
+fn test_rotl32_and_rotr32_known_values() {
+    assert(rotl32(0x80000001, 1) == 0x00000003)
+    assert(rotr32(0x80000001, 1) == 0xC0000000)
+    assert(rotl32(0x12345678, 8) == 0x34567812)
+    assert(rotr32(0x12345678, 8) == 0x78123456)
+    assert(rotl32(0x12345678, 0) == 0x12345678 and rotr32(0x12345678, 0) == 0x12345678)
+    assert(rotl32(0, 13) == 0 and rotr32(MAX_U32, 13) == MAX_U32)
+}
+
+fn test_rotl64_and_rotr64_known_values() {
+    assert(rotl64(0x8000000000000001, 1) == 0x0000000000000003)
+    assert(rotr64(0x8000000000000001, 1) == 0xC000000000000000)
+    assert(rotl64(0x0123456789ABCDEF, 16) == 0x456789ABCDEF0123)
+    assert(rotr64(0x0123456789ABCDEF, 16) == 0xCDEF0123456789AB)
+    assert(rotl64(0x0123456789ABCDEF, 0) == 0x0123456789ABCDEF and rotr64(0x0123456789ABCDEF, 0) == 0x0123456789ABCDEF)
+    assert(rotl64(0, 13) == 0 and rotr64(MAX_U64, 13) == MAX_U64)
+}
+
+// Any count is taken modulo the width: a whole turn, a negative count and the largest counts do not panic.
+fn test_rotations_take_any_count() {
+    let word: u32 = 0x12345678
+    assert(rotl32(word, 32) == word and rotr32(word, 32) == word and rotl32(word, 64) == word)
+    assert(rotl32(word, 40) == rotl32(word, 8) and rotr32(word, 40) == rotr32(word, 8))
+    assert(rotl32(word, -8) == rotr32(word, 8) and rotr32(word, -8) == rotl32(word, 8))
+    assert(rotl32(word, -32) == word and rotr32(word, -32) == word)
+    assert(rotl32(word, MAX_INT) == rotl32(word, 31) and rotr32(word, MAX_INT) == rotr32(word, 31))
+    assert(rotl32(word, MIN_INT) == word and rotr32(word, MIN_INT) == word)
+    let wide: u64 = 0x0123456789ABCDEF
+    assert(rotl64(wide, 64) == wide and rotr64(wide, 64) == wide and rotl64(wide, 128) == wide)
+    assert(rotl64(wide, 80) == rotl64(wide, 16) and rotr64(wide, 80) == rotr64(wide, 16))
+    assert(rotl64(wide, -16) == rotr64(wide, 16) and rotr64(wide, -16) == rotl64(wide, 16))
+    assert(rotl64(wide, -64) == wide and rotr64(wide, -64) == wide)
+    assert(rotl64(wide, MAX_INT) == rotl64(wide, 63) and rotr64(wide, MAX_INT) == rotr64(wide, 63))
+    assert(rotl64(wide, MIN_INT) == wide and rotr64(wide, MIN_INT) == wide)
+}
+
+// One place at a time, count times.
+fn rotl32_by_steps(value: u32, count: int) -> u32 {
+    let mut rotated = value
+    for _ in 0..count { set rotated = (rotated << 1) | (rotated >> 31) }
+    return rotated
+}
+
+fn rotl64_by_steps(value: u64, count: int) -> u64 {
+    let mut rotated = value
+    for _ in 0..count { set rotated = (rotated << 1) | (rotated >> 63) }
+    return rotated
+}
+
+#alloc fn test_rotations_match_a_rotation_by_single_steps() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "math")
+    prop::check(&mut arena, { mut tape, mut _scratch =>
+        let wide   = mut tape.next_u64()
+        let word   = #cast(u32, wide)
+        let count  = draw_int(mut tape)
+        let left32 = mod_euclid(count, 32)
+        let left64 = mod_euclid(count, 64)
+        (rotl32(word, count) == rotl32_by_steps(word, left32)) and
+            (rotr32(word, count) == rotl32_by_steps(word, (32 - left32) % 32)) and
+            (rotl64(wide, count) == rotl64_by_steps(wide, left64)) and
+            (rotr64(wide, count) == rotl64_by_steps(wide, (64 - left64) % 64)) and
+            (rotr32(rotl32(word, count), count) == word) and
+            (rotr64(rotl64(wide, count), count) == wide) and
+            (popcount(rotl32(word, count)) == popcount(word)) and
+            (popcount(rotl64(wide, count)) == popcount(wide))
+    })
+}
+
+// ---- byte swaps and bit reversals ----
+
+fn test_bswap_known_values() {
+    assert(bswap16(0x1234) == 0x3412 and bswap16(0x00FF) == 0xFF00)
+    assert(bswap16(0) == 0 and bswap16(0xFFFF) == 0xFFFF)
+    assert(bswap32(0x12345678) == 0x78563412 and bswap32(0x000000FF) == 0xFF000000)
+    assert(bswap32(0) == 0 and bswap32(MAX_U32) == MAX_U32)
+    assert(bswap64(0x0123456789ABCDEF) == 0xEFCDAB8967452301)
+    assert(bswap64(0x00000000000000FF) == 0xFF00000000000000)
+    assert(bswap64(0) == 0 and bswap64(MAX_U64) == MAX_U64)
+}
+
+fn test_reverse_bits_known_values() {
+    assert(reverse_bits32(1) == 0x80000000 and reverse_bits32(0x80000000) == 1)
+    assert(reverse_bits32(0x12345678) == 0x1E6A2C48)
+    assert(reverse_bits32(0x0000FFFF) == 0xFFFF0000)
+    assert(reverse_bits32(0) == 0 and reverse_bits32(MAX_U32) == MAX_U32)
+    assert(reverse_bits64(1) == 0x8000000000000000 and reverse_bits64(0x8000000000000000) == 1)
+    assert(reverse_bits64(0x0123456789ABCDEF) == 0xF7B3D591E6A2C480)
+    assert(reverse_bits64(0x00000000FFFFFFFF) == 0xFFFFFFFF00000000)
+    assert(reverse_bits64(0) == 0 and reverse_bits64(MAX_U64) == MAX_U64)
+}
+
+// The lowest `width` bits of value, in the opposite order, one `group` of bits at a time: a group of 8 swaps
+// bytes, a group of 1 reverses bits.
+fn reverse_groups(value: u64, width: int, group: int) -> u64 {
+    let mask = u64((1 << group) - 1)
+    let mut reversed: u64 = 0
+    for i in 0..(width / group) {
+        set reversed = (reversed << group) | ((value >> (i * group)) & mask)
+    }
+    return reversed
+}
+
+#alloc fn test_bswap_and_reverse_bits_match_a_loop() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "math")
+    prop::check(&mut arena, { mut tape, mut _scratch =>
+        let wide  = #bitcast(u64, draw_int(mut tape))
+        let word  = #cast(u32, wide)
+        let short = #cast(u16, wide)
+        (u64(bswap16(short)) == reverse_groups(u64(short), 16, 8)) and
+            (u64(bswap32(word)) == reverse_groups(u64(word), 32, 8)) and
+            (bswap64(wide) == reverse_groups(wide, 64, 8)) and
+            (u64(reverse_bits32(word)) == reverse_groups(u64(word), 32, 1)) and
+            (reverse_bits64(wide) == reverse_groups(wide, 64, 1)) and
+            (bswap16(bswap16(short)) == short) and
+            (bswap32(bswap32(word)) == word) and
+            (bswap64(bswap64(wide)) == wide) and
+            (reverse_bits32(reverse_bits32(word)) == word) and
+            (reverse_bits64(reverse_bits64(wide)) == wide) and
+            (clz(reverse_bits32(word)) == ctz(word)) and
+            (clz(reverse_bits64(wide)) == ctz(wide))
+    })
+}
+
+// ---- saturating arithmetic ----
+
+fn test_saturating_int_limits() {
+    assert(saturating_add_int(2, 3) == 5 and saturating_add_int(-2, -3) == -5 and saturating_add_int(0, 0) == 0)
+    assert(saturating_add_int(MAX_INT, 0) == MAX_INT and saturating_add_int(MAX_INT - 1, 1) == MAX_INT)
+    assert(saturating_add_int(MAX_INT, 1) == MAX_INT and saturating_add_int(1, MAX_INT) == MAX_INT)
+    assert(saturating_add_int(MAX_INT, MAX_INT) == MAX_INT and saturating_add_int(MIN_INT, MIN_INT) == MIN_INT)
+    assert(saturating_add_int(MIN_INT, -1) == MIN_INT and saturating_add_int(-1, MIN_INT) == MIN_INT)
+    assert(saturating_add_int(MIN_INT + 1, -1) == MIN_INT and saturating_add_int(MIN_INT, MAX_INT) == -1)
+    assert(saturating_sub_int(5, 3) == 2 and saturating_sub_int(-5, -3) == -2 and saturating_sub_int(0, 0) == 0)
+    assert(saturating_sub_int(MIN_INT, 1) == MIN_INT and saturating_sub_int(MIN_INT + 1, 1) == MIN_INT)
+    assert(saturating_sub_int(MAX_INT, -1) == MAX_INT and saturating_sub_int(MAX_INT - 1, -1) == MAX_INT)
+    assert(saturating_sub_int(0, MIN_INT) == MAX_INT and saturating_sub_int(-1, MIN_INT) == MAX_INT)
+    assert(saturating_sub_int(-2, MAX_INT) == MIN_INT and saturating_sub_int(-1, MAX_INT) == MIN_INT)
+    assert(saturating_sub_int(MIN_INT, MIN_INT) == 0 and saturating_sub_int(MAX_INT, MAX_INT) == 0)
+    assert(saturating_sub_int(MIN_INT, MAX_INT) == MIN_INT and saturating_sub_int(MAX_INT, MIN_INT) == MAX_INT)
+    assert(saturating_mul_int(6, 7) == 42 and saturating_mul_int(-6, 7) == -42 and saturating_mul_int(-6, -7) == 42)
+    assert(saturating_mul_int(0, MIN_INT) == 0 and saturating_mul_int(MAX_INT, 0) == 0)
+    assert(saturating_mul_int(MIN_INT, -1) == MAX_INT and saturating_mul_int(-1, MIN_INT) == MAX_INT)
+    assert(saturating_mul_int(MIN_INT, 1) == MIN_INT and saturating_mul_int(1, MIN_INT) == MIN_INT)
+    assert((saturating_mul_int(MAX_INT, -1) == MIN_INT + 1) and (saturating_mul_int(-1, MAX_INT) == MIN_INT + 1))
+    assert(saturating_mul_int(MAX_INT, 1) == MAX_INT and saturating_mul_int(MAX_INT, 2) == MAX_INT)
+    assert(saturating_mul_int(MAX_INT, MAX_INT) == MAX_INT and saturating_mul_int(MIN_INT, MIN_INT) == MAX_INT)
+    assert(saturating_mul_int(MIN_INT, MAX_INT) == MIN_INT and saturating_mul_int(MAX_INT, MIN_INT) == MIN_INT)
+    assert(saturating_mul_int(MIN_INT, 2) == MIN_INT and saturating_mul_int(2, MIN_INT) == MIN_INT)
+    assert(saturating_mul_int(MIN_INT / 2, 2) == MIN_INT and saturating_mul_int((MIN_INT / 2) - 1, 2) == MIN_INT)
+    assert(saturating_mul_int(MIN_INT / 2, -2) == MAX_INT)
+    assert(saturating_mul_int((MIN_INT / 2) + 1, -2) == MAX_INT - 1)
+    // 3037000499 is the largest int whose square fits.
+    assert(saturating_mul_int(3037000499, 3037000499) == 9223372030926249001)
+    assert(saturating_mul_int(3037000500, 3037000500) == MAX_INT)
+    assert(saturating_mul_int(-3037000500, 3037000500) == MIN_INT)
+}
+
+fn test_saturating_u64_limits() {
+    assert(saturating_add_u64(2, 3) == 5 and saturating_add_u64(0, 0) == 0)
+    assert(saturating_add_u64(MAX_U64, 0) == MAX_U64 and saturating_add_u64(0, MAX_U64) == MAX_U64)
+    assert(saturating_add_u64(MAX_U64 - 1, 1) == MAX_U64 and saturating_add_u64(MAX_U64, 1) == MAX_U64)
+    assert(saturating_add_u64(MAX_U64, MAX_U64) == MAX_U64)
+    assert(saturating_sub_u64(5, 3) == 2 and saturating_sub_u64(3, 5) == 0 and saturating_sub_u64(0, 0) == 0)
+    assert(saturating_sub_u64(0, MAX_U64) == 0 and saturating_sub_u64(MAX_U64, MAX_U64) == 0)
+    assert(saturating_sub_u64(MAX_U64, 0) == MAX_U64 and saturating_sub_u64(0, 1) == 0)
+    assert(saturating_mul_u64(6, 7) == 42)
+    assert(saturating_mul_u64(0, MAX_U64) == 0 and saturating_mul_u64(MAX_U64, 0) == 0)
+    assert(saturating_mul_u64(MAX_U64, 1) == MAX_U64 and saturating_mul_u64(1, MAX_U64) == MAX_U64)
+    assert(saturating_mul_u64(MAX_U64, 2) == MAX_U64 and saturating_mul_u64(MAX_U64, MAX_U64) == MAX_U64)
+    assert(saturating_mul_u64(4294967295, 4294967295) == 18446744065119617025)
+    assert(saturating_mul_u64(4294967296, 4294967295) == 18446744069414584320)
+    assert(saturating_mul_u64(4294967296, 4294967296) == MAX_U64)
+}
+
+fn test_saturating_u32_limits() {
+    assert(saturating_add_u32(2, 3) == 5 and saturating_add_u32(0, 0) == 0)
+    assert(saturating_add_u32(MAX_U32, 0) == MAX_U32 and saturating_add_u32(0, MAX_U32) == MAX_U32)
+    assert(saturating_add_u32(MAX_U32 - 1, 1) == MAX_U32 and saturating_add_u32(MAX_U32, 1) == MAX_U32)
+    assert(saturating_add_u32(MAX_U32, MAX_U32) == MAX_U32)
+    assert(saturating_sub_u32(5, 3) == 2 and saturating_sub_u32(3, 5) == 0 and saturating_sub_u32(0, 0) == 0)
+    assert(saturating_sub_u32(0, MAX_U32) == 0 and saturating_sub_u32(MAX_U32, MAX_U32) == 0)
+    assert(saturating_sub_u32(MAX_U32, 0) == MAX_U32 and saturating_sub_u32(0, 1) == 0)
+    assert(saturating_mul_u32(6, 7) == 42)
+    assert(saturating_mul_u32(0, MAX_U32) == 0 and saturating_mul_u32(MAX_U32, 0) == 0)
+    assert(saturating_mul_u32(MAX_U32, 1) == MAX_U32 and saturating_mul_u32(1, MAX_U32) == MAX_U32)
+    assert(saturating_mul_u32(MAX_U32, 2) == MAX_U32 and saturating_mul_u32(MAX_U32, MAX_U32) == MAX_U32)
+    assert(saturating_mul_u32(65535, 65537) == MAX_U32 and saturating_mul_u32(65535, 65535) == 4294836225)
+    assert(saturating_mul_u32(65536, 65536) == MAX_U32)
+}
+
+fn test_saturating_i32_limits() {
+    assert(saturating_add_i32(2, 3) == 5 and saturating_add_i32(-2, -3) == -5 and saturating_add_i32(0, 0) == 0)
+    assert(saturating_add_i32(MAX_I32, 0) == MAX_I32 and saturating_add_i32(MAX_I32 - 1, 1) == MAX_I32)
+    assert(saturating_add_i32(MAX_I32, 1) == MAX_I32 and saturating_add_i32(MAX_I32, MAX_I32) == MAX_I32)
+    assert(saturating_add_i32(MIN_I32, -1) == MIN_I32 and saturating_add_i32(MIN_I32, MIN_I32) == MIN_I32)
+    assert(saturating_add_i32(MIN_I32, MAX_I32) == -1)
+    assert(saturating_sub_i32(5, 3) == 2 and saturating_sub_i32(-5, -3) == -2 and saturating_sub_i32(0, 0) == 0)
+    assert(saturating_sub_i32(MIN_I32, 1) == MIN_I32 and saturating_sub_i32(MAX_I32, -1) == MAX_I32)
+    assert(saturating_sub_i32(0, MIN_I32) == MAX_I32 and saturating_sub_i32(-1, MIN_I32) == MAX_I32)
+    assert(saturating_sub_i32(-2, MAX_I32) == MIN_I32 and saturating_sub_i32(-1, MAX_I32) == MIN_I32)
+    assert(saturating_sub_i32(MIN_I32, MIN_I32) == 0 and saturating_sub_i32(MIN_I32, MAX_I32) == MIN_I32)
+    assert(saturating_sub_i32(MAX_I32, MIN_I32) == MAX_I32)
+    assert(saturating_mul_i32(6, 7) == 42 and saturating_mul_i32(-6, 7) == -42 and saturating_mul_i32(-6, -7) == 42)
+    assert(saturating_mul_i32(0, MIN_I32) == 0 and saturating_mul_i32(MAX_I32, 0) == 0)
+    assert(saturating_mul_i32(MIN_I32, -1) == MAX_I32 and saturating_mul_i32(-1, MIN_I32) == MAX_I32)
+    assert(saturating_mul_i32(MIN_I32, 1) == MIN_I32 and (saturating_mul_i32(MAX_I32, -1) == MIN_I32 + 1))
+    assert(saturating_mul_i32(MAX_I32, MAX_I32) == MAX_I32 and saturating_mul_i32(MIN_I32, MIN_I32) == MAX_I32)
+    assert(saturating_mul_i32(MIN_I32, MAX_I32) == MIN_I32 and saturating_mul_i32(MIN_I32, 2) == MIN_I32)
+    // 46340 is the largest i32 whose square fits.
+    assert(saturating_mul_i32(46340, 46340) == 2147395600 and saturating_mul_i32(46341, 46341) == MAX_I32)
+    assert(saturating_mul_i32(-46341, 46341) == MIN_I32)
+}
+
+// The limit a signed result stops at, by the sign that the exact result has.
+fn limit_int(negative: bool) -> int { return if negative then MIN_INT else MAX_INT }
+
+// The sum that wraps has the wrong sign exactly when both operands have the other one.
+fn add_int_by_wrapping(a: int, b: int) -> int {
+    let sum = wrapping_add(a, b)
+    return if ((a ^ sum) & (b ^ sum)) < 0 then limit_int(a < 0) else sum
+}
+
+fn sub_int_by_wrapping(a: int, b: int) -> int {
+    let difference = wrapping_sub(a, b)
+    return if ((a ^ b) & (a ^ difference)) < 0 then limit_int(a < 0) else difference
+}
+
+// A product that wraps does not divide back to its operand. -1 is apart: MIN_INT / -1 itself overflows.
+fn mul_int_by_wrapping(a: int, b: int) -> int {
+    if a == 0 then return 0
+    let product = wrapping_mul(a, b)
+    let wrapped = if a == -1 then b == MIN_INT else (product / a) != b
+    return if wrapped then limit_int((a < 0) != (b < 0)) else product
+}
+
+#alloc fn test_saturating_int_matches_wrapping_arithmetic() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "math")
+    prop::check(&mut arena, trials = 1000, { mut tape, mut _scratch =>
+        let a = draw_int(mut tape)
+        let b = draw_int(mut tape)
+        (saturating_add_int(a, b) == add_int_by_wrapping(a, b)) and
+            (saturating_sub_int(a, b) == sub_int_by_wrapping(a, b)) and
+            (saturating_mul_int(a, b) == mul_int_by_wrapping(a, b)) and
+            (saturating_add_int(a, b) == saturating_add_int(b, a)) and
+            (saturating_mul_int(a, b) == saturating_mul_int(b, a))
+    })
+}
+
+#alloc fn test_saturating_u64_matches_wrapping_arithmetic() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "math")
+    prop::check(&mut arena, trials = 1000, { mut tape, mut _scratch =>
+        let a       = #bitcast(u64, draw_int(mut tape))
+        let b       = #bitcast(u64, draw_int(mut tape))
+        let sum     = wrapping_add(a, b)
+        let product = wrapping_mul(a, b)
+        let wrapped = (a != 0) and ((product / a) != b)
+        (saturating_add_u64(a, b) == (if sum < a then MAX_U64 else sum)) and
+            (saturating_sub_u64(a, b) == (if a < b then 0 else wrapping_sub(a, b))) and
+            (saturating_mul_u64(a, b) == (if wrapped then MAX_U64 else product)) and
+            (saturating_add_u64(a, b) == saturating_add_u64(b, a)) and
+            (saturating_mul_u64(a, b) == saturating_mul_u64(b, a))
+    })
+}
+
+// The 32-bit results are the exact 64-bit ones brought into the 32-bit range.
+#alloc fn test_saturating_32_bit_matches_wide_arithmetic() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "math")
+    prop::check(&mut arena, trials = 1000, { mut tape, mut _scratch =>
+        let first  = draw_int(mut tape)
+        let second = draw_int(mut tape)
+        let a      = #cast(i32, first)
+        let b      = #cast(i32, second)
+        let c      = #cast(u32, first)
+        let d      = #cast(u32, second)
+        (int(saturating_add_i32(a, b)) == into_i32_range(int(a) + int(b))) and
+            (int(saturating_sub_i32(a, b)) == into_i32_range(int(a) - int(b))) and
+            (int(saturating_mul_i32(a, b)) == into_i32_range(int(a) * int(b))) and
+            (int(saturating_add_u32(c, d)) == into_u32_range(int(c) + int(d))) and
+            (int(saturating_sub_u32(c, d)) == into_u32_range(int(c) - int(d))) and
+            (int(saturating_mul_u32(c, d)) == into_u32_range_unsigned(u64(c) * u64(d)))
+    })
+}
+
+fn into_i32_range(wide: int) -> int {
+    if wide > MAX_I32 then return MAX_I32
+    if wide < MIN_I32 then return MIN_I32
+    return wide
+}
+
+fn into_u32_range(wide: int) -> int {
+    if wide > MAX_U32 then return MAX_U32
+    if wide < 0 then return 0
+    return wide
+}
+
+// For a product of two u32, which can be past MAX_INT.
+fn into_u32_range_unsigned(wide: u64) -> int {
+    if wide > MAX_U32 then return MAX_U32
+    return int(wide)
+}
+
+// Any 64 bits as an int, an edge, a small number, or a number near the square root of MAX_INT, each about
+// equally likely, so that the limits are hit often. The empty tape gives 0.
+fn draw_int(tape: *mut prop::Tape) -> int {
+    let kind = mut tape.pick(4)
+    return if kind == {
+        0    => #bitcast(int, mut tape.next_u64())
+        1    => EDGES[mut tape.pick(EDGES.len())]
+        2    => mut tape.range(-40, 41)
+        else => 3037000499 + mut tape.range(-3, 4)
+    }
+}

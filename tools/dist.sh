@@ -89,7 +89,7 @@ if [ "$os" = macos ]; then
     echo "== building for macOS $MACOSX_DEPLOYMENT_TARGET or newer"
 fi
 
-make -C "$stage" all
+make -C "$stage" TINYGEN=tinygen all
 
 cp "$stage/build/pomar" "$stage/build/rt.o" "$stage/build/libbearssl.a" "$stage/build/gl_loader.o" "$stage/build/pomar-lsp" "$stage/bin/"
 rm -rf "$stage/build"

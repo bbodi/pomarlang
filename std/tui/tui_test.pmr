@@ -316,11 +316,11 @@ fn next_paste(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Str {
     let mut frame    = Frame(&mut memory, &mut terminal)
     let mut open     = true
     clipped(&mut frame, Rect(x = 2, y = 1, w = 4, h = 2), {
-        put(&mut frame, 0, 1, "abcdefgh")
-        clipped(&mut frame, Rect(x = 3, y = 0, w = 9, h = 6), { put(&mut frame, 0, 2, "ABCDEFGH") })
+        let _ = put(&mut frame, 0, 1, "abcdefgh")
+        clipped(&mut frame, Rect(x = 3, y = 0, w = 9, h = 6), { let _ = put(&mut frame, 0, 2, "ABCDEFGH") })
         let _ = menu(&mut frame, 6, 0, ["xy"], &mut open)
     })
-    put(&mut frame, 0, 5, "after")
+    let _ = put(&mut frame, 0, 5, "after")
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "      ╭────╮\n  cdef│ xy │\n   DEF╰────╯\n\n\nafter")
     close(own terminal)
@@ -331,7 +331,7 @@ fn next_paste(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Str {
     let mut memory   = mut arena.allocator()
     let own terminal = Terminal.headless(&mut memory, 6, 2)
     let mut frame    = Frame(&mut memory, &mut terminal)
-    put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 0, 0)).bold())
+    let _ = put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 0, 0)).bold())
     set_cell(&mut frame, 2, 0, 0x4E2D)
     let held = cell(&frame, 0, 0) orelse panic("on the screen")
     assert((held.code_point == c'a') and (held.style.fg == rgb(200, 0, 0)) and held.style.attrs.has(Attr.Bold))
@@ -354,7 +354,7 @@ fn next_paste(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Str {
     let mut frame    = Frame(&mut memory, &mut terminal)
     let mut open     = true
     let _ = menu(&mut frame, 0, 0, ["aaaa", "bbbb"], &mut open)
-    put(&mut frame, 0, 1, "under")
+    let _ = put(&mut frame, 0, 1, "under")
     let _ = toast(&mut frame, frame.area, "hi", 0.1, corner = Corner.TopLeft)
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == " hi ───╮\n│ aaaa │\n│ bbbb │\n╰──────╯")
@@ -554,8 +554,8 @@ fn test_a_character_of_several_code_points_is_one_character() {
     assert(output(&terminal).contains("👨‍👩‍👧\x1b[1;3Hé\x1b[1;4Hx"))
     // the same screen drawn in another order sits at other places in the pool, and is still nothing new
     let mut again = Frame(&mut memory, &mut terminal)
-    put(&mut again, 2, 0, "éx")
-    put(&mut again, 0, 0, "👨‍👩‍👧")
+    let _ = put(&mut again, 2, 0, "éx")
+    let _ = put(&mut again, 0, 0, "👨‍👩‍👧")
     show(&mut again)
     assert(output(&terminal) == "")
     close(own terminal)
@@ -566,7 +566,7 @@ fn test_a_character_of_several_code_points_is_one_character() {
     let mut memory   = mut arena.allocator()
     let own terminal = Terminal.headless(&mut memory, 4, 1)
     let mut frame    = Frame(&mut memory, &mut terminal)
-    for _ in 0..(CLUSTER_CAP / 4) { put(&mut frame, 0, 0, "é") }
+    for _ in 0..(CLUSTER_CAP / 4) { let _ = put(&mut frame, 0, 0, "é") }
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "e")
     close(own terminal)

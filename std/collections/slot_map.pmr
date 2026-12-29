@@ -1,0 +1,140 @@
+// The name of one value in a SlotMap. It stays good while that value is in the map and never names another one of that map.
+// Keys compare with == and work as Map keys. Use a key only with the map that made it: another map cannot tell.
+pub struct SlotKey { index: u32, generation: u32 }
+
+// Whether two keys name the same value.
+pub #impl(op::eq) fn equals(a: SlotKey, b: SlotKey) -> bool {
+    return (a.index == b.index) and a.generation == b.generation
+}
+
+// Both parts in one word, so no two keys share a hash.
+pub #impl(op::hash) fn hash(key: SlotKey) -> u64 { return (u64(key.index) << 32) | u64(key.generation) }
+
+// The generation of a slot's last value. A slot that has used it is never filled again.
+let LAST_GENERATION = 0xffff_ffff
+
+// Values named by keys that stay the same while others come and go, as entity ids or connection handles do.
+// A slot counts up its generation each time its value is removed, so a key kept after that finds nothing,
+// even when the slot holds a new value.
+pub struct SlotMap[plain T] {
+    slots:      Array[Slot[T]],
+    first_free: ?u32,   // the empty slots, linked through next_free
+    count:      int,
+}
+
+struct Slot[T] {
+    generation: u32,   // of the value that is here, or of the next one; from 1
+    next_free:  ?u32,
+    value:      ?T,
+}
+
+// An empty map with room for capacity values, allocated from allocator.
+// panics: capacity is negative
+pub fn SlotMap.with_cap[T](allocator: *mut mem::Allocator, capacity: int) -> SlotMap[T] {
+    return SlotMap(slots = Array[Slot[T]].with_cap(mut allocator, capacity), first_free = none, count = 0)
+}
+
+// The number of values.
+pub fn len[T](map: *SlotMap[T]) -> int { return map.count }
+
+// Whether the map has no values.
+pub fn is_empty[T](map: *SlotMap[T]) -> bool { return map.count == 0 }
+
+// Stores value and returns its key. It reuses the slot emptied last, or adds one, growing through allocator when full.
+// panics: the map has 2^32 slots already
+// cost: O(1) amortized
+pub fn insert[T](map: *mut SlotMap[T], allocator: *mut mem::Allocator, value: T) -> SlotKey {
+    let index = map.first_free orelse {
+        let added = u32(map.slots.len())
+        mut map.slots.push(mut allocator, Slot(generation = 1, next_free = none, value = none))
+        added
+    }
+    let mut slot = &mut map.slots[index]
+    set map.first_free = slot.next_free
+    set slot.next_free = none
+    set slot.value     = some(value)
+    set map.count += 1
+    return SlotKey(index = index, generation = slot.generation)
+}
+
+// Whether the slot at key's index holds the value key was made for.
+fn holds[T](map: *SlotMap[T], key: SlotKey) -> bool {
+    return (int(key.index) < map.slots.len()) and map.slots[key.index].generation == key.generation
+}
+
+// A copy of the value key names, or none if it was removed.
+// cost: O(1)
+pub fn get[T](map: *SlotMap[T], key: SlotKey) -> ?T {
+    if not holds(map, key) then return none
+    return map.slots[key.index].value
+}
+
+// A writable pointer to the value key names, or none if it was removed. It is good until the next insert or remove.
+// cost: O(1)
+pub fn get_ptr[T](map: *mut SlotMap[T], key: SlotKey) -> ?*mut T {
+    if not holds(map, key) then return none
+    let mut value = &mut map.slots[key.index].value orelse return none
+    return value
+}
+
+// Whether the value key names is still in the map.
+// cost: O(1)
+pub fn has[T](map: *SlotMap[T], key: SlotKey) -> bool {
+    return holds(map, key) and map.slots[key.index].value != none
+}
+
+// Takes out the value key names and returns it, or none if it was removed before. The key finds nothing from then on.
+// cost: O(1), no allocation
+pub fn remove[T](map: *mut SlotMap[T], key: SlotKey) -> ?T {
+    let removed = map.get(key) orelse return none
+    empty_slot(mut map, key.index)
+    return some(removed)
+}
+
+// Ends the generation of a filled slot. After the last one the slot stays off the free list,
+// because a generation that started over could match an old key.
+fn empty_slot[T](map: *mut SlotMap[T], index: u32) {
+    let mut slot = &mut map.slots[index]
+    set slot.value = none
+    set map.count -= 1
+    if slot.generation == LAST_GENERATION then return
+    set slot.generation += 1
+    set slot.next_free = map.first_free
+    set map.first_free = index
+}
+
+// Removes every value, so that no key made so far finds anything. The slots stay for later inserts.
+// cost: O(slots)
+pub fn clear[T](map: *mut SlotMap[T]) {
+    for i in 0..map.slots.len() {
+        if map.slots[i].value != none {
+            empty_slot(mut map, u32(i))
+        }
+    }
+}
+
+// Gives the slots back to allocator, which must be the one they grew through.
+pub fn free[T](map: SlotMap[T], allocator: *mut mem::Allocator) { map.slots.free(mut allocator) }
+
+// Calls body with each key and a copy of its value, in slot order. The loop must not insert or remove.
+// cost: O(slots)
+pub #impl(op::each) fn visit[T](map: *SlotMap[T], body: #block(key: SlotKey, value: T)) {
+    for i, slot in &map.slots {
+        let value = &slot.value orelse continue
+        body(SlotKey(index = u32(i), generation = slot.generation), *value)
+    }
+}
+
+// Calls body with each key and a writable pointer to its value: for key, mut value in &mut map.
+// The loop must not insert or remove.
+// cost: O(slots)
+pub #impl(op::each_mut) fn visit_mut[T](map: *mut SlotMap[T], body: #block(key: SlotKey, value: *mut T)) {
+    for i, mut slot in &mut map.slots {
+        let mut value = &mut slot.value orelse continue
+        body(SlotKey(index = u32(i), generation = slot.generation), mut value)
+    }
+}
+
+// Prints the values under their keys, in slot order: {SlotKey(index = 0, generation = 1): "a"}. Empty slots do not show.
+// After the first 16 it prints how many more there are.
+pub #impl(core::fmt) fn format[T](map: SlotMap[T], w: *mut string::Writer) { write_entries(&map, mut w) }

@@ -1,17 +1,78 @@
-// Base64 encoding and decoding with the standard RFC 4648 alphabet (+ and /) and "=" padding.
-// Decoding is strict: only the canonical form that encode produces is accepted.
+// Base64 encoding and decoding after RFC 4648, with no line breaks.
+// There are two alphabets, the standard one (+ and /) and the URL-safe one (- and _), each with "=" padding or
+// without it ("raw"): encode and decode, encode_url and decode_url, encode_raw and decode_raw, encode_raw_url
+// and decode_raw_url.
+// Decoding is strict: only the canonical form that the matching encode produces is accepted.
 
-let ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+let STANDARD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+let URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-// The text is not canonical Base64. offset is the byte where decoding found the problem: an invalid digit,
-// misplaced padding, or the last digit when the unused bits at the end are not zero.
-// Text whose length is not a multiple of 4 reports its own length, the end of the input.
+enum Padding { Padded, Raw }
+
+// The text is not canonical Base64; offset is the byte where decoding found an invalid digit, misplaced padding,
+// nonzero unused bits, or the input length when the length cannot be valid.
+// A digit of the other alphabet is invalid, and so is any "=" in raw text.
+// Padded text whose length is not a multiple of 4, and raw text that ends with one digit alone (a length of 1, 5, 9, ...),
+// report their own length.
 pub error InvalidBase64 { offset: int }
 
 // The bytes encoded as Base64 with "=" padding and no line breaks.
 // cost: O(n), one string in allocator
 pub fn encode(data: []u8, allocator: *mut mem::Allocator) -> Str {
-    let mut out   = String.with_cap(mut allocator, ((data.len() + 2) / 3) * 4)
+    return encode_with(data, mut allocator, STANDARD, Padding.Padded)
+}
+
+// The bytes that the canonical padded Base64 text stands for, or InvalidBase64 saying where it is not canonical.
+// Whitespace, misplaced padding and nonzero unused bits at the end are all errors.
+// cost: O(n), one byte array in allocator; freed again on an error
+pub fn decode(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
+    return decode_with(text, mut allocator, STANDARD, Padding.Padded)
+}
+
+// The bytes encoded with the URL-safe alphabet (- and _ for + and /), with "=" padding and no line breaks.
+// cost: O(n), one string in allocator
+pub fn encode_url(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    return encode_with(data, mut allocator, URL_SAFE, Padding.Padded)
+}
+
+// The bytes that the canonical padded URL-safe text stands for, or InvalidBase64 saying where it is not canonical.
+// "+" and "/" are invalid digits here, as are whitespace, misplaced padding and nonzero unused bits at the end.
+// cost: O(n), one byte array in allocator; freed again on an error
+pub fn decode_url(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
+    return decode_with(text, mut allocator, URL_SAFE, Padding.Padded)
+}
+
+// The bytes encoded with the standard alphabet and no padding: encode's text without its "=" at the end.
+// cost: O(n), one string in allocator
+pub fn encode_raw(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    return encode_with(data, mut allocator, STANDARD, Padding.Raw)
+}
+
+// The bytes that the canonical unpadded Base64 text stands for, or InvalidBase64 saying where it is not canonical.
+// Any "=", whitespace, a single digit left at the end and nonzero unused bits at the end are all errors.
+// cost: O(n), one byte array in allocator; freed again on an error
+pub fn decode_raw(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
+    return decode_with(text, mut allocator, STANDARD, Padding.Raw)
+}
+
+// The bytes encoded with the URL-safe alphabet (- and _ for + and /) and no padding, as JWTs write them.
+// cost: O(n), one string in allocator
+pub fn encode_raw_url(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    return encode_with(data, mut allocator, URL_SAFE, Padding.Raw)
+}
+
+// The bytes that the canonical unpadded URL-safe text stands for, or InvalidBase64 saying where it is not
+// canonical.
+// Any "=", "+" or "/", whitespace, a single digit left at the end and nonzero unused bits at the end are all errors.
+// cost: O(n), one byte array in allocator; freed again on an error
+pub fn decode_raw_url(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
+    return decode_with(text, mut allocator, URL_SAFE, Padding.Raw)
+}
+
+// alphabet is the 64 digits in order of their values.
+fn encode_with(data: []u8, allocator: *mut mem::Allocator, alphabet: Str, padding: Padding) -> Str {
+    let size = if padding == Padding.Padded then ((data.len() + 2) / 3) * 4 else ((data.len() * 4) + 2) / 3
+    let mut out   = String.with_cap(mut allocator, size)
     let mut bits  = 0
     let mut count = 0
     for byte in data {
@@ -19,28 +80,40 @@ pub fn encode(data: []u8, allocator: *mut mem::Allocator) -> Str {
         set count += 8
         while count >= 6 {
             set count -= 6
-            mut out.push(mut allocator, ALPHABET.as_bytes()[bits >> count])
+            mut out.push(mut allocator, alphabet.as_bytes()[bits >> count])
             set bits = bits & ((1 << count) - 1)
         }
     }
     if count > 0 {
-        mut out.push(mut allocator, ALPHABET.as_bytes()[bits << (6 - count)])
+        mut out.push(mut allocator, alphabet.as_bytes()[bits << (6 - count)])
+    }
+    if padding == Padding.Padded {
         while (out.len() % 4) != 0 { mut out.push(mut allocator, c'=') }
     }
     return out.as_str()
 }
 
-// The bytes that the canonical padded Base64 text stands for, or InvalidBase64 saying where it is not canonical.
-// Whitespace, misplaced padding and nonzero unused bits at the end are all errors.
-// cost: O(n), one byte array in allocator
-pub fn decode(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidBase64 {
-    if (text.len() % 4) != 0 then return InvalidBase64(offset = text.len())
-    let digits = text.trim_suffix("=").trim_suffix("=").len()
-    let mut out   = Array[u8].with_cap(mut allocator, (text.len() / 4) * 3 - (text.len() - digits))
+fn decode_with(
+    text:      Str,
+    allocator: *mut mem::Allocator,
+    alphabet:  Str,
+    padding:   Padding,
+) -> Array[u8] | InvalidBase64 {
+    let digits = if padding == {
+        Padding.Padded => {
+            if (text.len() % 4) != 0 then return InvalidBase64(offset = text.len())
+            text.trim_suffix("=").trim_suffix("=").len()
+        }
+        Padding.Raw => {
+            if (text.len() % 4) == 1 then return InvalidBase64(offset = text.len())
+            text.len()
+        }
+    }
+    let mut out   = Array[u8].with_cap(mut allocator, (digits * 3) / 4)
     let mut bits  = 0
     let mut count = 0
     for i, byte in text.slice(0, digits).as_bytes() {
-        let digit = value(byte) orelse {
+        let digit = value(byte, alphabet) orelse {
             out.free(mut allocator)
             return InvalidBase64(offset = i)
         }
@@ -59,11 +132,12 @@ pub fn decode(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidB
     return out
 }
 
-fn value(byte: u8) -> ?int {
+// The value of a digit of alphabet, whose last two digits are the only ones that differ between alphabets.
+fn value(byte: u8, alphabet: Str) -> ?int {
     if is_upper(byte) then return int(byte - c'A')
     if is_lower(byte) then return 26 + int(byte - c'a')
     if is_digit(byte) then return 52 + int(byte - c'0')
-    if byte == c'+' then return some(62)
-    if byte == c'/' then return some(63)
+    if byte == alphabet.byte_at(62) then return some(62)
+    if byte == alphabet.byte_at(63) then return some(63)
     return none
 }

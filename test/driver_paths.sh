@@ -220,6 +220,34 @@ EOF
 	if [ "$(cat "$tmp/link-probes")" = probe ]; then ok; else bad "one cc probe for all direct links"; fi
 fi
 
+# 6. --help / -h exits 0 with usage on stdout for every subcommand; unknown flags exit 2
+for sub in "" version doctor fmt api audit build run check test help; do
+	for flag in --help -h; do
+		# shellcheck disable=SC2086
+		"$POMAR" $sub $flag > "$tmp/help.out" 2> "$tmp/err"; got=$?
+		if [ "$got" = 0 ] && grep -q '^usage: ' "$tmp/help.out"; then ok; else bad "pomar $sub $flag exited $got (want 0 with usage)"; fi
+	done
+done
+for args in "build -o out --help" "check --os linux --help" "fmt --check --help" "api std/os --help" "audit . --help"; do
+	# shellcheck disable=SC2086
+	"$POMAR" $args > "$tmp/help.out" 2> "$tmp/err"; got=$?
+	if [ "$got" = 0 ] && grep -q '^usage: ' "$tmp/help.out"; then ok; else bad "pomar $args exited $got (want 0 with usage)"; fi
+done
+for args in "--bogus" "version --bogus" "doctor --bogus" "fmt --bogus" "api --bogus" "audit --bogus" "build --bogus" "run --bogus" "check --bogus" "test --bogus"; do
+	# shellcheck disable=SC2086
+	"$POMAR" $args > /dev/null 2> "$tmp/err"; got=$?
+	if [ "$got" = 2 ]; then ok; else bad "pomar $args exited $got (want 2)"; fi
+done
+
+# 7. a folder module checked or tested as . or by a single file from inside its own folder
+fm="$tmp/fmod"; mkdir -p "$fm"
+printf 'pub fn answer() -> int { return helper() }\nfn main() { println(answer()) }\n' > "$fm/fmod.pmr"
+printf 'fn helper() -> int { return 42 }\n' > "$fm/helper.pmr"
+printf 'fn test_answer() { assert(answer() == 42) }\n' > "$fm/fmod_test.pmr"
+if (cd "$fm" && "$POMAR" check . --deny-warnings --quiet 2> "$tmp/err"); then ok; else bad "pomar check . inside a folder module"; fi
+if (cd "$fm" && "$POMAR" check fmod.pmr --deny-warnings --quiet 2> "$tmp/err"); then ok; else bad "pomar check file.pmr inside a folder module"; fi
+if (cd "$fm" && "$POMAR" test . > /dev/null 2> "$tmp/err"); then ok; else bad "pomar test . inside a folder module"; fi
+
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

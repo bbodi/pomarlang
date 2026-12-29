@@ -102,10 +102,10 @@ pub fn calendar(
     // a click may have moved the month
     let lead = month_lead(state.sel, monday_first)
     let days = time::days_in_month(state.sel.year, state.sel.month)
-    tui::put(mut frame, prev.x, r.y, "‹", style = style)
-    tui::put(mut frame, next.x, r.y, "›", style = style)
+    let _ = tui::put(mut frame, prev.x, r.y, "‹", style = style)
+    let _ = tui::put(mut frame, next.x, r.y, "›", style = style)
     let title = fmt(mut allocator, month_name(state.sel.month), " ", state.sel.year)
-    tui::text(
+    let _ = tui::text(
         mut frame,
         tui::Rect(x = grid_x + 2, y = r.y, w = w - 4, h = 1),
         title,
@@ -117,7 +117,7 @@ pub fn calendar(
     } else {
         ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     }
-    for i in 0..7 { tui::put(mut frame, grid_x + (i * 3), r.y + 1, names[i], style = style.dim()) }
+    for i in 0..7 { let _ = tui::put(mut frame, grid_x + (i * 3), r.y + 1, names[i], style = style.dim()) }
     for day_number in 1..(days + 1) {
         let slot = (lead + day_number) - 1
         let cell = tui::Rect(x = grid_x + ((slot % 7) * 3), y = r.y + 2 + (slot / 7), w = 2, h = 1)
@@ -129,7 +129,7 @@ pub fn calendar(
         if day == state.sel {
             set cst = if focused then cst.reverse().bold() else cst.reverse()
         }
-        tui::text(mut frame, cell, fmt(mut allocator, day_number), style = cst, align = tui::Align.Right)
+        let _ = tui::text(mut frame, cell, fmt(mut allocator, day_number), style = cst, align = tui::Align.Right)
     }
     return hit
 }

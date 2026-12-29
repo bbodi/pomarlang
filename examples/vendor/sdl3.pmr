@@ -31,8 +31,8 @@ fn beep(allocator: *mut mem::Allocator, frequency: f32, milliseconds: int) -> Ar
     let mut window_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "window_memory")
     let mut window_memory       = mut window_memory_arena.allocator()
 
-    let argv       = os::args()
-    let max_frames = if (argv.len() >= 2) and (argv[0] == "--frames") then argv[1].parse_int() orelse -1 else -1
+    let argv             = os::args()
+    let max_frames: ?int = if (argv.len() >= 2) and (argv[0] == "--frames") then argv[1].parse_int() else none
 
     let own win = #alloc sdl3::Window.open(
         &mut window_memory,
@@ -65,22 +65,22 @@ fn beep(allocator: *mut mem::Allocator, frequency: f32, milliseconds: int) -> Ar
     }
     let mut player_x: f32 = 380.0
     let mut player_y: f32 = 230.0
-    let mut failure       = sdl3::Event.new()
+    let mut event         = sdl3::Event.new()
     let mut running       = true
     let mut frames        = 0
     let mut last          = #unsafe sdl3::get_ticks()
 
-    while running and (frames != max_frames) {
-        while sdl3::poll(&mut failure) {
-            let kind = sdl3::event_type(&failure)
+    while running and (some(frames) != max_frames) {
+        while sdl3::poll(&mut event) {
+            let kind = sdl3::event_type(&event)
             if kind == sdl3::EVENT_QUIT {
                 set running = false
-            } else if (kind == sdl3::EVENT_KEY_DOWN) and not sdl3::key_repeat(&failure) {
-                if sdl3::key_scancode(&failure) == sdl3::SCANCODE_ESCAPE {
+            } else if (kind == sdl3::EVENT_KEY_DOWN) and not sdl3::key_repeat(&event) {
+                if sdl3::key_scancode(&event) == sdl3::SCANCODE_ESCAPE {
                     set running = false
                 }
-                if sdl3::key_scancode(&failure) == sdl3::SCANCODE_SPACE {
-                    sdl3::audio_put(&audio, bleep)
+                if sdl3::key_scancode(&event) == sdl3::SCANCODE_SPACE {
+                    let _ = sdl3::audio_put(&audio, bleep)
                 }
             }
         }
@@ -124,7 +124,7 @@ fn beep(allocator: *mut mem::Allocator, frequency: f32, milliseconds: int) -> Ar
             if (abs(dx) < reach) and (abs(dy) < reach) {
                 set box.velocity_x = if dx < 0.0 then -abs(box.velocity_x) else abs(box.velocity_x)
                 set box.velocity_y = if dy < 0.0 then -abs(box.velocity_y) else abs(box.velocity_y)
-                sdl3::audio_put(&audio, bleep)
+                let _ = sdl3::audio_put(&audio, bleep)
             }
         }
 

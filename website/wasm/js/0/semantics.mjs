@@ -6,7 +6,7 @@
 // the window: the nodes here only send what it does not, typed text that came without a key
 // (an input method's composition and commit, a phone keyboard) and a control a screen reader
 // pressed or focused, and stop the browser's own action where the program takes the key.
-import { mac } from './input.mjs';
+import { mac } from './input.mjs?v=2';
 
 const hasPage = typeof document !== 'undefined';
 
@@ -16,8 +16,8 @@ const checkedRoles = new Set(['checkbox', 'switch', 'radio']);
 // The roles whose elements hold others (access.pmr's is_container), as divs; a list of tabs
 // becomes a tab list after the walk.
 const containerRoles = { list: 'group', listbox: 'listbox', tree: 'tree', group: 'group', popover: 'dialog' };
-// What a reader names rather than reads: a picture, a slider, a splitter.
-const namedRoles = { image: 'img', slider: 'slider', splitter: 'separator' };
+// What a reader names rather than reads: a picture, a slider, a splitter, a progress bar.
+const namedRoles = { image: 'img', slider: 'slider', splitter: 'separator', progressbar: 'progressbar' };
 const tagFor = (item, combobox) => item.role === 'text_field' ? (item.password || combobox ? 'input' : 'textarea') :
 	item.role in containerRoles ? 'div' : buttonRoles.has(item.role) ? 'button' : 'span';
 const isEditor = (node) => node?.tagName === 'TEXTAREA' || node?.tagName === 'INPUT';
@@ -62,7 +62,7 @@ export default (h) => {
 	// The control's id, if the last frame has it enabled with a role that takes the action.
 	function access(id, press) {
 		const item = snapshotItems.get(id);
-		if (!item || !item.enabled || !(buttonRoles.has(item.role) || (item.role === 'text_field' && !press))) return;
+		if (!item || !item.enabled || !(buttonRoles.has(item.role) || (!press && (item.role === 'text_field' || item.focusable)))) return;
 		send(() => h.exports().nanoui_web_access(BigInt(id), press ? 1 : 0));
 	}
 
@@ -79,7 +79,9 @@ export default (h) => {
 			if (tabbing(e)) return;
 			const editing = isEditor(e.target), pressing = e.target.tagName === 'BUTTON' && e.keyCode === 13;
 			if (editing && e.keyCode === 65 && (mac ? e.metaKey : e.ctrlKey)) selectingAll = true;
-			if (pressing || (editing && namedKeys.has(e.keyCode))) e.preventDefault();
+			// A slider or a splitter takes the arrows, which would scroll the page too.
+			const stepping = e.target.tagName === 'SPAN' && e.target.tabIndex >= 0;
+			if (pressing || ((editing || stepping) && namedKeys.has(e.keyCode))) e.preventDefault();
 		});
 		canvas.addEventListener('keydown', tabbing);
 		// A copy on the canvas takes the selected text; a field's editor copies its own.
@@ -141,7 +143,7 @@ export default (h) => {
 			node.type = 'button';
 			node.addEventListener('click', () => access(id, true));
 		}
-		if (tag !== 'span') node.addEventListener('focus', () => { if (!reconciling) access(id, false); });
+		node.addEventListener('focus', () => { if (!reconciling) access(id, false); });
 		if (isEditor(node)) editorEvents(node, id, item.password);
 		return node;
 	}
@@ -167,13 +169,17 @@ export default (h) => {
 			const was = composition;
 			composition = null;
 			node.value = '';
+			// A password's too: the browser keeps input methods out of one, so what is composed there is
+			// a dead key's letter. It is typed once complete, never shown as a draft.
 			if (muted) { muted = false; return; }
 			if (e.data) sendTyped(id, e.data, -1);
 			// Cancelled: the draft goes.
 			else if (was?.marked) sendTyped(id, '', 0);
 		});
 		node.addEventListener('blur', () => { node.value = ''; });
-		// Text with no key: a phone keyboard's, an emoji picker's. Keys type through the ring.
+		// Text with no key: a phone keyboard's, an emoji picker's. Keys type through the ring. What was
+		// composed is sent already; Firefox says it once more (insertCompositionText) and Safari too
+		// (insertFromComposition).
 		node.addEventListener('input', (e) => {
 			if (composition || e.isComposing) return;
 			if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
@@ -295,10 +301,17 @@ export default (h) => {
 		attribute('role', item.header ? 'heading' : namedRoles[item.role] ?? null);
 		attribute('aria-level', item.header ? String(item.level || 2) : null);
 		attribute('aria-label', named ? item.label : null);
+		// How far a progress bar is; without a number a reader says it is busy.
+		const progress = item.role === 'progressbar';
+		attribute('aria-valuemin', progress ? '0' : null);
+		attribute('aria-valuemax', progress ? '100' : null);
 		const slider = item.role === 'slider';
 		const number = slider && item.value !== null ? parseFloat(item.value) : NaN;
 		attribute('aria-valuetext', slider && item.value ? item.value : null);
-		attribute('aria-valuenow', Number.isFinite(number) ? String(number) : null);
+		const now = progress ? item.progress_percent : Number.isFinite(number) ? number : null;
+		attribute('aria-valuenow', now === null ? null : String(now));
+		attribute('aria-disabled', item.focusable && !item.enabled ? 'true' : null);
+		attribute('tabindex', item.focusable ? '0' : null);
 	}
 
 	function describeControl(node, item, combobox, popups, focusedId) {
@@ -326,8 +339,10 @@ export default (h) => {
 		attribute('aria-autocomplete', combobox ? 'list' : null);
 		attribute('aria-controls', controls ? domId(controls.id) : null);
 		attribute('aria-activedescendant', controls && descendant?.container === controls.id ? domId(descendant.id) : null);
-		// The focused container keeps the focus a frame gave it.
-		if ((item.role === 'option' && popups.has(item.container)) || (node.tagName === 'DIV' && item.id === focusedId)) node.tabIndex = -1;
+		// A page's buttons and fields are its tab stops already; a container is one when the program's
+		// Tab stops there, and else only keeps the focus a frame gave it.
+		if ((item.role === 'option' && popups.has(item.container)) || (node.tagName === 'DIV' && item.id === focusedId)) node.tabIndex = item.focusable && node.tagName === 'DIV' ? 0 : -1;
+		else if (node.tagName === 'DIV' && item.focusable) node.tabIndex = 0;
 		else node.removeAttribute('tabindex');
 	}
 

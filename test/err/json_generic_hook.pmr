@@ -1,0 +1,33 @@
+// A generic struct with a json hook for some of its instances has no default for the others: that would show its fields.
+import "std/json"
+
+struct PairMap[K, V] { seed: int, key: K, value: V }
+struct Holder        { pair: PairMap[int, int] }
+
+pub #impl(json::to_json) fn write_pair[V](pair: PairMap[Str, V], w: *mut json::Writer) {
+    json::object(mut w, { json::field(mut w, pair.key, pair.value) })
+}
+pub #impl(json::from_json) fn read_pair[V](
+    r:         *mut json::Reader,
+    allocator: *mut mem::Allocator,
+) -> PairMap[Str, V] | json::JsonError {
+    let read = json::from_json[V](mut r, mut allocator) orelse return
+    return PairMap(seed = 0, key = "value", value = read)
+}
+
+// one direction with a hook leaves the other its default
+struct WriteOnly[T] { item: T }
+pub #impl(json::to_json) fn write_only(only: WriteOnly[Str], w: *mut json::Writer) { json::write(mut w, only.item) }
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::KB, name = "json_generic_hook")
+    let mut allocator = mut arena.allocator()
+    println(json::encode(&mut allocator, PairMap(seed = 9, key = "a", value = 1)))
+    println(json::encode(&mut allocator, PairMap(seed = 9, key = 1, value = 1)))               // error: PairMap[int, int] has no #impl(json::to_json)
+    let pair = json::decode[PairMap[int, int]](&mut allocator, "{}") orelse panic("no pair")   // error: PairMap[int, int] has no #impl(json::from_json)
+    println(json::encode(&mut allocator, Holder(pair = pair)))                                 // error: cannot automatically encode Holder.pair: PairMap[int, int] has no JSON conversion
+    let only = json::decode[WriteOnly[int]](&mut allocator, "{}") orelse panic("no item")
+    println(only.item)
+}
+// no error: PairMap[Str, int]
+// no error: WriteOnly

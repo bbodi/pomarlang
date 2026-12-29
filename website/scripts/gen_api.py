@@ -39,27 +39,34 @@ MODULE_GROUPS = {
     "std/unicode": ("Text & Data", 21),
     "std/regex": ("Text & Data", 22),
     "std/json": ("Text & Data", 23),
-    "std/bin": ("Text & Data", 24),
-    "std/base64": ("Text & Data", 25),
-    "std/gzip": ("Text & Data", 26),
-    "std/os": ("System & Concurrency", 30),
-    "std/path": ("System & Concurrency", 31),
-    "std/slashpath": ("System & Concurrency", 32),
-    "std/process": ("System & Concurrency", 33),
-    "std/time": ("System & Concurrency", 34),
-    "std/thread": ("System & Concurrency", 35),
-    "std/build": ("System & Concurrency", 36),
-    "std/log": ("System & Concurrency", 37),
-    "std/net": ("Networking & Web", 40),
-    "std/tls": ("Networking & Web", 41),
-    "std/http": ("Networking & Web", 42),
-    "std/fetch": ("Networking & Web", 43),
-    "std/web": ("Networking & Web", 44),
-    "std/tui": ("UI & Math", 50),
-    "std/math": ("UI & Math", 51),
-    "std/math32": ("UI & Math", 52),
-    "std/vecmath": ("UI & Math", 53),
-    "std/rand": ("UI & Math", 54),
+    "std/toml": ("Text & Data", 24),
+    "std/bin": ("Text & Data", 25),
+    "std/base64": ("Text & Data", 26),
+    "std/enc": ("Text & Data", 27),
+    "std/gzip": ("Text & Data", 28),
+    "std/crypto": ("Crypto & Hashing", 30),
+    "std/hash": ("Crypto & Hashing", 31),
+    "std/os": ("System & Concurrency", 40),
+    "std/path": ("System & Concurrency", 41),
+    "std/slashpath": ("System & Concurrency", 42),
+    "std/process": ("System & Concurrency", 43),
+    "std/flag": ("System & Concurrency", 44),
+    "std/time": ("System & Concurrency", 45),
+    "std/thread": ("System & Concurrency", 46),
+    "std/build": ("System & Concurrency", 47),
+    "std/log": ("System & Concurrency", 48),
+    "std/net": ("Networking & Web", 50),
+    "std/tls": ("Networking & Web", 51),
+    "std/http": ("Networking & Web", 52),
+    "std/fetch": ("Networking & Web", 53),
+    "std/web": ("Networking & Web", 54),
+    "std/tui": ("UI & Math", 60),
+    "std/tui/extras": ("UI & Math", 61),
+    "std/math": ("UI & Math", 62),
+    "std/math32": ("UI & Math", 63),
+    "std/vecmath": ("UI & Math", 64),
+    "std/rand": ("UI & Math", 65),
+    "std/prop": ("Testing", 70),
 }
 
 DECL_START_RE = re.compile(
@@ -580,7 +587,7 @@ def parse_std_md_sections(std_md_path: Path) -> dict[str, str]:
             flush()
             heading = line[3:].strip()
             buf = []
-            found = re.findall(r"std/[a-z0-9_]+", heading)
+            found = re.findall(r"std/[a-z0-9_]+(?:/[a-z0-9_]+)*", heading)
             if not found and heading == "Str":
                 found = ["std/str"]
             current_mods = found
@@ -877,7 +884,7 @@ def add_type_links(modules: list[dict[str, Any]]) -> None:
                 row["returns"] = returns
             if sig["hook"]:
                 row["hook"] = sig["hook"]
-                # the type the hook is for: what from_json makes on success (int | Mismatch: none), else the receiver
+                # the type the hook is for: what from_json makes on success (int | JsonError: none), else the receiver
                 if sig["hook"] == "json::from_json":
                     made = split_top(sig["ret"], "|")
                     target = index.receiver(mod_id, made[0], gen) if made else None

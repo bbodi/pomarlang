@@ -7,6 +7,7 @@
 #link("write")             extern fn c_write      (fd: i32, buf: *u8, n: int)         -> int
 #link("lseek")             extern fn c_lseek      (fd: i32, offset: int, whence: i32) -> int
 #link("close")             extern fn c_close      (fd: i32)                           -> i32
+#link("mkdir")             extern fn c_mkdir      (path: *u8, perm: u32)              -> i32
 #link("unlink")            extern fn c_unlink     (path: *u8)                         -> i32
 #link("rt_file_stat")      extern fn rt_file_stat (path: *u8, size: *mut int, mtime: *mut f64, is_dir: *mut int) -> int
 #link("rt_make_dir")       extern fn rt_make_dir  (path: *u8, perm: int)              -> int
@@ -51,6 +52,9 @@ fn arg(allocator: *mut mem::Allocator, index: int) -> Str {
     return #unsafe Str.from_ptr(argument, #unsafe rt_strlen(argument))
 }
 
+// whether c_path takes path without panicking or truncating at an embedded nul
+fn path_fits(path: Str) -> bool { return (path.len() < 4096) and (not path.as_bytes().contains(0)) }
+
 // the path with a nul after it, for C
 fn c_path(path: Str) -> [4096]u8 {
     assert(path.len() < 4096, "path too long")
@@ -65,11 +69,11 @@ fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
     if fd < 0 then return none
     let size = #unsafe c_lseek(fd, 0, SEEK_END)
     if (size < 0) or ((#unsafe c_lseek(fd, 0, SEEK_SET)) < 0) {
-        #unsafe c_close(fd)
+        let _ = #unsafe c_close(fd)
         return none
     }
     let mut buf = Array[u8].try_with_len(mut allocator, size) orelse {
-        #unsafe c_close(fd)
+        let _ = #unsafe c_close(fd)
         return none
     }
     let mut got = 0
@@ -78,12 +82,12 @@ fn file_bytes(allocator: *mut mem::Allocator, path: Str) -> ?Array[u8] {
         let r = #unsafe c_read(fd, &mut buf[got], size - got)
         if r <= 0 {
             buf.free(mut allocator)
-            #unsafe c_close(fd)
+            let _ = #unsafe c_close(fd)
             return none
         }
         set got += r
     }
-    #unsafe c_close(fd)
+    let _ = #unsafe c_close(fd)
     return some(buf)
 }
 
@@ -111,11 +115,11 @@ fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int)
     let fd       = i32(#unsafe rt_file_open(c_string.ptr(), 0, 0))
     if fd < 0 then return none
     if (#unsafe c_lseek(fd, offset, SEEK_SET)) < 0 {
-        #unsafe c_close(fd)
+        let _ = #unsafe c_close(fd)
         return none
     }
     let mut buf = Array[u8].try_with_len(mut allocator, length) orelse {
-        #unsafe c_close(fd)
+        let _ = #unsafe c_close(fd)
         return none
     }
     let mut got = 0
@@ -123,13 +127,13 @@ fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int)
         let r = #unsafe c_read(fd, &mut buf[got], length - got)
         if r < 0 {
             buf.free(mut allocator)
-            #unsafe c_close(fd)
+            let _ = #unsafe c_close(fd)
             return none
         }
         if r == 0 then break   // the end of the file
         set got += r
     }
-    #unsafe c_close(fd)
+    let _ = #unsafe c_close(fd)
     mut buf.resize(mut allocator, got)
     return some(buf)
 }
@@ -137,6 +141,12 @@ fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int)
 fn new_dir(path: Str, perm: int) -> bool {
     let c_string = c_path(path)
     return (#unsafe rt_make_dir(c_string.ptr(), perm)) != 0
+}
+
+// makes the folder only when nothing is at path, in one step; new_dir also accepts a folder already there
+fn create_dir(path: Str, perm: int) -> bool {
+    let c_string = c_path(path)
+    return (#unsafe c_mkdir(c_string.ptr(), u32(perm))) == 0
 }
 
 fn put_file(path: Str, data: []u8, perm: int) -> bool {
@@ -178,7 +188,7 @@ fn pause(seconds: f64) {
     let sec      = int(floor(seconds))
     let duration = Timespec(sec = sec, nsec = int((seconds - f64(sec)) * 1000000000.0))
     let mut rest = Timespec(sec = 0, nsec = 0)
-    #unsafe c_nanosleep(duration, &mut rest)
+    let _ = #unsafe c_nanosleep(duration, &mut rest)
 }
 
 // 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself

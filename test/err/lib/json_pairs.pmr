@@ -1,0 +1,9 @@
+// a generic struct whose json hook is private: other modules do not see it (test/err/json_private_hook.pmr)
+import "std/json"
+
+pub struct PairMap[K, V] { seed: int, key: K, value: V }
+pub fn PairMap.of[K, V](key: K, value: V) -> PairMap[K, V] { return PairMap(seed = 9, key = key, value = value) }
+
+#impl(json::to_json) fn write_pair[V](pair: PairMap[Str, V], w: *mut json::Writer) {
+    json::object(mut w, { json::field(mut w, pair.key, pair.value) })
+}

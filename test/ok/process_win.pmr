@@ -26,7 +26,7 @@ fn found(program: ?Str) -> bool {
         return
     }
     println("started?")
-    process::wait(own missing_child)
+    let _ = process::wait(own missing_child)
 }
 
 #alloc fn main() {
@@ -55,9 +55,9 @@ fn found(program: ?Str) -> bool {
     let own child_stdin = process::take_stdin(&mut sort_child)
     let own from        = process::take_stdout(&mut sort_child)
     os::write(&mut child_stdin, "pear\r\napple\r\nfig\r\n") orelse panic("write failed")
-    os::close(own child_stdin)
+    let _ = os::close(own child_stdin)
     for line in os::lines(&mut from, &mut memory) { println("sort: ", line) }
-    os::close(own from)
+    let _ = os::close(own from)
     println("sort ok ", process::wait(own sort_child).success())
 
     // the working folder and an added variable

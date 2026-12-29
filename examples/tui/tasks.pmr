@@ -62,7 +62,7 @@ fn has_event(frame: *Frame) -> bool {
 
 fn tick(app: *mut App) {
     if len(app.load) == cap(app.load) {
-        mut app.load.remove_at(0)
+        let _ = mut app.load.remove_at(0)
     }
     let last = if len(app.load) > 0 then app.load[len(app.load) - 1] else 0.5
     mut app.load.push(mut app.storage, clamp(last + ((rand::float(&mut app.rng) - 0.5) * 0.3), 0.05, 1.0))
@@ -71,7 +71,7 @@ fn tick(app: *mut App) {
 // true to quit
 fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> bool {
     let areas = rows(mut allocator, frame.area, [Size.Len(1), Size.Fill(1), Size.Len(3), Size.Len(1)])
-    tabs(mut frame, areas[0], ["Tasks", "Load"], &mut app.page)
+    let _ = tabs(mut frame, areas[0], ["Tasks", "Load"], &mut app.page)
     if app.page == 0 {
         draw_tasks(mut allocator, mut frame, areas[1], mut app)
     } else {
@@ -83,7 +83,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> boo
     let bar   = block(mut frame, areas[2], title = "done")
     gauge(mut frame, bar, ratio, label = fmt(mut allocator, done, " of ", len(app.tasks)))
     let help = "tab focus · ↑↓ move · enter done or add · q quit"
-    text(mut frame, areas[3], help, style = Style().dim())
+    let _ = text(mut frame, areas[3], help, style = Style().dim())
     return pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Q)
 }
 
@@ -108,7 +108,7 @@ fn draw_tasks(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app
         let task  = app.tasks[app.list.sel]
         set lines = fmt(mut allocator, task.title, "\n\n", if task.done then "done" else "to do")
     }
-    text(mut frame, info, lines, wrap = true)
+    let _ = text(mut frame, info, lines, wrap = true)
 }
 
 fn toggle(app: *mut App) {

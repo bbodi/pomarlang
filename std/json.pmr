@@ -21,6 +21,9 @@
 //     })
 //     let text = json::finish(&w)                              // panics while a { or [ is open
 //
+// A document too large to hold as text goes out a buffer at a time: json::Writer.streaming(mut allocator, 0, &mut sink, send)
+// calls send(&mut sink, bytes) for each full buffer, and json::flush(&mut w) sends the rest (see Writer.streaming).
+//
 // A plain struct converts automatically. All its fields, private ones included, become object members in
 // declaration order. Nested structs and the supported containers convert recursively. A type can replace
 // either direction with a pub function in its own module:
@@ -28,23 +31,43 @@
 //     pub #impl(json::to_json) fn write_json(p: Point, w: *mut json::Writer) {
 //         json::object(mut w, { json::field(mut w, "horizontal", p.x); json::field(mut w, "vertical", p.y) })
 //     }
-//     pub #impl(json::from_json) fn read_point(value: *json::Value, allocator: *mut mem::Allocator) -> Point | json::Mismatch {
-//         let x = json::read[int](value, mut allocator, "horizontal") orelse return
-//         let y = json::read[int](value, mut allocator, "vertical") orelse return
-//         return Point(x = x, y = y)
+//     pub #impl(json::from_json) fn read_point(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Point | json::JsonError {
+//         let mut x: ?int = none
+//         let mut y: ?int = none
+//         json::expect_object(mut r, mut allocator) orelse return
+//         loop {
+//             let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+//             if key == {
+//                 "horizontal" => set x = some(json::member[int](mut r, mut allocator, key) orelse return)
+//                 "vertical"   => set y = some(json::member[int](mut r, mut allocator, key) orelse return)
+//                 else         => json::skip_value(mut r) orelse return
+//             }
+//         }
+//         return Point(
+//             x = json::required(x, "horizontal") orelse return,
+//             y = json::required(y, "vertical") orelse return,
+//         )
 //     }
 //
-// Encoding writes into one shared Writer, as core::fmt does. Decoding returns a value, and
-// json::from_json[T](value, mut allocator) picks the hook by its successful return type. A generic hook
-// infers its parameters from T.
+// Both directions stream. Encoding writes into one shared Writer, as core::fmt does. Decoding pulls from one
+// shared Reader, a position in the text: each json::from_json reads the value the Reader is at, in the order
+// of the text, and no Value tree is built on the way. json::from_json[T](mut r, mut allocator) picks the hook by
+// its successful return type. A generic hook infers its parameters from T.
+//
+// A hook that reads one value hands the Reader on: json::from_json[Str](mut r, mut allocator) for an enum written
+// as a word. One that needs its members in an order of its own reads that part as a tree, with
+// json::from_json[json::Value](mut r, mut allocator), and looks into it with get.
+// json::from_value[T](&v, mut allocator) reads a Value you hold into a T.
 //
 // This module has both hooks for bool, every integer type, f32, f64, Str, String, Value, ?T, Array[T] and
 // Map[Str, V]. Slice[T] and fixed arrays can be encoded but not decoded. Pointers, own types and enums have
 // no generated conversion, so write the hooks for them yourself.
 //
-// A missing key reads as null, so a ?T field may be left out of the text. Keys that nothing reads are
-// ignored. Every generated struct decoder requires a JSON object, even for a struct with no fields. A decode
-// error keeps the path to the field that failed.
+// A generated struct decoder takes the members in any order and steps over the keys that name no field. A
+// missing key reads as null, so a ?T field may be left out of the text. It requires a JSON object, even for a
+// struct with no fields. A decode error keeps the path to the field that failed.
+// The first thing wrong in the text is the error, so a member of the wrong type early in the text is reported
+// before a syntax error after it.
 //
 // Parsing is strict:
 //
@@ -54,20 +77,26 @@
 // - Arrays and objects nest at most MAX_DEPTH deep.
 //
 // RFC 8259 leaves two things open. A lone surrogate such as \uD800 becomes U+FFFD, as in Go. An object
-// may repeat a key, and the last one wins in get and read.
+// may repeat a key, and the last one wins in get and in a decoded struct or Map. Decoding still reads each
+// one, so each must fit the field's type.
 // Numbers stay as the text they were written in, so an id past 2^53 keeps every digit. as_int reads
 // integers exactly, and as_f64 reads any number.
 //
 // Memory: the Value buffers and the strings with escapes are allocated in the allocator you pass.
 // Strings without escapes, and keys, are slices of the parsed text, so keep that text alive as long as the
-// Value. The writer grows its buffer by doubling, and the text it returns is that buffer.
+// Value or the decoded type. Decoding allocates only what the type holds: a member that no field reads costs
+// nothing, and an Array nested 16 deep or less is allocated once, at its size. Its items wait in the stack
+// until the closing ], up to 16 KB of them; the rest of a longer array is counted first, one more read of
+// that text. The writer grows its buffer by doubling, and the text it returns is that buffer. A streaming
+// writer keeps one fixed buffer instead.
 
 // Writes x into the Writer w. Each type with JSON output provides one of these with #impl(json::to_json).
 pub #decl fn to_json[T](x: T, w: *mut Writer)
 
-// Reads value as a T, allocating its buffers in allocator. Each type that can be decoded provides one of
-// these with #impl(json::from_json), and the caller picks T explicitly.
-pub #decl fn from_json[T](value: *Value, allocator: *mut mem::Allocator) -> T | Mismatch
+// Reads the value the Reader r is at as a T, allocating its buffers in allocator, and leaves r after that value.
+// Each type that can be decoded provides one of these with #impl(json::from_json), and the caller picks T
+// explicitly.
+pub #decl fn from_json[T](r: *mut Reader, allocator: *mut mem::Allocator) -> T | JsonError
 
 // How deep arrays and objects may nest. Parsing deeper text gives a BadJson instead of overflowing the stack.
 pub let MAX_DEPTH = 512
@@ -79,7 +108,7 @@ pub error BadJson { at: int, why: Str }
 // and why says what is wrong.
 pub error Mismatch { path: Str, why: Str }
 
-// The two errors decode can give: text that is not JSON (BadJson), or JSON that does not fit the type (Mismatch).
+// The two errors reading can give: text that is not JSON (BadJson), or JSON that does not fit the type (Mismatch).
 pub error JsonError = BadJson | Mismatch
 
 // A JSON value.
@@ -93,7 +122,321 @@ pub enum Value {
     Obj { keys: Array[Str], vals: Array[Value] },
 }
 
-// ---- parsing ----
+// What a Value holds, without the payload, and what a Reader finds next. A Kind prints as null, bool, number,
+// string, array or object.
+pub enum Kind { Null, Bool, Number, String, Array, Object }
+
+// Prints a Kind as its JSON name, which is the word an error message needs.
+pub #impl(core::fmt) fn format(kind: Kind, w: *mut string::Writer) {
+    string::put_str(mut w, if kind == {
+        Kind.Null   => "null"
+        Kind.Bool   => "bool"
+        Kind.Number => "number"
+        Kind.String => "string"
+        Kind.Array  => "array"
+        Kind.Object => "object"
+    })
+}
+
+// Reads JSON text one value at a time, in the order of the text, and builds no tree.
+// A json::from_json gets one at the value it is to read and leaves it after that value. An object is read as
+// its keys come:
+//
+//     json::expect_object(mut r, mut allocator) orelse return
+//     loop {
+//         let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+//         if key == {
+//             "id" => set id = some(json::member[int](mut r, mut allocator, key) orelse return)
+//             else => json::skip_value(mut r) orelse return
+//         }
+//     }
+//
+// and an array with json::expect_array, then json::next_item before each element.
+// cost: no allocation. The Reader is a position in text, so keep text alive while it is read.
+pub struct Reader {
+    text:  Str,
+    pos:   int,
+    depth: int,    // the { and [ entered and not yet left
+    fresh: bool,   // expect_object or expect_array has just run: a first member or item comes next, or the close
+}
+
+// What parsing into a Value keeps besides the Reader.
+struct Scratch {
+    allocator: *mut mem::Allocator,
+    vals:      Array[Value],   // the items of the containers being parsed, innermost last
+    keys:      Array[Str],
+}
+
+// size_hint counts only in an array or an object nested this deep or less. Each count reads the text that the
+// levels above have counted, so a text nested deeper than this is read at most this many times more.
+let COUNT_DEPTH = 16
+
+// The items of an array wait in the frames of read_items, CHUNK a frame, until the closing ] gives their number.
+// The Array is then allocated once, at its size, and no text is read twice. Past STACK_BYTES of waiting items
+// the rest of the array is counted first (size_hint), which bounds the stack that a long array takes.
+let CHUNK       = 16
+let STACK_BYTES = 16 * 1024
+
+// ---- the Reader ----
+
+// A Reader at the start of text. Call it as json::Reader(text).
+pub fn Reader(text: Str) -> Reader { return Reader.with_fields(text = text, pos = 0, depth = 0, fresh = false) }
+
+// The kind of the value the Reader is at. The value stays unread.
+// The result is a BadJson when no value starts there.
+pub fn peek(r: *mut Reader) -> Kind | BadJson {
+    skip_space(mut r)
+    if r.pos >= r.text.len() then return BadJson.fail(r.pos, "unexpected end of input")
+    let byte = r.text.as_bytes()[r.pos]
+    if byte == {
+        c'{'              => return Kind.Object
+        c'['              => return Kind.Array
+        c'"'              => return Kind.String
+        c't', c'f'        => return Kind.Bool
+        c'n'              => return Kind.Null
+        c'-', c'0'..=c'9' => return Kind.Number
+        else              => return BadJson.fail(r.pos, "expected a value")
+    }
+}
+
+// Steps into the object the Reader is at. Read its members with next_key.
+// The result is a Mismatch for a value of another kind.
+// cost: allocates only the text of a Mismatch
+pub fn expect_object(r: *mut Reader, allocator: *mut mem::Allocator) -> Nothing | JsonError {
+    let found = peek(mut r) orelse return
+    if found != Kind.Object then return Mismatch.wrong(mut allocator, "an object", found)
+    enter(mut r) orelse return
+    set r.fresh = true
+}
+
+// The key of the next member of the object the Reader is in, or none after the closing }, which ends the object.
+// After a key the Reader is at that member's value: read it or skip it before the next call.
+// A key comes as often as the text repeats it.
+// cost: a key with an escape is allocated in allocator; any other is a slice of the text
+pub fn next_key(r: *mut Reader, allocator: *mut mem::Allocator) -> ?Str | BadJson {
+    let more = another(mut r, c'}') orelse return
+    if not more then return none
+    expect_key(mut r)   orelse return
+    let key = parse_string(mut r, mut allocator) orelse return
+    expect_colon(mut r) orelse return
+    return some(key)
+}
+
+// Steps into the array the Reader is at. Call next_item before each element.
+// The result is a Mismatch for a value of another kind.
+// cost: allocates only the text of a Mismatch
+pub fn expect_array(r: *mut Reader, allocator: *mut mem::Allocator) -> Nothing | JsonError {
+    let found = peek(mut r) orelse return
+    if found != Kind.Array then return Mismatch.wrong(mut allocator, "an array", found)
+    enter(mut r) orelse return
+    set r.fresh = true
+}
+
+// Whether the array the Reader is in has another element. True leaves the Reader at that element: read it or
+// skip it before the next call. False is the closing ], which ends the array.
+pub fn next_item(r: *mut Reader) -> bool | BadJson { return another(mut r, c']') }
+
+// Reads the value of the member named key into a T, through its json::from_json. A Mismatch gets key in front
+// of its path.
+pub fn member[T](r: *mut Reader, allocator: *mut mem::Allocator, key: Str) -> T | JsonError {
+    return json::from_json[T](mut r, mut allocator) orelse err { return under(mut allocator, key, err) }
+}
+
+// What a hand-written object reader found for the member named key, or a Mismatch at key with the reason
+// "missing" when the object left it out.
+pub fn required[T](found: ?T, key: Str) -> T | Mismatch {
+    return found orelse Mismatch(path = key, why = "missing")
+}
+
+// Steps over the value the Reader is at, of any kind, checking it as strictly as a read does.
+// cost: no allocation
+pub fn skip_value(r: *mut Reader) -> Nothing | BadJson {
+    let found = peek(mut r) orelse return
+    if found == {
+        Kind.Object => skip_object(mut r) orelse return
+        Kind.Array  => skip_array(mut r)  orelse return
+        Kind.String => skip_string(mut r) orelse return
+        Kind.Number => scan_number(mut r) orelse return
+        Kind.Bool   => {
+            let _ = read_bool_word(mut r) orelse return
+        }
+        Kind.Null => read_word(mut r, "null") orelse return
+    }
+}
+
+// Checks that only whitespace is left after the one value of the text.
+pub fn finish(r: *mut Reader) -> Nothing | BadJson {
+    skip_space(mut r)
+    if r.pos < r.text.len() then return BadJson.fail(r.pos, "unexpected text after the value")
+}
+
+// In an object or an array, before a member or an item: true when one follows, with its comma stepped over, and
+// false at close, which is stepped over too.
+fn another(r: *mut Reader, close: u8) -> bool | BadJson {
+    skip_space(mut r)
+    if r.pos >= r.text.len() {
+        return BadJson.fail(r.pos, if close == c']' then "unclosed array" else "unclosed object")
+    }
+    let byte = r.text.as_bytes()[r.pos]
+    if r.fresh {
+        set r.fresh = false
+        if byte != close then return true
+    } else if byte == c',' {
+        set r.pos += 1
+        return true
+    } else if byte != close {
+        return BadJson.fail(
+            r.pos,
+            if close == c']' then "expected , or ] in an array" else "expected , or } in an object",
+        )
+    }
+    set r.pos += 1
+    set r.depth -= 1
+    return false
+}
+
+fn skip_object(r: *mut Reader) -> Nothing | BadJson {
+    enter(mut r) orelse return
+    if (r.pos < r.text.len()) and (r.text.as_bytes()[r.pos] == c'}') {
+        set r.pos += 1
+    } else {
+        loop {
+            expect_key(mut r)                orelse return
+            skip_string(mut r)               orelse return
+            expect_colon(mut r)              orelse return
+            skip_value(mut r)                orelse return
+            let done = item_end(mut r, c'}') orelse return
+            if done then break
+        }
+    }
+    set r.depth -= 1
+}
+
+fn skip_array(r: *mut Reader) -> Nothing | BadJson {
+    enter(mut r) orelse return
+    if (r.pos < r.text.len()) and (r.text.as_bytes()[r.pos] == c']') {
+        set r.pos += 1
+    } else {
+        loop {
+            skip_value(mut r)                orelse return
+            let done = item_end(mut r, c']') orelse return
+            if done then break
+        }
+    }
+    set r.depth -= 1
+}
+
+// At the opening quote: steps over the string, checking what parse_string checks.
+fn skip_string(r: *mut Reader) -> Nothing | BadJson {
+    let text  = r.text
+    let start = r.pos + 1
+    let mut cursor = start
+    loop {
+        if cursor >= text.len() then return BadJson.fail(start - 1, "unclosed string")
+        let byte = text.as_bytes()[cursor]
+        if byte == c'"' then break
+        if byte == c'\\' {
+            if (cursor + 1) >= text.len() then return BadJson.fail(start - 1, "unclosed string")
+            if text.as_bytes()[cursor + 1] == {
+                c'"', c'\\', c'/', c'b', c'f', c'n', c'r', c't' => set cursor += 2
+                c'u' => {
+                    if hex4(text, cursor + 2) < 0 then return BadJson.fail(cursor, "bad \\u escape")
+                    set cursor += 6
+                }
+                else => return BadJson.fail(cursor, "bad escape")
+            }
+        } else if byte < c' ' {
+            return BadJson.fail(cursor, "control character in a string")
+        } else if byte < 128 {
+            set cursor += 1
+        } else {
+            let sequence_len = utf8_len(text, cursor)
+            if sequence_len == 0 then return BadJson.fail(cursor, "invalid UTF-8")
+            set cursor += sequence_len
+        }
+    }
+    set r.pos = cursor + 1
+}
+
+// How many members or items the object or array the Reader is in still holds, for sizing what they are read
+// into: call it right after expect_object or expect_array, or after a whole value. It comes from a look ahead
+// that checks nothing, so it is only a hint, and the read that follows reports what is wrong with the text.
+// It is 0 past 16 levels of nesting, where each look ahead would read the same text once more.
+// cost: reads the text up to the closing bracket; no allocation
+pub fn size_hint(r: *Reader) -> int {
+    if (r.depth == 0) or (r.depth > COUNT_DEPTH) then return 0
+    let bytes = r.text.as_bytes()
+    let end   = bytes.len()
+    if r.pos >= end then return 0
+    if r.fresh and ((bytes[r.pos] == c']') or (bytes[r.pos] == c'}')) then return 0
+    let mut cursor = r.pos
+    let mut depth  = 0
+    let mut commas = 0
+    let mut closed = false
+    while cursor < end {
+        let byte = bytes[cursor]
+        set cursor += 1
+        // [ and { differ from each other in one bit, and so do ] and }
+        let folded = byte | 32
+        if byte == c',' {
+            if depth == 0 {
+                set commas += 1
+            }
+        } else if byte == c'"' {
+            while (cursor < end) and (bytes[cursor] != c'"') {
+                set cursor += if bytes[cursor] == c'\\' then 2 else 1
+            }
+            set cursor += 1
+        } else if folded == c'{' {
+            set depth += 1
+        } else if folded == c'}' {
+            if depth == 0 {
+                set closed = true
+                break
+            }
+            set depth -= 1
+        }
+    }
+    if not closed then return 0
+    return if r.fresh then commas + 1 else commas
+}
+
+// err as the level above reports it: a Mismatch gets head in front of its path, and a BadJson stays as it is.
+fn under(allocator: *mut mem::Allocator, head: Str, err: JsonError) -> JsonError {
+    if err as JsonError.{
+        BadJson  => return err
+        Mismatch => return Mismatch(path = join_path(mut allocator, head, err.path), why = err.why)
+    }
+}
+
+// err for element index of an array: avoids allocating a path string for a BadJson or a redundant prefix.
+fn under_index(allocator: *mut mem::Allocator, index: int, err: JsonError) -> JsonError {
+    if err as JsonError.{
+        BadJson  => return err
+        Mismatch => {
+            let path = if err.path.len() == 0 {
+                fmt(mut allocator, "[${index}]")
+            } else if err.path.as_bytes()[0] == c'[' {
+                fmt(mut allocator, "[${index}]${err.path}")
+            } else {
+                fmt(mut allocator, "[${index}].${err.path}")
+            }
+            return Mismatch(path = path.as_str(), why = err.why)
+        }
+    }
+}
+
+fn join_path(allocator: *mut mem::Allocator, head: Str, rest: Str) -> Str {
+    if rest.len() == 0 then return head
+    if rest.as_bytes()[0] == c'[' then return fmt(mut allocator, head, rest)
+    return fmt(mut allocator, head, ".", rest)
+}
+
+fn Mismatch.wrong(allocator: *mut mem::Allocator, want: Str, found: Kind) -> Mismatch {
+    return Mismatch(path = "", why = fmt(mut allocator, "expected ", want, ", found ", found))
+}
+
+// ---- parsing into a Value ----
 
 // An Array whose size comes from the input: a full allocator is an error, not a panic.
 fn checked_array[T](allocator: *mut mem::Allocator, cap: int) -> Array[T] | BadJson {
@@ -113,15 +456,6 @@ fn keep_checked[T](a: *mut Array[T], allocator: *mut mem::Allocator, value: T) -
     mut a.push(mut allocator, value)
 }
 
-struct Parser {
-    allocator: *mut mem::Allocator,
-    text:      Str,
-    pos:       int,
-    depth:     int,
-    vals:      Array[Value],   // the items of the containers being parsed, innermost last
-    keys:      Array[Str],
-}
-
 // Parses text, which must hold exactly one JSON value, into a Value.
 // If the allocator runs out of memory, the result is a BadJson. Building an error's text never allocates.
 // cost: allocates the Value tree, the strings with escapes and the parser's stacks in allocator.
@@ -132,72 +466,93 @@ pub fn Value.parse(allocator: *mut mem::Allocator, text: Str) -> Value | BadJson
         vals.free(mut allocator)
         return err
     }
-    let mut parser = Parser(allocator = allocator, text = text, pos = 0, depth = 0, vals = vals, keys = keys)
-    let parsed = parse_value(&mut parser)
-    skip_space(&mut parser)
-    let trailing = parser.pos < text.len()
-    let stray    = BadJson.fail(parser.pos, "unexpected text after the value")
-    // the stacks go back on every path, an error's too; what a failed parse built of the tree stays in allocator
-    mut parser.vals.clear()
-    mut parser.keys.clear()
-    parser.vals.free(mut allocator)
-    parser.keys.free(mut allocator)
+    let mut reader  = Reader(text)
+    let mut scratch = Scratch(allocator = allocator, vals = vals, keys = keys)
+    let parsed = parse_value(&mut reader, &mut scratch)
+    skip_space(&mut reader)
+    let trailing = reader.pos < text.len()
+    let stray    = BadJson.fail(reader.pos, "unexpected text after the value")
+    release(&mut scratch)
     let value = parsed orelse return
     if trailing then return stray
     return value
 }
 
+// The stacks go back on every path, an error's too; what a failed parse built of the tree stays in the allocator.
+fn release(scratch: *mut Scratch) {
+    let mut allocator = scratch.allocator
+    mut scratch.vals.clear()
+    mut scratch.keys.clear()
+    scratch.vals.free(mut allocator)
+    scratch.keys.free(mut allocator)
+}
+
 fn BadJson.fail(offset: int, why: Str) -> BadJson { return BadJson(at = offset, why = why) }
 
-fn skip_space(parser: *mut Parser) {
-    while parser.pos < parser.text.len() {
-        let byte = parser.text.as_bytes()[parser.pos]
+fn skip_space(r: *mut Reader) {
+    while r.pos < r.text.len() {
+        let byte = r.text.as_bytes()[r.pos]
         if byte == {
             c' ', c'\n', c'\r', c'\t' => {}
             else => break
         }
-        set parser.pos += 1
+        set r.pos += 1
     }
 }
 
-fn parse_value(parser: *mut Parser) -> Value | BadJson {
-    skip_space(mut parser)
-    if parser.pos >= parser.text.len() then return BadJson.fail(parser.pos, "unexpected end of input")
-    let byte = parser.text.as_bytes()[parser.pos]
+fn parse_value(r: *mut Reader, scratch: *mut Scratch) -> Value | BadJson {
+    skip_space(mut r)
+    if r.pos >= r.text.len() then return BadJson.fail(r.pos, "unexpected end of input")
+    let byte = r.text.as_bytes()[r.pos]
     if byte == {
-        c'{' => return parse_object(mut parser)
-        c'[' => return parse_array(mut parser)
+        c'{' => return parse_object(mut r, mut scratch)
+        c'[' => return parse_array(mut r, mut scratch)
         c'"' => {
-            let text = parse_string(mut parser) orelse return
+            let mut allocator = scratch.allocator
+            let text = parse_string(mut r, mut allocator) orelse return
             return Value.Text(text)
         }
-        c't' => return parse_word(mut parser, "true", Value.Bool(true))
-        c'f' => return parse_word(mut parser, "false", Value.Bool(false))
-        c'n' => return parse_word(mut parser, "null", Value.Null)
+        c't' => {
+            read_word(mut r, "true") orelse return
+            return Value.Bool(true)
+        }
+        c'f' => {
+            read_word(mut r, "false") orelse return
+            return Value.Bool(false)
+        }
+        c'n' => {
+            read_word(mut r, "null") orelse return
+            return Value.Null
+        }
         else => {}
     }
     if (byte == c'-') or is_digit(byte) {
-        let start = parser.pos
-        scan_number(mut parser) orelse return
-        return Value.Num(parser.text.slice(start, parser.pos))
+        let start = r.pos
+        scan_number(mut r) orelse return
+        return Value.Num(r.text.slice(start, r.pos))
     }
-    return BadJson.fail(parser.pos, "expected a value")
+    return BadJson.fail(r.pos, "expected a value")
 }
 
-fn parse_word(parser: *mut Parser, word: Str, value: Value) -> Value | BadJson {
-    let end = parser.pos + word.len()
-    if (end > parser.text.len()) or (parser.text.slice(parser.pos, end) != word) {
-        return BadJson.fail(parser.pos, "expected a value")
-    }
-    set parser.pos = end
-    return value
+// Steps over word, which the text must hold at the Reader.
+fn read_word(r: *mut Reader, word: Str) -> Nothing | BadJson {
+    let end = r.pos + word.len()
+    if (end > r.text.len()) or (r.text.slice(r.pos, end) != word) then return BadJson.fail(r.pos, "expected a value")
+    set r.pos = end
+}
+
+// At a t or an f: steps over true or false, and gives which.
+fn read_bool_word(r: *mut Reader) -> bool | BadJson {
+    let truth = r.text.as_bytes()[r.pos] == c't'
+    read_word(mut r, if truth then "true" else "false") orelse return
+    return truth
 }
 
 // Steps over -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?. Not a Value or BadJson: a Value is big, and
 // building one here and copying it out cost more than the scan.
-fn scan_number(parser: *mut Parser) -> Nothing | BadJson {
-    let text  = parser.text
-    let start = parser.pos
+fn scan_number(r: *mut Reader) -> Nothing | BadJson {
+    let text  = r.text
+    let start = r.pos
     let mut cursor = start
     if text.as_bytes()[cursor] == c'-' {
         set cursor += 1
@@ -227,80 +582,89 @@ fn scan_number(parser: *mut Parser) -> Nothing | BadJson {
         }
         while (cursor < text.len()) and is_digit(text.as_bytes()[cursor]) { set cursor += 1 }
     }
-    set parser.pos = cursor
+    set r.pos = cursor
 }
 
-fn enter(parser: *mut Parser) -> Nothing | BadJson {
-    if parser.depth >= MAX_DEPTH then return BadJson.fail(parser.pos, "nested too deep")
-    set parser.depth += 1
-    set parser.pos   += 1
-    skip_space(mut parser)
+// At a { or a [: steps over it and the space after it.
+fn enter(r: *mut Reader) -> Nothing | BadJson {
+    if r.depth >= MAX_DEPTH then return BadJson.fail(r.pos, "nested too deep")
+    set r.depth += 1
+    set r.pos   += 1
+    skip_space(mut r)
 }
 
 // After an item: true at the closing byte, false at a comma, both stepped over.
-fn item_end(parser: *mut Parser, close: u8) -> bool | BadJson {
-    skip_space(mut parser)
-    if parser.pos >= parser.text.len() {
-        return BadJson.fail(parser.pos, if close == c']' then "unclosed an array" else "unclosed an object")
+fn item_end(r: *mut Reader, close: u8) -> bool | BadJson {
+    skip_space(mut r)
+    if r.pos >= r.text.len() {
+        return BadJson.fail(r.pos, if close == c']' then "unclosed array" else "unclosed object")
     }
-    let byte = parser.text.as_bytes()[parser.pos]
-    set parser.pos += 1
+    let byte = r.text.as_bytes()[r.pos]
+    set r.pos += 1
     if byte == close then return true
     if byte == c',' then return false
     return BadJson.fail(
-        parser.pos - 1,
+        r.pos - 1,
         if close == c']' then "expected , or ] in an array" else "expected , or } in an object",
     )
 }
 
-fn parse_array(parser: *mut Parser) -> Value | BadJson {
-    let mut allocator = parser.allocator
-    enter(mut parser) orelse return
-    let base = parser.vals.len()
-    if (parser.pos < parser.text.len()) and (parser.text.as_bytes()[parser.pos] == c']') {
-        set parser.pos += 1
+// Before a key: steps over the space, and a string must start there.
+fn expect_key(r: *mut Reader) -> Nothing | BadJson {
+    skip_space(mut r)
+    if (r.pos >= r.text.len()) or (r.text.as_bytes()[r.pos] != c'"') then return BadJson.fail(r.pos, "expected a key")
+}
+
+// After a key: steps over the space and the colon.
+fn expect_colon(r: *mut Reader) -> Nothing | BadJson {
+    skip_space(mut r)
+    if (r.pos >= r.text.len()) or (r.text.as_bytes()[r.pos] != c':') {
+        return BadJson.fail(r.pos, "expected : after the key")
+    }
+    set r.pos += 1
+}
+
+fn parse_array(r: *mut Reader, scratch: *mut Scratch) -> Value | BadJson {
+    let mut allocator = scratch.allocator
+    enter(mut r) orelse return
+    let base = scratch.vals.len()
+    if (r.pos < r.text.len()) and (r.text.as_bytes()[r.pos] == c']') {
+        set r.pos += 1
     } else {
         loop {
-            let item = parse_value(mut parser)                  orelse return
-            keep_checked(&mut parser.vals, mut allocator, item) orelse return
-            let done = item_end(mut parser, c']')               orelse return
+            let item = parse_value(mut r, mut scratch)           orelse return
+            keep_checked(&mut scratch.vals, mut allocator, item) orelse return
+            let done = item_end(mut r, c']')                     orelse return
             if done then break
         }
     }
-    set parser.depth -= 1
-    let result = take_from(&mut parser.vals, mut allocator, base) orelse return
+    set r.depth -= 1
+    let result = take_from(&mut scratch.vals, mut allocator, base) orelse return
     return Value.Arr(result)
 }
 
-fn parse_object(parser: *mut Parser) -> Value | BadJson {
-    let mut allocator = parser.allocator
-    enter(mut parser) orelse return
-    let base  = parser.vals.len()
-    let kbase = parser.keys.len()
-    if (parser.pos < parser.text.len()) and (parser.text.as_bytes()[parser.pos] == c'}') {
-        set parser.pos += 1
+fn parse_object(r: *mut Reader, scratch: *mut Scratch) -> Value | BadJson {
+    let mut allocator = scratch.allocator
+    enter(mut r) orelse return
+    let base  = scratch.vals.len()
+    let kbase = scratch.keys.len()
+    if (r.pos < r.text.len()) and (r.text.as_bytes()[r.pos] == c'}') {
+        set r.pos += 1
     } else {
         loop {
-            skip_space(mut parser)
-            if (parser.pos >= parser.text.len()) or (parser.text.as_bytes()[parser.pos] != c'"') {
-                return BadJson.fail(parser.pos, "expected a key")
-            }
-            let key = parse_string(mut parser) orelse return
-            skip_space(mut parser)
-            if (parser.pos >= parser.text.len()) or (parser.text.as_bytes()[parser.pos] != c':') {
-                return BadJson.fail(parser.pos, "expected : after the key")
-            }
-            set parser.pos += 1
-            let value = parse_value(mut parser)                  orelse return
-            keep_checked(&mut parser.keys, mut allocator, key)   orelse return
-            keep_checked(&mut parser.vals, mut allocator, value) orelse return
-            let done = item_end(mut parser, c'}')                orelse return
+            expect_key(mut r)                                     orelse return
+            let key = parse_string(mut r, mut allocator)          orelse return
+            expect_colon(mut r)                                   orelse return
+            let value = parse_value(mut r, mut scratch)           orelse return
+            keep_checked(&mut scratch.keys, mut allocator, key)   orelse return
+            keep_checked(&mut scratch.vals, mut allocator, value) orelse return
+            let done = item_end(mut r, c'}')                      orelse return
             if done then break
         }
     }
-    set parser.depth -= 1
-    let keys = take_from(&mut parser.keys, mut allocator, kbase) orelse return
-    let vals = take_from(&mut parser.vals, mut allocator, base) orelse err {
+    set r.depth -= 1
+    let keys = take_from(&mut scratch.keys, mut allocator, kbase) orelse return
+    let vals = take_from(&mut scratch.vals, mut allocator, base) orelse err {
         keys.free(mut allocator)
         return err
     }
@@ -310,7 +674,7 @@ fn parse_object(parser: *mut Parser) -> Value | BadJson {
 // The parser grows its stacks explicitly through the allocator it was given.
 fn keep[T](a: *mut Array[T], allocator: *mut mem::Allocator, x: T) {
     if a.len() == a.cap() {
-        mut a.grow(mut allocator, max(8, a.cap() * 2))
+        mut a.ensure_cap(mut allocator, max(8, a.cap() * 2))
     }
     mut a.push(mut allocator, x)
 }
@@ -324,16 +688,15 @@ fn take_from[T](a: *mut Array[T], allocator: *mut mem::Allocator, base: int) -> 
 }
 
 // At the opening quote. A string with no escapes is a slice of the text.
-fn parse_string(parser: *mut Parser) -> Str | BadJson {
-    let mut allocator = parser.allocator
-    let text  = parser.text
-    let start = parser.pos + 1
+fn parse_string(r: *mut Reader, allocator: *mut mem::Allocator) -> Str | BadJson {
+    let text  = r.text
+    let start = r.pos + 1
     let mut cursor = start
     loop {
         if cursor >= text.len() then return BadJson.fail(start - 1, "unclosed string")
         let byte = text.as_bytes()[cursor]
         if byte == c'"' {
-            set parser.pos = cursor + 1
+            set r.pos = cursor + 1
             return text.slice(start, cursor)
         }
         if byte == c'\\' then break
@@ -426,7 +789,7 @@ fn parse_string(parser: *mut Parser) -> Str | BadJson {
             set cursor += sequence_len
         }
     }
-    set parser.pos = cursor + 1
+    set r.pos = cursor + 1
     return Str.from_bytes(out)
 }
 
@@ -497,9 +860,6 @@ fn push_utf8(allocator: *mut mem::Allocator, out: *mut Array[u8], code_point: in
 
 // ---- reading a Value ----
 
-// What a Value holds, without the payload. A Kind prints as null, bool, number, string, array or object.
-pub enum Kind { Null, Bool, Number, String, Array, Object }
-
 // The kind of value: json::kind(v) == json::Kind.Array.
 pub fn kind(value: *Value) -> Kind {
     if value as Value.{
@@ -510,18 +870,6 @@ pub fn kind(value: *Value) -> Kind {
         Arr  => return Kind.Array
         Obj  => return Kind.Object
     }
-}
-
-// Prints a Kind as its JSON name, which is the word an error message needs.
-pub #impl(core::fmt) fn format(kind: Kind, w: *mut string::Writer) {
-    string::put_str(mut w, if kind == {
-        Kind.Null   => "null"
-        Kind.Bool   => "bool"
-        Kind.Number => "number"
-        Kind.String => "string"
-        Kind.Array  => "array"
-        Kind.Object => "object"
-    })
 }
 
 // Whether value is null.
@@ -676,7 +1024,7 @@ pub fn Value.integer(allocator: *mut mem::Allocator, number: int) -> Value {
 // panics: x's json::to_json panics, or writes bad JSON
 pub fn Value.from[T](allocator: *mut mem::Allocator, x: T) -> Value {
     return Value.parse(mut allocator, encode(mut allocator, x)) orelse err {
-        panic("json::Value.of: json::to_json wrote bad JSON: ", err.why, " at ", err.at)
+        panic("json::Value.from: json::to_json wrote bad JSON: ", err.why, " at ", err.at)
     }
 }
 
@@ -733,6 +1081,8 @@ pub #impl(core::fmt) fn format(value: Value, w: *mut string::Writer) {
         first     = true,
         after_key = false,
         done      = false,
+        sink      = none,
+        failed    = false,
     )
     json::to_json(value, &mut json_writer)
     set *w = json_writer.out
@@ -740,10 +1090,22 @@ pub #impl(core::fmt) fn format(value: Value, w: *mut string::Writer) {
 
 // ---- writing ----
 
-// Writes JSON text into a buffer of its own.
+// Where a streaming Writer sends its text. Writer.streaming takes a *mut S and a function of *mut S; they are kept
+// without the S, so that Writer is one type for every sink.
+struct Sink {
+    context:  *mut u8,                              // the caller's *mut S
+    send:     *#unsafe fn(*mut u8, []u8) -> bool,   // takes context and the buffered bytes; false when it could not
+    flush_at: int,                                  // the buffer goes to send when it holds this many bytes
+}
+
+// The longest number is 24 bytes, an f64 such as -1.7976931348623157e+308. A streaming buffer has this much room
+// past flush_at, so a number written whole never grows it.
+let NUMBER_ROOM = 32
+
+// Writes JSON text into a buffer of its own, or through that buffer to a sink (Writer.streaming).
 // The Writer adds the commas, colons and indentation. You supply the order: in an object, a key and then its
 // value.
-// cost: the buffer is in allocator and grows by doubling
+// cost: the buffer is in allocator and grows by doubling; a streaming Writer's buffer keeps its size
 pub struct Writer {
     out:       string::Writer,   // a Buffer: it grows by doubling, and takes whole runs of bytes at once
     indent:    int,
@@ -752,6 +1114,8 @@ pub struct Writer {
     first:     bool,             // nothing written yet in the innermost open container
     after_key: bool,
     done:      bool,             // the top-level value is written
+    sink:      ?Sink,            // none: the text stays in out, for finish
+    failed:    bool,             // the sink refused a buffer: what is written from then on is dropped
 }
 
 // A Writer that indents each nesting level by indent spaces, or writes everything on one line when indent is 0.
@@ -766,13 +1130,70 @@ pub fn Writer(allocator: *mut mem::Allocator, indent: int) -> Writer {
         first     = true,
         after_key = false,
         done      = false,
+        sink      = none,
+        failed    = false,
     )
 }
 
+// A Writer that never holds the whole text: each time buf_cap bytes are written, it calls send(sink, bytes) with
+// them and starts its buffer again. Write to it as to any Writer, then end with json::flush, not json::finish.
+// sink is your own state, of any type: send gets it with each buffer. Keep it where it is while the Writer is in
+// use. bytes is the Writer's buffer, valid until send returns. send gives false when it could not take the bytes.
+// It is then not called again, and the Writer drops whatever else is written to it.
+// A string longer than the buffer goes out in pieces, so no value makes the buffer grow.
+//
+//     struct Out { file: *mut os::File, err: ?os::FsError }
+//     fn to_file(out: *mut Out, bytes: []u8) -> bool { ... os::write(mut out.file, bytes) ... }
+//     let mut w = json::Writer.streaming(mut allocator, 0, &mut out, to_file)
+//     json::to_json(board, &mut w)
+//     if not json::flush(&mut w) { ... }                       // send gave false: what it got is cut short
+//
+// panics: buf_cap is below 1
+// cost: one buffer of buf_cap + 32 bytes in allocator, never grown
+pub fn Writer.streaming[S](
+    allocator: *mut mem::Allocator,
+    indent:    int,
+    sink:      *mut S,
+    send:      *fn(*mut S, []u8) -> bool,
+    buf_cap: int = 65536,
+) -> Writer {
+    if buf_cap < 1 then panic("json::Writer.streaming: buf_cap is ", buf_cap)
+    let buffer = String.with_cap(mut allocator, buf_cap + NUMBER_ROOM)
+    return Writer.with_fields(
+        out       = string::Writer.Buffer(string::Buffer(value = buffer, allocator = allocator)),
+        indent    = indent,
+        open      = [512]u8(fill = 0),
+        depth     = 0,
+        first     = true,
+        after_key = false,
+        done      = false,
+        sink      = Sink(
+            context  = #cast(*mut u8, sink),
+            send     = #cast(*#unsafe fn(*mut u8, []u8) -> bool, send),
+            flush_at = buf_cap,
+        ),
+        failed = false,
+    )
+}
+
+// Sends what a streaming Writer still holds to its sink, as the last step of a document.
+// The result is false when send refused these bytes or any buffer before them: the text at the sink is then cut
+// short, so discard it.
+// panics: a { or [ is still open, a key has no value, nothing was written, or w is not a streaming Writer
+// cost: no allocation
+pub fn flush(w: *mut Writer) -> bool {
+    let mut sink = w.sink orelse panic("json::flush on a Writer with no sink")
+    if w.depth > 0 then panic("json::flush: ", w.depth, " not closed")
+    if not w.done then panic("json::flush: nothing written")
+    drain(mut w, &mut sink)
+    return not w.failed
+}
+
 // The text written so far.
-// panics: a { or [ is still open, a key has no value, or nothing was written
+// panics: a { or [ is still open, a key has no value, nothing was written, or w is a streaming Writer
 // cost: no allocation, because the text is the Writer's own buffer
 pub fn finish(w: *Writer) -> Str {
+    if w.sink != none then panic("json::finish on a streaming writer")
     if w.depth > 0 then panic("json::finish: ", w.depth, " not closed")
     if not w.done then panic("json::finish: nothing written")
     let out = w.out
@@ -783,8 +1204,7 @@ pub fn finish(w: *Writer) -> Str {
 }
 
 // Writes {, runs body to write the members, then writes }.
-// panics: a second value at the top level, a value inside an object with no key before it, or a last key
-// with no value
+// panics: a second value at the top level, a value inside an object with no key before it, or a last key with no value
 pub fn object(w: *mut Writer, body: #block()) {
     open(mut w, c'{')
     body()
@@ -805,7 +1225,7 @@ pub fn key(w: *mut Writer, name: Str) {
     if (w.depth == 0) or (w.open[w.depth - 1] != c'{') then panic("json::key outside an object")
     if w.after_key then panic("json::key after a key: the first one has no value")
     separate(mut w)
-    put_quoted(&mut w.out, name)
+    put_quoted(mut w, name)
     emit(mut w, if w.indent > 0 then ": " else ":")
     set w.after_key = true
 }
@@ -858,7 +1278,60 @@ pub fn encode_indent[T](allocator: *mut mem::Allocator, x: T, indent: int) -> St
     return finish(&w)
 }
 
-fn emit(w: *mut Writer, text: Str) { string::put_str(&mut w.out, text) }
+fn emit(w: *mut Writer, text: Str) {
+    // The sink is taken by pointer, here and below: this runs for every token, and copying the optional to test it
+    // made encode a tenth slower for a Writer that has none.
+    if let mut sink = &mut w.sink {
+        emit_to_sink(mut w, mut sink, text)
+    } else {
+        string::put_str(&mut w.out, text)
+    }
+}
+
+// text goes into the buffer a piece at a time, each no longer than the room left below flush_at, so a long string
+// leaves through the sink instead of growing the buffer.
+fn emit_to_sink(w: *mut Writer, sink: *mut Sink, text: Str) {
+    let mut written = 0
+    while (written < text.len()) and not w.failed {
+        let piece = min(text.len() - written, sink.flush_at - buffered(w))
+        string::put_str(&mut w.out, text.slice(written, written + piece))
+        set written += piece
+        drain_if_full(mut w, mut sink)
+    }
+}
+
+// After a number, which core::write puts into the buffer whole.
+fn number_written(w: *mut Writer) {
+    if let mut sink = &mut w.sink {
+        drain_if_full(mut w, mut sink)
+    }
+}
+
+// Keeps the buffer below flush_at. After a refused buffer it empties what was written since.
+fn drain_if_full(w: *mut Writer, sink: *mut Sink) {
+    if w.failed or (buffered(w) >= sink.flush_at) {
+        drain(mut w, mut sink)
+    }
+}
+
+// Hands the buffered bytes to the sink and empties the buffer, which keeps its capacity.
+fn drain(w: *mut Writer, sink: *mut Sink) {
+    let mut out = w.out
+    if out as string::Writer.Buffer {
+        let pending = out.value.value
+        if (pending.len() > 0) and not w.failed {
+            // send is the function Writer.streaming took, and context the *mut S it took with it
+            set w.failed = not #unsafe sink.send(mut sink.context, pending.as_bytes())
+        }
+        mut out.value.value.clear()
+        set w.out = out
+    }
+}
+
+fn buffered(w: *Writer) -> int {
+    if let out = w.out as string::Writer.Buffer then return out.value.value.len()
+    return 0
+}
 
 fn newline(w: *mut Writer) {
     let spaces = "\n                                                                "
@@ -923,9 +1396,9 @@ fn check_finite(x: f64) {
 }
 
 // s in quotes, escaped; bytes that are not UTF-8 become U+FFFD. Runs that need no escape go out whole.
-fn put_quoted(out: *mut string::Writer, text: Str) {
+fn put_quoted(w: *mut Writer, text: Str) {
     let hex = "0123456789abcdef"
-    string::put_str(mut out, "\"")
+    emit(mut w, "\"")
     let mut run    = 0   // the first byte not written yet
     let mut cursor = 0
     while cursor < text.len() {
@@ -940,33 +1413,35 @@ fn put_quoted(out: *mut string::Writer, text: Str) {
             set cursor += 1
             continue
         }
-        string::put_str(mut out, text.slice(run, cursor))
+        emit(mut w, text.slice(run, cursor))
         if byte >= 128 {
-            string::put_str(mut out, "\xef\xbf\xbd")
+            emit(mut w, "\xef\xbf\xbd")
         } else {
             if byte == {
-                c'"'  => string::put_str(mut out, "\\\"")
-                c'\\' => string::put_str(mut out, "\\\\")
-                c'\n' => string::put_str(mut out, "\\n")
-                c'\r' => string::put_str(mut out, "\\r")
-                c'\t' => string::put_str(mut out, "\\t")
+                c'"'  => emit(mut w, "\\\"")
+                c'\\' => emit(mut w, "\\\\")
+                c'\n' => emit(mut w, "\\n")
+                c'\r' => emit(mut w, "\\r")
+                c'\t' => emit(mut w, "\\t")
                 else  => {
-                    string::put_str(mut out, "\\u00")
-                    string::put_str(mut out, hex.slice(int(byte >> 4), int(byte >> 4) + 1))
-                    string::put_str(mut out, hex.slice(int(byte & 15), int(byte & 15) + 1))
+                    emit(mut w, "\\u00")
+                    emit(mut w, hex.slice(int(byte >> 4), int(byte >> 4) + 1))
+                    emit(mut w, hex.slice(int(byte & 15), int(byte & 15) + 1))
                 }
             }
         }
         set cursor += 1
         set run = cursor
     }
-    string::put_str(mut out, text.slice(run, text.len()))
-    string::put_str(mut out, "\"")
+    emit(mut w, text.slice(run, text.len()))
+    emit(mut w, "\"")
 }
 
 fn put_int(w: *mut Writer, value: int) {
     begin(mut w)
+    if w.failed then return
     core::write(&mut w.out, value)
+    number_written(mut w)
 }
 
 // Writes x as true or false, or as an integer.
@@ -984,7 +1459,9 @@ pub #impl(json::to_json) fn write_json(x: u32, w: *mut Writer) { put_int(mut w, 
 // panics: a second value at the top level, or a value inside an object with no key before it
 pub #impl(json::to_json) fn write_json(x: u64, w: *mut Writer) {
     begin(mut w)
+    if w.failed then return
     core::write(&mut w.out, x)
+    number_written(mut w)
 }
 
 // Writes x as a number.
@@ -992,7 +1469,9 @@ pub #impl(json::to_json) fn write_json(x: u64, w: *mut Writer) {
 pub #impl(json::to_json) fn write_json(x: f64, w: *mut Writer) {
     check_finite(x)
     begin(mut w)
+    if w.failed then return
     core::write(&mut w.out, x)
+    number_written(mut w)
 }
 
 // Writes x as a number.
@@ -1000,21 +1479,23 @@ pub #impl(json::to_json) fn write_json(x: f64, w: *mut Writer) {
 pub #impl(json::to_json) fn write_json(x: f32, w: *mut Writer) {
     check_finite(f64(x))
     begin(mut w)
+    if w.failed then return
     core::write(&mut w.out, x)
+    number_written(mut w)
 }
 
 // Writes x as a quoted, escaped string.
 // panics: a second value at the top level, or a value inside an object with no key before it
 pub #impl(json::to_json) fn write_json(x: Str, w: *mut Writer) {
     begin(mut w)
-    put_quoted(&mut w.out, x)
+    put_quoted(mut w, x)
 }
 
 // Writes x as a quoted, escaped string.
 // panics: a second value at the top level, or a value inside an object with no key before it
 pub #impl(json::to_json) fn write_json(x: String, w: *mut Writer) {
     begin(mut w)
-    put_quoted(&mut w.out, x.as_str())
+    put_quoted(mut w, x.as_str())
 }
 
 // Writes x, or null when it is none.
@@ -1066,239 +1547,293 @@ pub #impl(json::to_json) fn write_json(x: Value, w: *mut Writer) {
 
 // ---- decoding ----
 
-// Parses text and reads the result into a T through its json::from_json.
-// cost: allocates the Value tree in allocator
+// Reads text, which must hold exactly one JSON value, into a T through its json::from_json.
+// The first thing wrong in the text is the error, a BadJson or a Mismatch, and nothing after it is read.
+// cost: what the T holds, in allocator. A Str without an escape is a slice of text.
 pub fn decode[T](allocator: *mut mem::Allocator, text: Str) -> T | JsonError {
-    let value = Value.parse(mut allocator, text)     orelse return
-    let x     = from_value[T](&value, mut allocator) orelse return
+    let mut reader = Reader(text)
+    let x = json::from_json[T](&mut reader, mut allocator) orelse return
+    finish(&mut reader) orelse return
     return x
 }
 
-// Reads value into a T through its json::from_json.
-pub fn from_value[T](value: *Value, allocator: *mut mem::Allocator) -> T | Mismatch {
-    return json::from_json[T](value, mut allocator)
+// Reads value into a T through its json::from_json, by way of the value's text.
+// cost: the text of value in allocator, which the Strs of the T share
+pub fn from_value[T](value: *Value, allocator: *mut mem::Allocator) -> T | JsonError {
+    return decode[T](mut allocator, encode(mut allocator, *value))
 }
 
-// Reads member key of the object value into a T.
-// A missing key reads as null. That is fine for a ?T, and a Mismatch with the reason "missing" for any other
-// type. The error's path starts with key.
-pub fn read[T](value: *Value, allocator: *mut mem::Allocator, key: Str) -> T | Mismatch {
-    if kind(value) != Kind.Object then return Mismatch.wrong(mut allocator, "an object", value)
-    let x = get(value, key) orelse {
-        let null_value: Value = Value.Null
-        return from_value[T](&null_value, mut allocator) orelse Mismatch(path = key, why = "missing")
-    }
-    return from_value[T](&x, mut allocator) orelse err {
-        return Mismatch(path = join_path(mut allocator, key, err.path), why = err.why)
-    }
-}
-
-// Used by generated struct decoders, including structs with no fields.
-fn expect_object(value: *Value, allocator: *mut mem::Allocator) -> Nothing | Mismatch {
-    if kind(value) != Kind.Object then return Mismatch.wrong(mut allocator, "an object", value)
-}
-
-fn join_path(allocator: *mut mem::Allocator, head: Str, rest: Str) -> Str {
-    if rest.len() == 0 then return head
-    if rest.as_bytes()[0] == c'[' then return fmt(mut allocator, head, rest)
-    return fmt(mut allocator, head, ".", rest)
-}
-
-fn Mismatch.wrong(allocator: *mut mem::Allocator, want: Str, value: *Value) -> Mismatch {
-    return Mismatch(path = "", why = fmt(mut allocator, "expected ", want, ", found ", kind(value)))
-}
-
-fn read_bounded_int(value: *Value, allocator: *mut mem::Allocator, lowest: int, highest: int) -> int | Mismatch {
-    let val = *value
-    if val as Value.Num {
-        let number = val.value.parse_int() orelse {
-            return Mismatch(path = "", why = fmt(mut allocator, val.value, " is not an integer that fits"))
+// For a generated struct decoder: the place, counted from 1, of the next member that names a field, with the
+// Reader at its value. Members that name no field are stepped over. 0 is the end of the object.
+// A struct is written in field order, so the name after the one found last is tried first: after is the place
+// returned last, 0 at the start.
+fn next_field(r: *mut Reader, allocator: *mut mem::Allocator, names: []Str, after: int) -> int | BadJson {
+    loop {
+        let key = (next_key(mut r, mut allocator) orelse return) orelse return 0
+        if (after < names.len()) and (names[after] == key) then return after + 1
+        for i, name in names {
+            if name == key then return i + 1
         }
-        if (number < lowest) or (number > highest) {
-            return Mismatch(path = "", why = fmt(mut allocator, number, " is out of range"))
-        }
-        return number
+        skip_value(mut r) orelse return
     }
-    return Mismatch.wrong(mut allocator, "an integer", value)
+}
+
+// For a generated struct decoder: the value of the member named key.
+fn field_value[T](r: *mut Reader, allocator: *mut mem::Allocator, key: Str) -> ?T | JsonError {
+    let x = member[T](mut r, mut allocator, key) orelse return
+    return some(x)
+}
+
+// For a generated struct decoder: what was read for the member named key. A member the object left out reads
+// as null, which a ?T takes as none. For any other type that is a Mismatch at key with the reason "missing".
+fn field_or_absent[T](found: ?T, allocator: *mut mem::Allocator, key: Str) -> T | Mismatch {
+    if let x = found then return x
+    let mut absent = Reader("null")
+    return json::from_json[T](&mut absent, mut allocator) orelse Mismatch(path = key, why = "missing")
+}
+
+// The text of the number the Reader is at, which it steps over. Another kind is a Mismatch that asks for want.
+fn number_text(r: *mut Reader, allocator: *mut mem::Allocator, want: Str) -> Str | JsonError {
+    let found = peek(mut r) orelse return
+    if found != Kind.Number then return Mismatch.wrong(mut allocator, want, found)
+    let start = r.pos
+    scan_number(mut r) orelse return
+    return r.text.slice(start, r.pos)
+}
+
+fn read_bounded_int(r: *mut Reader, allocator: *mut mem::Allocator, lowest: int, highest: int) -> int | JsonError {
+    let digits = number_text(mut r, mut allocator, "an integer") orelse return
+    let number = digits.parse_int() orelse {
+        return Mismatch(path = "", why = fmt(mut allocator, digits, " is not an integer that fits"))
+    }
+    if (number < lowest) or (number > highest) {
+        return Mismatch(path = "", why = fmt(mut allocator, number, " is out of range"))
+    }
+    return number
 }
 
 // Reads an integer that fits in an int.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_int(value: *Value, allocator: *mut mem::Allocator) -> int | Mismatch {
-    let number = read_bounded_int(value, mut allocator, -9223372036854775807 - 1, 9223372036854775807) orelse return
+pub #impl(json::from_json) fn read_int(r: *mut Reader, allocator: *mut mem::Allocator) -> int | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, -9223372036854775807 - 1, 9223372036854775807) orelse return
     return number
 }
 
 // Reads an integer that fits in an i32.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_i32(value: *Value, allocator: *mut mem::Allocator) -> i32 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, -2147483648, 2147483647) orelse return
+pub #impl(json::from_json) fn read_i32(r: *mut Reader, allocator: *mut mem::Allocator) -> i32 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, -2147483648, 2147483647) orelse return
     return #cast(i32, number)
 }
 
 // Reads an integer that fits in an i16.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_i16(value: *Value, allocator: *mut mem::Allocator) -> i16 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, -32768, 32767) orelse return
+pub #impl(json::from_json) fn read_i16(r: *mut Reader, allocator: *mut mem::Allocator) -> i16 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, -32768, 32767) orelse return
     return #cast(i16, number)
 }
 
 // Reads an integer that fits in an i8.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_i8(value: *Value, allocator: *mut mem::Allocator) -> i8 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, -128, 127) orelse return
+pub #impl(json::from_json) fn read_i8(r: *mut Reader, allocator: *mut mem::Allocator) -> i8 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, -128, 127) orelse return
     return #cast(i8, number)
 }
 
 // Reads an integer that fits in a u8.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_u8(value: *Value, allocator: *mut mem::Allocator) -> u8 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, 0, 255) orelse return
+pub #impl(json::from_json) fn read_u8(r: *mut Reader, allocator: *mut mem::Allocator) -> u8 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, 0, 255) orelse return
     return #cast(u8, number)
 }
 
 // Reads an integer that fits in a u16.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_u16(value: *Value, allocator: *mut mem::Allocator) -> u16 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, 0, 65535) orelse return
+pub #impl(json::from_json) fn read_u16(r: *mut Reader, allocator: *mut mem::Allocator) -> u16 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, 0, 65535) orelse return
     return #cast(u16, number)
 }
 
 // Reads an integer that fits in a u32.
 // The result is a Mismatch for another kind, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_u32(value: *Value, allocator: *mut mem::Allocator) -> u32 | Mismatch {
-    let number = read_bounded_int(value, mut allocator, 0, 4294967295) orelse return
+pub #impl(json::from_json) fn read_u32(r: *mut Reader, allocator: *mut mem::Allocator) -> u32 | JsonError {
+    let number = read_bounded_int(mut r, mut allocator, 0, 4294967295) orelse return
     return #cast(u32, number)
 }
 
 // Reads an integer that fits in a u64.
 // The result is a Mismatch for another kind, a sign, a fraction or a value out of range.
-pub #impl(json::from_json) fn read_u64(value: *Value, allocator: *mut mem::Allocator) -> u64 | Mismatch {
-    let val = *value
-    if val as Value.Num {
-        let digits = val.value
-        let mut number: u64 = 0
-        let max: u64 = 18446744073709551615
-        for byte in digits.as_bytes() {
-            if not is_digit(byte) {
-                return Mismatch(path = "", why = fmt(mut allocator, digits, " is not an integer that fits"))
-            }
-            let digit = u64(byte - c'0')
-            if number > ((max - digit) / 10) {
-                return Mismatch(path = "", why = fmt(mut allocator, digits, " is out of range"))
-            }
-            set number = (number * 10) + digit
+pub #impl(json::from_json) fn read_u64(r: *mut Reader, allocator: *mut mem::Allocator) -> u64 | JsonError {
+    let digits = number_text(mut r, mut allocator, "an integer") orelse return
+    let mut number: u64 = 0
+    let max: u64 = 18446744073709551615
+    for byte in digits.as_bytes() {
+        if not is_digit(byte) {
+            return Mismatch(path = "", why = fmt(mut allocator, digits, " is not an integer that fits"))
         }
-        return number
+        let digit = u64(byte - c'0')
+        if number > ((max - digit) / 10) {
+            return Mismatch(path = "", why = fmt(mut allocator, digits, " is out of range"))
+        }
+        set number = (number * 10) + digit
     }
-    return Mismatch.wrong(mut allocator, "an integer", value)
+    return number
 }
 
 // Reads any number as the nearest f64.
 // The result is a Mismatch for another kind.
-pub #impl(json::from_json) fn read_f64(value: *Value, allocator: *mut mem::Allocator) -> f64 | Mismatch {
-    let val = *value
-    if val as Value.Num {
-        let x = val.value.parse_float() orelse {
-            return Mismatch(path = "", why = fmt(mut allocator, val.value, " is not a number"))
-        }
-        return x
-    }
-    return Mismatch.wrong(mut allocator, "a number", value)
+pub #impl(json::from_json) fn read_f64(r: *mut Reader, allocator: *mut mem::Allocator) -> f64 | JsonError {
+    let digits = number_text(mut r, mut allocator, "a number") orelse return
+    return digits.parse_float() orelse Mismatch(path = "", why = fmt(mut allocator, digits, " is not a number"))
 }
 
 // Reads any number as the nearest f64, narrowed to f32.
 // The result is a Mismatch for another kind.
-pub #impl(json::from_json) fn read_f32(value: *Value, allocator: *mut mem::Allocator) -> f32 | Mismatch {
-    let x = from_value[f64](value, mut allocator) orelse return
+pub #impl(json::from_json) fn read_f32(r: *mut Reader, allocator: *mut mem::Allocator) -> f32 | JsonError {
+    let x = json::from_json[f64](mut r, mut allocator) orelse return
     return #cast(f32, x)
 }
 
 // Reads true or false.
 // The result is a Mismatch for another kind.
-pub #impl(json::from_json) fn read_bool(value: *Value, allocator: *mut mem::Allocator) -> bool | Mismatch {
-    let val = *value
-    if val as Value.Bool {
-        return val.value
-    }
-    return Mismatch.wrong(mut allocator, "a bool", value)
+pub #impl(json::from_json) fn read_bool(r: *mut Reader, allocator: *mut mem::Allocator) -> bool | JsonError {
+    let found = peek(mut r) orelse return
+    if found != Kind.Bool then return Mismatch.wrong(mut allocator, "a bool", found)
+    let truth = read_bool_word(mut r) orelse return
+    return truth
 }
 
-// Reads a string that shares the Value's text.
+// Reads a string. One without an escape is a slice of the Reader's text, so keep that text alive as long as the Str.
 // The result is a Mismatch for another kind.
-pub #impl(json::from_json) fn read_str(value: *Value, allocator: *mut mem::Allocator) -> Str | Mismatch {
-    let val = *value
-    if val as Value.Text {
-        return val.value
-    }
-    return Mismatch.wrong(mut allocator, "a string", value)
+// cost: a string with an escape is allocated in allocator
+pub #impl(json::from_json) fn read_str(r: *mut Reader, allocator: *mut mem::Allocator) -> Str | JsonError {
+    let found = peek(mut r) orelse return
+    if found != Kind.String then return Mismatch.wrong(mut allocator, "a string", found)
+    let text = parse_string(mut r, mut allocator) orelse return
+    return text
 }
 
 // Reads a string into a new String.
 // The result is a Mismatch for another kind.
 // cost: one String in allocator
-pub #impl(json::from_json) fn read_string(value: *Value, allocator: *mut mem::Allocator) -> String | Mismatch {
-    let val = *value
-    if val as Value.Text {
-        let mut copy = String.with_cap(mut allocator, val.value.len())
-        mut copy.push_str(mut allocator, val.value)
-        return copy
+pub #impl(json::from_json) fn read_string(r: *mut Reader, allocator: *mut mem::Allocator) -> String | JsonError {
+    let text = json::from_json[Str](mut r, mut allocator) orelse return
+    let mut copy = String.with_cap(mut allocator, text.len())
+    mut copy.push_str(mut allocator, text)
+    if text.len() > 0 {
+        let start = #cast(int, r.text.ptr())
+        let ptr   = #cast(int, text.ptr())
+        if (ptr < start) or (ptr >= start + r.text.len()) {
+            text.free(mut allocator)
+        }
     }
-    return Mismatch.wrong(mut allocator, "a string", value)
+    return copy
 }
 
-// Reads any value as it is. It never gives a Mismatch.
-pub #impl(json::from_json) fn read_value(value: *Value, allocator: *mut mem::Allocator) -> Value | Mismatch {
-    return *value
+// Reads a value of any kind into a Value tree, for a part of the text that has no fixed shape.
+// The result is never a Mismatch.
+// cost: allocates the tree and the strings with escapes in allocator, as Value.parse does
+pub #impl(json::from_json) fn read_value(r: *mut Reader, allocator: *mut mem::Allocator) -> Value | JsonError {
+    let mut scratch = Scratch(allocator = allocator, vals = [], keys = [])
+    let parsed = parse_value(mut r, &mut scratch)
+    release(&mut scratch)
+    let value = parsed orelse return
+    return value
 }
 
 // Reads null as none and anything else as a T.
-pub #impl(json::from_json) fn read_optional[T](value: *Value, allocator: *mut mem::Allocator) -> ?T | Mismatch {
-    if is_null(value) {
+pub #impl(json::from_json) fn read_optional[T](r: *mut Reader, allocator: *mut mem::Allocator) -> ?T | JsonError {
+    let found = peek(mut r) orelse return
+    if found == Kind.Null {
+        read_word(mut r, "null") orelse return
         return none
     }
-    let x = from_value[T](value, mut allocator) orelse return
+    let x = json::from_json[T](mut r, mut allocator) orelse return
     return some(x)
 }
 
 // Reads an array, each element into a T.
 // The result is a Mismatch for another kind, or for a bad element, in which case its path names that element.
-// cost: one Array in allocator
-pub #impl(json::from_json) fn read_array[T](value: *Value, allocator: *mut mem::Allocator) -> Array[T] | Mismatch {
-    let val = *value
-    if val as Value.Arr {
-        let count = val.value.len()
-        let mut a = Array[T].with_cap(mut allocator, count)
-        for i in 0..count {
-            let x = from_value[T](&val.value[i], mut allocator) orelse err {
-                a.free(mut allocator)
-                return Mismatch(
-                    path = join_path(mut allocator, fmt(mut allocator, "[", i, "]"), err.path),
-                    why  = err.why,
-                )
-            }
-            mut a.push(mut allocator, x)
-        }
-        return a
+// cost: one Array in allocator, of exactly the array's size when it is nested 16 deep or less
+pub #impl(json::from_json) fn read_array[T](r: *mut Reader, allocator: *mut mem::Allocator) -> Array[T] | JsonError {
+    expect_array(mut r, mut allocator) orelse return
+    let more = next_item(mut r)        orelse return
+    if not more then return []
+    let first  = json::from_json[T](mut r, mut allocator) orelse err { return under_index(mut allocator, 0, err) }
+    let stride = max(#sizeof(T), 16)
+    if (r.depth <= COUNT_DEPTH) and ((CHUNK * stride) <= STACK_BYTES) {
+        return read_items[T](mut r, mut allocator, first, 0)
     }
-    return Mismatch.wrong(mut allocator, "an array", value)
+    let mut items = read_counted[T](mut r, mut allocator, 1) orelse return
+    set items[0] = first
+    return items
 }
 
-// Reads an object, each member into a V.
+// Reads the items after the first before of an array into a frame, and the ones after those through the next
+// call. The call that meets the closing ] makes the Array, and each call puts its own items in on the way out.
+// first fills the frame: it is the item at 0 when before is 0, and only a value of T otherwise.
+fn read_items[T](r: *mut Reader, allocator: *mut mem::Allocator, first: T, before: int) -> Array[T] | JsonError {
+    let mut chunk = [CHUNK]T(fill = first)
+    let mut count = if before == 0 then 1 else 0
+    while count < CHUNK {
+        let more = next_item(mut r) orelse return
+        if not more then break
+        set chunk[count] = json::from_json[T](mut r, mut allocator) orelse err {
+            return under_index(mut allocator, before + count, err)
+        }
+        set count += 1
+    }
+    let held   = before + count
+    let stride = max(#sizeof(T), 16)
+    let mut items = if count < CHUNK {
+        Array[T].with_len(mut allocator, held)
+    } else if ((held + CHUNK) * stride) > STACK_BYTES {
+        read_counted[T](mut r, mut allocator, held) orelse return
+    } else {
+        read_items[T](mut r, mut allocator, first, held) orelse return
+    }
+    for i in 0..count { set items[before + i] = chunk[i] }
+    return items
+}
+
+// Reads the items after the first held of an array into an Array that leaves room for those held ones, which
+// the caller puts in. The items left in the text are counted first, to size the Array.
+fn read_counted[T](r: *mut Reader, allocator: *mut mem::Allocator, held: int) -> Array[T] | JsonError {
+    let mut items = Array[T].with_cap(mut allocator, held + size_hint(r))
+    mut items.resize(mut allocator, held)
+    loop {
+        let more = next_item(mut r) orelse err {
+            items.free(mut allocator)
+            return err
+        }
+        if not more then break
+        let x = json::from_json[T](mut r, mut allocator) orelse err {
+            let index = items.len()
+            items.free(mut allocator)
+            return under_index(mut allocator, index, err)
+        }
+        mut items.push(mut allocator, x)
+    }
+    return items
+}
+
+// Reads an object, each member into a V. When a key repeats, the last member is the one kept.
 // The result is a Mismatch for another kind, or for a bad member, in which case its path names that member.
 // cost: one Map in allocator
-pub #impl(json::from_json) fn read_map[V](value: *Value, allocator: *mut mem::Allocator) -> Map[Str, V] | Mismatch {
-    let val = *value
-    if val as Value.Obj {
-        let mut map = Map[Str, V].with_cap(mut allocator, val.keys.len())
-        for i in 0..val.keys.len() {
-            let x = from_value[V](&val.vals[i], mut allocator) orelse err {
-                map.free(mut allocator)
-                return Mismatch(path = join_path(mut allocator, val.keys[i], err.path), why = err.why)
-            }
-            mut map.put(mut allocator, val.keys[i], x)
+pub #impl(json::from_json) fn read_map[V](r: *mut Reader, allocator: *mut mem::Allocator) -> Map[Str, V] | JsonError {
+    expect_object(mut r, mut allocator) orelse return
+    let mut map = Map[Str, V].with_cap(mut allocator, size_hint(r))
+    loop {
+        let next = next_key(mut r, mut allocator) orelse err {
+            map.free(mut allocator)
+            return err
         }
-        return map
+        let key = next orelse break
+        let x   = member[V](mut r, mut allocator, key) orelse err {
+            map.free(mut allocator)
+            return err
+        }
+        mut map.put(mut allocator, key, x)
     }
-    return Mismatch.wrong(mut allocator, "an object", value)
+    return map
 }

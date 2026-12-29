@@ -1,0 +1,92 @@
+// Text encodings of bytes: hexadecimal (RFC 4648 base16), two digits a byte with the high four bits first.
+// Encoding writes lowercase unless the name says upper. Decoding takes both cases and nothing else: no
+// whitespace, no "0x" prefix, no separators.
+
+let LOWER_DIGITS = "0123456789abcdef"
+let UPPER_DIGITS = "0123456789ABCDEF"
+
+// The text is not hex; offset is the byte that is not a hex digit, or the input length when odd.
+pub error InvalidHex { offset: int }
+
+// The bytes as lowercase hex, two digits a byte.
+// cost: O(n), one string of data.len() * 2 bytes in allocator
+pub fn hex_encode(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    return encode_with(data, mut allocator, LOWER_DIGITS)
+}
+
+// The bytes as uppercase hex, two digits a byte.
+// cost: O(n), one string of data.len() * 2 bytes in allocator
+pub fn hex_encode_upper(data: []u8, allocator: *mut mem::Allocator) -> Str {
+    return encode_with(data, mut allocator, UPPER_DIGITS)
+}
+
+// Writes the bytes as lowercase hex at the start of dst and returns the count written, data.len() * 2.
+// The rest of dst is left as it is.
+// panics: dst is shorter than data.len() * 2
+// cost: O(n), no allocation
+pub fn hex_encode_into(data: []u8, mut dst: []mut u8) -> int {
+    assert(dst.len() >= (data.len() * 2), "enc::hex_encode_into: dst is too short")
+    write_digits(data, mut dst, LOWER_DIGITS)
+    return data.len() * 2
+}
+
+// The bytes that the hex text stands for, or InvalidHex saying where it is not hex.
+// Lowercase and uppercase digits are both taken, mixed too. An odd length is checked first.
+// cost: O(n), one byte array of text.len() / 2 bytes in allocator; freed again on an error
+pub fn hex_decode(text: Str, allocator: *mut mem::Allocator) -> Array[u8] | InvalidHex {
+    if (text.len() % 2) != 0 then return InvalidHex(offset = text.len())
+    let mut out = Array[u8].with_len(mut allocator, text.len() / 2)
+    read_digits(text, &mut out) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    return out
+}
+
+// Writes the bytes that the hex text stands for at the start of dst and returns the count written,
+// text.len() / 2. The rest of dst is left as it is.
+// An odd length is checked first, then every digit, and only then the size of dst: text that is not hex is
+// an InvalidHex whatever the size of dst. On an error dst holds the bytes decoded before the bad digit that fit.
+// panics: text is hex and dst is shorter than text.len() / 2
+// cost: O(n), no allocation
+pub fn hex_decode_into(text: Str, mut dst: []mut u8) -> int | InvalidHex {
+    if (text.len() % 2) != 0 then return InvalidHex(offset = text.len())
+    read_digits(text, mut dst) orelse return
+    assert(dst.len() >= (text.len() / 2), "enc::hex_decode_into: dst is too short")
+    return text.len() / 2
+}
+
+fn encode_with(data: []u8, allocator: *mut mem::Allocator, digits: Str) -> Str {
+    let mut out = Array[u8].with_len(mut allocator, data.len() * 2)
+    write_digits(data, &mut out, digits)
+    return Str.from_bytes(out)
+}
+
+// dst holds at least data.len() * 2 bytes.
+fn write_digits(data: []u8, mut dst: []mut u8, digits: Str) {
+    for i, byte in data {
+        set dst[i * 2]       = digits.byte_at(int(byte >> 4))
+        set dst[(i * 2) + 1] = digits.byte_at(int(byte & 15))
+    }
+}
+
+// Checks every pair of digits of text, which has an even length, and writes the bytes that fit in dst.
+fn read_digits(text: Str, mut dst: []mut u8) -> Nothing | InvalidHex {
+    let digits = text.as_bytes()
+    for i in 0..(digits.len() / 2) {
+        let high = digit_value(digits[i * 2])       orelse return InvalidHex(offset = i * 2)
+        let low  = digit_value(digits[(i * 2) + 1]) orelse return InvalidHex(offset = (i * 2) + 1)
+        if i < dst.len() {
+            set dst[i] = (high << 4) | low
+        }
+    }
+}
+
+fn digit_value(digit: u8) -> ?u8 {
+    return if digit == {
+        c'0'..=c'9' => some(digit - c'0')
+        c'a'..=c'f' => some(digit - c'a' + 10)
+        c'A'..=c'F' => some(digit - c'A' + 10)
+        else        => none
+    }
+}

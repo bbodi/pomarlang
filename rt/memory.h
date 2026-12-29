@@ -66,6 +66,8 @@ static TLS const char *memory_death_cause;
 #else
 #define MEMORY_CALLER_SP ((uintptr_t)_AddressOfReturnAddress() + sizeof(void *))
 #endif
+static void memory_trap_pointers(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line);
+static void memory_fill_dead(u8 *lo, u8 *hi);
 static void memory_die(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line);
 /* A runtime entry that pomar code calls: frames below its caller are dead while memory dies inside it.
  * The outermost entry sets it, so the runtime's own frames, which may hold the dying pointer, are never poisoned.
@@ -139,6 +141,42 @@ void rt_memory_die(u8 *lo, u8 *hi, const char *file, i64 line) {
 	RtMemory *b = memory_of((uintptr_t)lo); if (!b) return;
 	MEMORY_ENTER(0); memory_die(b, lo, hi, file, line); MEMORY_LEAVE();
 }
+/* The first used data bytes of the range die, and every page past the first goes back to the OS. The first page
+ * holds the Usage record. Gives how many data bytes are usable now, as rt_memory_commit does. */
+i64 rt_memory_release(u8 *base, i64 used, const char *file, i64 line) {
+	RtMemory *b = memory_of((uintptr_t)base); if (!b || base != b->base || !b->head) return 0;
+	u8 *data = b->base + RT_USAGE_BYTES;
+	size_t room = b->cap - RT_USAGE_BYTES, dying = used > 0 ? (size_t)used : 0; if (dying > room) dying = room;
+	u8 *hi = data + dying;
+	MEMORY_ENTER(0);
+#ifdef __wasm__
+	if (dying) memory_die(b, data, hi, file, line);
+#else
+	/* touched pages can lie past hi: after a temp_end, a plain free_all or a commit_now */
+	size_t page = plat_page_size(), end = RT_USAGE_BYTES + (size_t)b->head->reach, committed = (size_t)(b->committed - b->base);
+	if (end < committed) end = committed;
+	if (end < RT_USAGE_BYTES + dying) end = RT_USAGE_BYTES + dying;
+	end = (end + page - 1) & ~(page - 1); if (end > b->cap) end = b->cap;
+#ifdef _WIN32
+	if (end > committed) end = committed;
+#endif
+	u8 *page1 = b->base + page, *rel_end = b->base + end;
+	if (dying) memory_trap_pointers(b, data, hi, file, line);
+	/* forget the records of places in the tail too: a later death would read them, and Windows unmaps the page */
+	if (rel_end > page1 && rel_end > hi) memory_trap_pointers(b, hi, rel_end, file, line);
+	/* fill only what stays: a fill of the released pages would fault them in first */
+	if (rel_end > page1 && plat_release_pages(page1, rel_end)) {
+		memory_fill_dead(data, hi < page1 ? hi : page1);
+		if (b->committed > page1) b->committed = page1;
+	} else memory_fill_dead(data, hi);
+#endif
+	MEMORY_LEAVE();
+#if defined(_WIN32) || defined(__wasm__)
+	return b->committed > data ? (i64)(b->committed - data) : 0;
+#else
+	return (i64)room;
+#endif
+}
 void rt_memory_zero(u8 *p, i64 n) { if (n > 0) memset(p, 0, (size_t)n); }
 void rt_memory_move(u8 *dst, const u8 *src, i64 n) { if (n > 0) memmove(dst, src, (size_t)n); }
 i64 rt_memory_count_all(void) { return rt_memory_count; }
@@ -203,7 +241,7 @@ static int memory_owns(RtAllocator *a, void *p, const char *file, i64 line) {
 	return memory_ask(a, r, file, line) != 0;
 }
 void *rt_alloc_in(RtAllocator *a, i64 size, i64 align, const char *file, i64 line) {
-	if (size == 0) return 0;  /* an empty container needs no memory; grow and free take the null */
+	if (size == 0) return 0;  /* an empty container needs no memory; ensure_cap and free take the null */
 	RtRequest r = {0}; r.tag = RQ_ALLOC; r.alloc.size = size; r.alloc.align = align;
 	void *p = memory_ask(a, r, file, line); if (!p) rt_allocation_failed(a, size, file, line); return p;
 }

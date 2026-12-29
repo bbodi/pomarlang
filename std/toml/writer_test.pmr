@@ -1,0 +1,104 @@
+// The Writer: the text it gives, and that Doc.parse reads it back.
+import "std/math"
+import "std/prop"
+import "std/utf8"
+
+#alloc fn test_writer_text() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let mut w      = Writer(&mut memory)
+    assert(w.finish() == "")
+    mut w.comment(&mut memory, "made by a test\n\nsecond\tpart\r\nbell \x07 and \xff end")
+    mut w.kv_str(&mut memory, "title",      "say \"hi\"\\\n")
+    mut w.kv_str(&mut memory, "a key",      "")
+    mut w.kv_str(&mut memory, "",           "the empty key")
+    mut w.kv_str(&mut memory, "dotted.key", "one name")
+    mut w.kv_int(&mut memory, "count", -42)
+    mut w.kv_f64(&mut memory, "half", 0.5)
+    mut w.kv_f64(&mut memory, "whole", 3.0)
+    mut w.kv_bool(&mut memory, "on", value = true)
+    mut w.kv_bool(&mut memory, "off", value = false)
+    mut w.table(&mut memory, "server.http")
+    mut w.kv_str_array(&mut memory, "hosts", ["a", "b\tc"])
+    mut w.kv_int_array(&mut memory, "ports", [80, 443])
+    mut w.kv_str_array(&mut memory, "none", [])
+    mut w.array_table(&mut memory, "site.my routes")
+    mut w.kv_int_array(&mut memory, "empty", [])
+    let expected = fmt(
+        &mut memory,
+        "# made by a test\n#\n# second\tpart\n# bell   and \xef\xbf\xbd end\n",
+        "title = \"say \\\"hi\\\"\\\\\\n\"\n\"a key\" = \"\"\n\"\" = \"the empty key\"\n\"dotted.key\" = \"one name\"\n",
+        "count = -42\nhalf = 0.5\nwhole = 3.0\non = true\noff = false\n",
+        "\n[server.http]\nhosts = [\"a\", \"b\\tc\"]\nports = [80, 443]\nnone = []\n",
+        "\n[[site.\"my routes\"]]\nempty = []\n",
+    )
+    assert(w.finish() == expected)
+    let top = Doc.parsed(&mut memory, w.finish()).root()
+    assert(str_at(top, "title") == "say \"hi\"\\\n" and must(top.get("")).as_str() == some("the empty key"))
+    assert(must(top.get("dotted.key")).as_str() == some("one name"))
+    assert(str_at(top, "server.http.hosts.1") == "b\tc" and int_at(top, "server.http.ports.1") == 443)
+    assert(must(top.path("site.my routes.0.empty")).len() == 0)
+    let mut first = Writer(&mut memory)
+    mut first.table(&mut memory, "top")
+    assert(first.finish() == "[top]\n", "no empty line above the first line")
+}
+
+#alloc fn test_writer_values_read_back() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let every_byte = {
+        let mut bytes = Array[u8].with_cap(&mut memory, 128)
+        for byte in 0..128 { mut bytes.push(&mut memory, u8(byte)) }
+        Str.from_bytes(bytes)
+    }
+    let floats: Array[f64] = [0.0, -0.0, 1.0, -1.5, 0.1, 1e21, 1e-7, 123456789.125, 5e-324, 1.7976931348623157e308, 1e15, 1e16]
+    let ints: Array[int]   = [0, 1, -1, 9223372036854775807, math::MIN_INT]
+    let mut w = Writer(&mut memory)
+    mut w.kv_str(&mut memory, "every",    every_byte)
+    mut w.kv_str(&mut memory, every_byte, "as a key")
+    mut w.kv_str(&mut memory, "żółw-🐢",   "żółw 🐢")
+    mut w.kv_int_array(&mut memory, "ints", ints)
+    for place, value in floats { mut w.kv_f64(&mut memory, fmt(&mut memory, "f", place).as_str(), value) }
+    mut w.kv_f64(&mut memory, "inf",     math::INF)
+    mut w.kv_f64(&mut memory, "neg_inf", math::NEG_INF)
+    mut w.kv_f64(&mut memory, "nan",     math::NAN)
+    mut w.table(&mut memory, "a..\"b\n")
+    mut w.kv_bool(&mut memory, "x", value = true)
+    let top = Doc.parsed(&mut memory, w.finish()).root()
+    assert(str_at(top, "every") == every_byte and must(top.get(every_byte)).as_str() == some("as a key"))
+    assert(must(top.get("żółw-🐢")).as_str() == some("żółw 🐢"))
+    for place, value in ints { assert(must(must(top.get("ints")).at(place)).as_int() == some(value)) }
+    for place, value in floats {
+        let read = must(top.get(fmt(&mut memory, "f", place).as_str()))
+        assert(read.kind() == Kind.Float and read.as_f64() == some(value), "float ${place} came back as ${read.as_f64()}")
+    }
+    assert((1.0 / f64_at(top, "f1")) < 0.0, "-0.0 keeps its sign")
+    assert(f64_at(top, "inf") > 1e308 and f64_at(top, "neg_inf") < -1e308 and f64_at(top, "nan") != f64_at(top, "nan"))
+    let odd = must(must(must(top.get("a")).get("")).get("\"b\n"))
+    assert(must(odd.get("x")).as_bool() == some(true), "each part of a table's name is quoted by itself")
+}
+
+fn written_reads_back(tape: *mut prop::Tape, scratch: *mut mem::Allocator) -> bool {
+    let key    = Str.from_bytes(mut tape.bytes(mut scratch, 12))
+    let text   = mut tape.utf8(mut scratch, 40)
+    let number = #cast(int, mut tape.next_u64())
+    let name   = mut tape.ascii(mut scratch, 12)
+    let mut w = Writer(mut scratch)
+    mut w.comment(mut scratch, Str.from_bytes(mut tape.bytes(mut scratch, 20)))
+    mut w.kv_int(mut scratch, "number", number)
+    mut w.kv_str_array(mut scratch, "texts", [text, name])
+    mut w.table(mut scratch, name)
+    mut w.kv_str(mut scratch, key, text)
+    let doc = Doc.parse(mut scratch, w.finish()) orelse return false
+    let top = doc.root()
+    if (must(top.get("number")).as_int() != some(number)) or (must(top.path("texts.0")).as_str() != some(text)) {
+        return false
+    }
+    // a key that is not UTF-8 is written with U+FFFD, so only one that is whole is looked up
+    return (not utf8::valid(key)) or (name.contains_byte(c'.')) or (must(top.get(name)).get(key) != none)
+}
+
+#alloc fn test_writer_output_always_parses() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    prop::check(&mut arena, trials = 300, { mut tape, mut scratch => written_reads_back(mut tape, mut scratch) })
+}

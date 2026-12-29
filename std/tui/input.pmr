@@ -117,7 +117,7 @@ fn superseded(terminal: *mut Terminal, event: Event) -> bool {
     if event as Event.Mouse {
         if (event.kind != MouseKind.Move) and (event.kind != MouseKind.Drag) then return false
         if terminal.real and (terminal.in_at == terminal.in_end) {
-            read_more(mut terminal, 0)
+            let _ = read_more(mut terminal, 0)
         }
         if terminal.in_at == terminal.in_end then return false
         let next      = parse_next(mut terminal, last = false)
@@ -705,7 +705,7 @@ fn note_key(terminal: *mut Terminal, parsed: Parsed) {
     let found = terminal.keys_down.index_of_where({ down => down.code == code })
     if parsed.phase == KeyPhase.Release {
         if let at = found {
-            mut terminal.keys_down.swap_remove(at)
+            let _ = mut terminal.keys_down.swap_remove(at)
         }
         return
     }
@@ -726,14 +726,14 @@ fn note_key(terminal: *mut Terminal, parsed: Parsed) {
         while index > 0 {
             set index -= 1
             if not holding(terminal, terminal.keys_down[index], now) {
-                mut terminal.keys_down.swap_remove(index)
+                let _ = mut terminal.keys_down.swap_remove(index)
             }
         }
     }
     if terminal.keys_down.len() == KEYS_DOWN_MAX {
-        mut terminal.keys_down.remove_at(0)
+        let _ = mut terminal.keys_down.remove_at(0)
     }
-    mut terminal.keys_down.try_push(note)
+    let _ = mut terminal.keys_down.try_push(note)
 }
 
 // whether a key noted down is still held at time now: until its release where the terminal sends them, else for a

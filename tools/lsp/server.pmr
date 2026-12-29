@@ -109,8 +109,8 @@ pub fn handle(
         )
         return answers
     }
-    let name   = member[Str](&msg, mut allocator, "method")         orelse ""   // no method: an answer
-    let params = member[json::Value](&msg, mut allocator, "params") orelse json::Value.Null
+    let name   = member[Str](&msg, mut allocator, "method") orelse ""   // no method: an answer
+    let params = msg.get("params") orelse json::Value.Null
     if let id = msg.get("id") {
         if name.len() == 0 then return answers   // an answer to a request of ours: none are sent
         request(mut allocator, mut documents, mut server, &mut answers, id, name, &params)
@@ -247,8 +247,8 @@ fn answer(
         }
         References => {
             let mine = {
-                let context = member[json::Value](params, mut allocator, "context") orelse json::Value.Null
-                member[bool](&context, mut allocator, "includeDeclaration")         orelse false
+                let context = params.get("context") orelse json::Value.Null
+                member[bool](&context, mut allocator, "includeDeclaration") orelse false
             }
             reply(mut allocator, mut answers, id, { mut w =>
                 references(mut allocator, mut w, &here, server.utf8, mine, local = false)
@@ -586,14 +586,15 @@ fn notify(allocator: *mut mem::Allocator, answers: *mut Array[Str], method: Str,
 // Member key of a message's object value read as a T; none when it is missing or does not fit, as a client
 // that keeps to the protocol never sends.
 fn member[T](value: *json::Value, allocator: *mut mem::Allocator, key: Str) -> ?T {
-    return json::read[?T](value, mut allocator, key) orelse none
+    let found = value.get(key) orelse return none
+    return json::from_value[?T](&found, mut allocator) orelse none
 }
 
 // The client's position encodings, in its general capabilities; none listed when it names none.
 fn position_encodings(allocator: *mut mem::Allocator, params: *json::Value) -> Array[Str] {
-    let capabilities = member[json::Value](params, mut allocator, "capabilities")   orelse json::Value.Null
-    let general      = member[json::Value](&capabilities, mut allocator, "general") orelse json::Value.Null
-    return member[Array[Str]](&general, mut allocator, "positionEncodings")         orelse []
+    let capabilities = params.get("capabilities")  orelse json::Value.Null
+    let general      = capabilities.get("general") orelse json::Value.Null
+    return member[Array[Str]](&general, mut allocator, "positionEncodings") orelse []
 }
 
 // The position a question is at; none given is the start of the file.

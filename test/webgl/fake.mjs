@@ -42,7 +42,7 @@ const SIGS = {
 	getSupportedExtensions: '', getSyncParameter: 'Sync e', getTexParameter: 'e e', getTransformFeedbackVarying: 'Program e',
 	getUniform: 'Program Location', getUniformBlockIndex: 'Program s', getUniformIndices: 'Program a', getUniformLocation: 'Program s',
 	getVertexAttrib: 'e e', getVertexAttribOffset: 'e e', hint: 'e e', invalidateFramebuffer: 'e a', invalidateSubFramebuffer: 'e a e e e e',
-	isBuffer: 'Buffer?', isEnabled: 'e', isFramebuffer: 'Framebuffer?', isProgram: 'Program?', isQuery: 'Query?',
+	isBuffer: 'Buffer?', isContextLost: '', isEnabled: 'e', isFramebuffer: 'Framebuffer?', isProgram: 'Program?', isQuery: 'Query?',
 	isRenderbuffer: 'Renderbuffer?', isSampler: 'Sampler?', isShader: 'Shader?', isSync: 'Sync?', isTexture: 'Texture?',
 	isTransformFeedback: 'TransformFeedback?', isVertexArray: 'VertexArray?', lineWidth: 'n', linkProgram: 'Program',
 	pauseTransformFeedback: '', pixelStorei: 'e e', polygonOffset: 'n n', readBuffer: 'e',

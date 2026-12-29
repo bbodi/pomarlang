@@ -1,0 +1,295 @@
+import "std/collections"
+import "std/prop"
+
+// The key 00 01 .. 0f of the SipHash reference vectors, as two little-endian words.
+let SIP_KEY0: u64 = 0x0706050403020100
+let SIP_KEY1: u64 = 0x0f0e0d0c0b0a0908
+
+// The hashes of the message 00 01 .. (length - 1) under the reference key: sip24 from vectors_sip64 of the
+// reference implementation (veorq/SipHash vectors.h), sip13 from the SipHash-1-3 vectors of Rust's core tests.
+struct SipVector { length: int, sip24: u64, sip13: u64 }
+
+let SIP_VECTORS: Array[SipVector] = [
+    SipVector(length = 0,  sip24 = 0x726fdb47dd0e0e31, sip13 = 0xabac0158050fc4dc),
+    SipVector(length = 1,  sip24 = 0x74f839c593dc67fd, sip13 = 0xc9f49bf37d57ca93),
+    SipVector(length = 2,  sip24 = 0x0d6c8009d9a94f5a, sip13 = 0x82cb9b024dc7d44d),
+    SipVector(length = 7,  sip24 = 0xab0200f58b01d137, sip13 = 0xd3927d989bb11140),
+    SipVector(length = 8,  sip24 = 0x93f5f5799a932462, sip13 = 0x369095118d299a8e),
+    SipVector(length = 15, sip24 = 0xa129ca6149be45e5, sip13 = 0xd320d86d2a519956),
+    SipVector(length = 16, sip24 = 0x3f2acc7f57c29bdb, sip13 = 0xcc4fdd1a7d908b66),
+    SipVector(length = 63, sip24 = 0x958a324ceb064572, sip13 = 0x9d199062b7bbb3a8),
+]
+
+// The messages of wyhash's test_vector.cpp, each hashed under its index as the seed. The values are what
+// wyhash.h final version 4.2 prints for them (commit f58bb2a of wangyi-fudan/wyhash, built with cc).
+struct WyMessage { text: Str, expected: u64 }
+
+let WY_MESSAGES: Array[WyMessage] = [
+    WyMessage(text = "",                           expected = 0x93228a4de0eec5a2),
+    WyMessage(text = "a",                          expected = 0xc5bac3db178713c4),
+    WyMessage(text = "abc",                        expected = 0xa97f2f7b1d9b3314),
+    WyMessage(text = "message digest",             expected = 0x786d1f1df3801df4),
+    WyMessage(text = "abcdefghijklmnopqrstuvwxyz", expected = 0xdca5a8138ad37c87),
+    WyMessage(text = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", expected = 0xb9e734f117cfaf70),
+    WyMessage(
+        text     = "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+        expected = 0x6cc5eab49a92d617,
+    ),
+]
+
+// The same wyhash.h on the message 00 01 .. (length - 1) under WY_SEED: every branch of the algorithm
+// (empty, 1 to 3 bytes, 4 to 16, 17 to 47, and 48 or more with each kind of rest).
+struct WyLength { length: int, expected: u64 }
+
+let WY_SEED: u64 = 0x0123456789abcdef
+
+let WY_LENGTHS: Array[WyLength] = [
+    WyLength(length = 0,   expected = 0x16d3b0a07d2cea83),
+    WyLength(length = 1,   expected = 0x1c5e594f9acc52f2),
+    WyLength(length = 2,   expected = 0x1d08798e01b6d0c8),
+    WyLength(length = 3,   expected = 0xf7eeaec11b8d314f),
+    WyLength(length = 4,   expected = 0x590acbddbfb67b04),
+    WyLength(length = 5,   expected = 0xe478d4253de52a98),
+    WyLength(length = 7,   expected = 0x030a082b2697a7be),
+    WyLength(length = 8,   expected = 0x38fec632744d6228),
+    WyLength(length = 9,   expected = 0x1fb41e185eb1fa65),
+    WyLength(length = 15,  expected = 0x906828b62bdf2a67),
+    WyLength(length = 16,  expected = 0xabf4d601a5868149),
+    WyLength(length = 17,  expected = 0x1711522a1b066519),
+    WyLength(length = 24,  expected = 0x67dadf291d7c7a40),
+    WyLength(length = 31,  expected = 0x1d1fd3cdfd813a06),
+    WyLength(length = 32,  expected = 0x14c07507e0ade6ec),
+    WyLength(length = 33,  expected = 0xb656c6ec160b59b1),
+    WyLength(length = 47,  expected = 0x6598fbbcce9bdda6),
+    WyLength(length = 48,  expected = 0x1ceb7e9512f09cac),
+    WyLength(length = 49,  expected = 0xcc756b939489a1ed),
+    WyLength(length = 63,  expected = 0x388e9a18ba3ff50c),
+    WyLength(length = 64,  expected = 0x6aaacbe9e8f0b027),
+    WyLength(length = 95,  expected = 0x76ca0952a259a542),
+    WyLength(length = 96,  expected = 0xd4f210896b5c4389),
+    WyLength(length = 97,  expected = 0x554b3147f95bd85f),
+    WyLength(length = 100, expected = 0x417f8a429c0e6b57),
+    WyLength(length = 144, expected = 0xaa0bedd52f9c13c4),
+    WyLength(length = 145, expected = 0x09a626c7eb523902),
+    WyLength(length = 255, expected = 0xd545dee7e6b4e820),
+]
+
+// Fills bytes with 0, 1, 2, ..: the messages of the reference vectors are prefixes of it.
+fn count_up(mut bytes: []mut u8) {
+    for i in 0..bytes.len() {
+        set bytes[i] = u8(i % 256)
+    }
+}
+
+// The vectors of RFC 3720, appendix B.4, and the check value of the CRC catalogue.
+fn test_crc32c_matches_rfc3720() {
+    assert(crc32c("") == 0x00000000)
+    assert(crc32c("123456789") == 0xE3069283)
+    assert(crc32c([32]u8(fill = 0)) == 0x8A9136AA)
+    assert(crc32c([32]u8(fill = 0xFF)) == 0x62A8AB43)
+    let mut ascending  = [32]u8(fill = 0)
+    let mut descending = [32]u8(fill = 0)
+    for i in 0..32 {
+        set ascending[i]  = u8(i)
+        set descending[i] = u8(31 - i)
+    }
+    assert(crc32c(ascending) == 0x46DD794E)
+    assert(crc32c(descending) == 0x113FDB5C)
+}
+
+#alloc fn test_crc32c_update_over_any_split_is_the_one_shot() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let data = mut tape.bytes(mut scratch, 96)
+        let cut  = mut tape.pick(data.len() + 1)
+        let rest = data.slice(cut, data.len())
+        (crc32c_update(crc32c(data.slice(0, cut)), rest) == crc32c(data)) and (crc32c_update(0, data) == crc32c(data))
+    })
+}
+
+// The vectors of the FNV reference test suite (Landon Curt Noll).
+fn test_fnv1a64_matches_the_reference() {
+    assert(fnv1a64("") == 0xcbf29ce484222325)
+    assert(fnv1a64("") == FNV1A_OFFSET)
+    assert(fnv1a64("a") == 0xaf63dc4c8601ec8c)
+    assert(fnv1a64("foo") == 0xdcb27518fed9d577)
+    assert(fnv1a64("foob") == 0xdd120e790c2512af)
+    assert(fnv1a64("fooba") == 0xcac165afa2fef40a)
+    assert(fnv1a64("foobar") == 0x85944171f73967e8)
+}
+
+#alloc fn test_fnv1a64_update_over_any_split_is_the_one_shot() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let data = mut tape.bytes(mut scratch, 96)
+        let cut  = mut tape.pick(data.len() + 1)
+        let rest = data.slice(cut, data.len())
+        (fnv1a64_update(fnv1a64(data.slice(0, cut)), rest) == fnv1a64(data)) and
+            (fnv1a64_update(FNV1A_OFFSET, data) == fnv1a64(data))
+    })
+}
+
+// Products checked with Python's integers: the carries out of every column, and the halves alone.
+fn test_wide_mul_is_the_exact_128_bit_product() {
+    let all_ones = Wide.mul(0xffffffffffffffff, 0xffffffffffffffff)
+    assert(all_ones.low == 0x0000000000000001 and all_ones.high == 0xfffffffffffffffe)
+    let mixed = Wide.mul(0x0123456789abcdef, 0xfedcba9876543210)
+    assert(mixed.low == 0x2236d88fe5618cf0 and mixed.high == 0x0121fa00ad77d742)
+    let secret = Wide.mul(0xdeadbeefcafebabe, 0x2d358dccaa6c78a5)
+    assert(secret.low == 0xe0a0b89631df6c76 and secret.high == 0x27531fe0672fc27c)
+    let top_bit = Wide.mul(0x8000000000000000, 2)
+    assert(top_bit.low == 0 and top_bit.high == 1)
+    let low_halves = Wide.mul(0xffffffff, 0xffffffff)
+    assert(low_halves.low == 0xfffffffe00000001 and low_halves.high == 0)
+    let high_halves = Wide.mul(0x100000000, 0x100000000)
+    assert(high_halves.low == 0 and high_halves.high == 1)
+    let zero = Wide.mul(0, 0xffffffffffffffff)
+    assert(zero.low == 0 and zero.high == 0)
+}
+
+fn test_wyhash_matches_the_reference_messages() {
+    for seed, message in WY_MESSAGES {
+        assert(wyhash(message.text, u64(seed)) == message.expected, message.text)
+    }
+}
+
+fn test_wyhash_matches_the_reference_in_every_branch() {
+    let mut bytes = [256]u8(fill = 0)
+    count_up(&mut bytes)
+    for vector in WY_LENGTHS {
+        assert(wyhash(bytes.slice(0, vector.length), WY_SEED) == vector.expected, "length ${vector.length}")
+    }
+}
+
+// Every length from 0 to 200, each under its own seed, folded into one number as the same loop in C folds
+// the reference's hashes.
+fn test_wyhash_matches_the_reference_at_every_length_to_200() {
+    let mut bytes = [256]u8(fill = 0)
+    count_up(&mut bytes)
+    let mut digest: u64 = 0xcbf29ce484222325
+    for length in 0..=200 {
+        let seed   = wrapping_mul(u64(length), 0x9e3779b97f4a7c15)
+        set digest = wrapping_mul(digest ^ wyhash(bytes.slice(0, length), seed), 0x100000001b3)
+    }
+    assert(digest == 0x7bef30807cc41acd)
+}
+
+// The reference wyhash of the value's 8 little-endian bytes under seed 7.
+fn test_wyhash_u64_matches_the_reference_on_8_bytes() {
+    assert(wyhash_u64(0, 7) == 0x47572c8adef61cb2)
+    assert(wyhash_u64(1, 7) == 0x81d26c94b459ca06)
+    assert(wyhash_u64(0x0123456789abcdef, 7) == 0x28d4c9d4aeb864f8)
+    assert(wyhash_u64(0xffffffffffffffff, 7) == 0x345c7cfa1c8d58ef)
+}
+
+#alloc fn test_wyhash_u64_is_wyhash_of_the_little_endian_bytes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut _scratch =>
+        let value = mut tape.next_u64()
+        let seed  = mut tape.next_u64()
+        let mut bytes = [8]u8(fill = 0)
+        bin::put_u64le(&mut bytes, 0, value)
+        wyhash_u64(value, seed) == wyhash(bytes, seed)
+    })
+}
+
+fn test_siphash24_matches_the_reference_vectors() {
+    let mut bytes = [64]u8(fill = 0)
+    count_up(&mut bytes)
+    for vector in SIP_VECTORS {
+        let message = bytes.slice(0, vector.length)
+        assert(siphash24(message, SIP_KEY0, SIP_KEY1) == vector.sip24, "length ${vector.length}")
+    }
+}
+
+fn test_siphash13_matches_the_reference_vectors() {
+    let mut bytes = [64]u8(fill = 0)
+    count_up(&mut bytes)
+    for vector in SIP_VECTORS {
+        let message = bytes.slice(0, vector.length)
+        assert(siphash13(message, SIP_KEY0, SIP_KEY1) == vector.sip13, "length ${vector.length}")
+    }
+}
+
+// One hasher of each kind takes the message piece by piece, and gives each vector on the way: finish changes nothing.
+fn test_sip_hasher_finish_leaves_the_hasher_to_take_more() {
+    let mut bytes = [64]u8(fill = 0)
+    count_up(&mut bytes)
+    let mut hasher24 = SipHasher.with_key_24(SIP_KEY0, SIP_KEY1)
+    let mut hasher13 = SipHasher.with_key_13(SIP_KEY0, SIP_KEY1)
+    let mut written  = 0
+    for vector in SIP_VECTORS {
+        mut hasher24.write(bytes.slice(written, vector.length))
+        mut hasher13.write(bytes.slice(written, vector.length))
+        set written = vector.length
+        assert(hasher24.finish() == vector.sip24, "length ${vector.length}")
+        assert(hasher24.finish() == vector.sip24, "second finish at length ${vector.length}")
+        assert(hasher13.finish() == vector.sip13, "length ${vector.length}")
+    }
+}
+
+// The hash after data went into start in three writes, cut at first_cut and second_cut.
+fn sip_in_three_writes(start: SipHasher, data: []u8, first_cut: int, second_cut: int) -> u64 {
+    let mut hasher = start
+    mut hasher.write(data.slice(0, first_cut))
+    mut hasher.write(data.slice(first_cut, second_cut))
+    mut hasher.write(data.slice(second_cut, data.len()))
+    return hasher.finish()
+}
+
+#alloc fn test_siphash24_writes_over_any_split_are_the_one_shot() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let key0       = mut tape.next_u64()
+        let key1       = mut tape.next_u64()
+        let data       = mut tape.bytes(mut scratch, 96)
+        let first_cut  = mut tape.pick(data.len() + 1)
+        let second_cut = first_cut + mut tape.pick(data.len() - first_cut + 1)
+        let start      = SipHasher.with_key_24(key0, key1)
+        sip_in_three_writes(start, data, first_cut, second_cut) == siphash24(data, key0, key1)
+    })
+}
+
+#alloc fn test_siphash13_writes_over_any_split_are_the_one_shot() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let key0       = mut tape.next_u64()
+        let key1       = mut tape.next_u64()
+        let data       = mut tape.bytes(mut scratch, 96)
+        let first_cut  = mut tape.pick(data.len() + 1)
+        let second_cut = first_cut + mut tape.pick(data.len() - first_cut + 1)
+        let start      = SipHasher.with_key_13(key0, key1)
+        sip_in_three_writes(start, data, first_cut, second_cut) == siphash13(data, key0, key1)
+    })
+}
+
+// collections::SipHasher, the hash of SecureMap, is SipHash-2-4 too: the two agree on any key and bytes.
+#alloc fn test_siphash24_agrees_with_collections_sip_hasher() {
+    let mut bytes = [64]u8(fill = 0)
+    count_up(&mut bytes)
+    for vector in SIP_VECTORS {
+        let mut theirs = collections::SipHasher.with_key(SIP_KEY0, SIP_KEY1)
+        collections::write(&mut theirs, bytes.slice(0, vector.length))
+        assert(collections::finish(theirs) == vector.sip24, "length ${vector.length}")
+    }
+    // Inputs at and past 256 bytes wrap the length byte (length & 0xff) in the finalization word.
+    let mut long_bytes = [300]u8(fill = 0)
+    count_up(&mut long_bytes)
+    for size in [255, 256, 257, 300] {
+        let message = long_bytes.slice(0, size)
+        let mut theirs = collections::SipHasher.with_key(SIP_KEY0, SIP_KEY1)
+        collections::write(&mut theirs, message)
+        assert(siphash24(message, SIP_KEY0, SIP_KEY1) == collections::finish(theirs), "length ${size}")
+    }
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "hash")
+    prop::check(&mut arena, { mut tape, mut scratch =>
+        let key0 = mut tape.next_u64()
+        let key1 = mut tape.next_u64()
+        let data = mut tape.bytes(mut scratch, 96)
+        let mut theirs = collections::SipHasher.with_key(key0, key1)
+        collections::write(&mut theirs, data)
+        let mut ours = SipHasher.with_key_24(key0, key1)
+        mut ours.write(data)
+        (siphash24(data, key0, key1) == collections::finish(theirs)) and (ours.finish() == collections::finish(theirs))
+    })
+}

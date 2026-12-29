@@ -138,11 +138,11 @@ fn fire(frame: *mut Frame, app: *App) {
 fn pixels(frame: *mut Frame, x: int, y: int, upper: int, lower: int) {
     if (upper == 0) and (lower == 0) then return
     if upper == 0 {
-        tui::put(mut frame, x, y, "▄", style = Style().fg(tui::hex_rgb(PALETTE[lower])))
+        let _ = tui::put(mut frame, x, y, "▄", style = Style().fg(tui::hex_rgb(PALETTE[lower])))
     } else if lower == 0 {
-        tui::put(mut frame, x, y, "▀", style = Style().fg(tui::hex_rgb(PALETTE[upper])))
+        let _ = tui::put(mut frame, x, y, "▀", style = Style().fg(tui::hex_rgb(PALETTE[upper])))
     } else {
-        tui::put(
+        let _ = tui::put(
             mut frame,
             x,
             y,
@@ -158,7 +158,7 @@ fn plasma(frame: *mut Frame, w: int, h: int, time: f64) {
         for x in 0..w {
             let top = wave(f64(x), f64(row * 2), time)
             let low = wave(f64(x), f64((row * 2) + 1), time)
-            tui::put(mut frame, x, row, "▀", style = Style().fg(tui::hsv(top, 0.65, 0.9)).bg(tui::hsv(low, 0.65, 0.9)))
+            let _ = tui::put(mut frame, x, row, "▀", style = Style().fg(tui::hsv(top, 0.65, 0.9)).bg(tui::hsv(low, 0.65, 0.9)))
         }
     }
 }
@@ -185,7 +185,7 @@ fn card(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, time: f64)
     let title_x = inner.x + ((inner.w - str_width(title)) / 2)
     // a gradient that slides back and forth
     let slide = (sin(time * 1.5) + 1.0) / 2.0
-    tui::gradient_text(
+    let _ = tui::gradient_text(
         mut frame,
         title_x,
         inner.y + 1,
@@ -196,7 +196,7 @@ fn card(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, time: f64)
     )
     let what = if app.plasma then "plasma" else if app.lit then "fire" else "embers"
     let info = fmt(mut allocator, what, " · ", app.w, "×", app.h, " px · ", app.fps, " fps")
-    text(
+    let _ = text(
         mut frame,
         Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = 1),
         info,
@@ -205,7 +205,7 @@ fn card(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App, time: f64)
     )
     let keys = ["space", "fire", "m", "effect", "q", "quit"]
     // "space fire • m effect • q quit" is 30 cells
-    help(
+    let _ = help(
         mut frame,
         place(Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1), 30, 1),
         keys,

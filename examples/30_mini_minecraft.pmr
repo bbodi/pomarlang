@@ -516,8 +516,8 @@ fn walk(w: *mut World, direction: vec::Vec2, jump: bool, run: bool, sneak: bool)
     }
     let delta        = ((right * input.x) + (ahead * input.y)) * (speed * STEP)
     let keep_support = sneak and w.game.player.grounded and (not jump) and (not swimming)
-    move_axis(mut w, vec::Vec3(delta.x, 0.0, 0.0), keep_support)
-    move_axis(mut w, vec::Vec3(0.0, 0.0, delta.z), keep_support)
+    let _ = move_axis(mut w, vec::Vec3(delta.x, 0.0, 0.0), keep_support)
+    let _ = move_axis(mut w, vec::Vec3(0.0, 0.0, delta.z), keep_support)
     if swimming {
         set w.game.player.velocity = max(w.game.player.velocity - (4.0 * STEP), -2.0)
         if jump {
@@ -706,7 +706,7 @@ fn craft_batches(allocator: *mut mem::Allocator, w: *mut World, recipe: int, all
     // can_craft checks both ingredients and stack capacity. Tools become
     // unavailable once owned, so even "craft all" makes only one upgrade.
     while all and can_craft(w, recipe) {
-        craft(mut w, recipe)
+        let _ = craft(mut w, recipe)
         set batches += 1
     }
     if batches > 1 {
@@ -2076,7 +2076,7 @@ fn run_frames(
                     (mouse.y >= row_y) and
                     (mouse.y < (row_y + 40.0))
                 if clicked or sdl3::pressed(win, int(sdl3::SCANCODE_1) + i) {
-                    craft_batches(
+                    let _ = craft_batches(
                         &mut frame_memory,
                         mut w,
                         i,
@@ -2164,7 +2164,7 @@ fn run_frames(
                         set progress = 0.0
                     }
                     if progress >= 1.0 {
-                        mine(mut w, hit.cell)
+                        let _ = mine(mut w, hit.cell)
                         set progress = 0.0
                         set hit      = ray(w, eye(w), forward(w), 6.0)
                     }
@@ -2178,7 +2178,7 @@ fn run_frames(
                 if sdl3::pressed(win, sdl3::SCANCODE_E) or
                     click_right or
                     ((place_delay == 0.0) and (sdl3::down(win, sdl3::SCANCODE_E) or hold_right)) {
-                    place(mut w, hit)
+                    let _ = place(mut w, hit)
                     set place_delay = 0.22
                     set hit         = ray(w, eye(w), forward(w), 6.0)
                 }

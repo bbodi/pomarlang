@@ -14,11 +14,12 @@
 // - m[k] reads the value for k and panics when k is not in the Map.
 // - get(m, k) is the read that may miss: it gives a ?V.
 // - set m[k] = v stores v whether k is new or not. It panics when k is new and the Map is full;
-//   mut m.put(mut allocator, k, v) grows the Map instead.
+//   mut m.put(mut allocator, k, v) grows the Map instead. fetch_put does too, and returns the value it replaced.
 // - set m[k] += 1, &mut m[k] and a write to a field of m[k] all need k to be in the Map.
 //
 // Own values:
 // - set m[k] = own v needs a new key. It panics otherwise, so that no value is lost.
+// - mut m.fetch_put(mut allocator, k, own v) inserts or replaces and returns the old value as ?V.
 // - mem::replace(&mut m[k], own v) swaps the value of a key that is already there.
 // - for k, v in consume(own m) hands every value over and consumes the Map.
 // - free(own m, mut allocator) does the same and also gives the tables back.
@@ -30,26 +31,32 @@ pub #builtin struct Map[K, V]
 
 // An empty Map with room for cap entries, allocated from allocator.
 // Call it as Map[K, V].with_cap(mut allocator, n).
-// panics: cap is negative
+// panics: cap is negative or above MAX_INT / 4
 // cost: a table of 2 * cap slots or more, in allocator
 pub #builtin fn Map.with_cap[K, V](allocator: *mut mem::Allocator, cap: int) -> Map[K, V]
 
-// Stores val under key and returns the value it replaced, or none if key was new.
+// Stores val under key, whether key is new or not.
 // When key is new and the Map is full, the Map first grows through allocator to twice its capacity (8 at least).
-// Use try_put to store without ever allocating.
+// Use try_put to store without ever allocating, and fetch_put to get the value it replaced.
+// It works for plain values only: a replaced own value would be lost, so use fetch_put for those.
 // cost: O(1) amortized; new tables in allocator when it grows
-pub #builtin fn put[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, key: K, val: V) -> ?V
+pub #builtin fn put[K, plain V](map: *mut Map[K, V], allocator: *mut mem::Allocator, key: K, val: V)
+
+// Stores val under key as put does, and returns the value it replaced, or none if key was new.
+// It works for plain and for own values.
+// cost: O(1) amortized; new tables in allocator when it grows
+pub #builtin fn fetch_put[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, key: K, val: V) -> ?V
 
 // Stores val under key and returns true, if key is already there or the Map has room.
 // If key is new and the Map is full, it returns false and changes nothing. It never allocates.
-// It works for plain values only: the compiler rejects own values, so use put for those.
+// It works for plain values only: the compiler rejects own values, so use fetch_put for those.
 // cost: O(1)
-pub #builtin fn try_put[K, V](map: *mut Map[K, V], key: K, val: V) -> bool
+pub #builtin fn try_put[K, plain V](map: *mut Map[K, V], key: K, val: V) -> bool
 
 // A copy of the value under key, or none if key is not there.
 // It works for plain values. For own values use get_ptr or remove.
 // cost: O(1)
-pub #builtin fn get[K, V](map: *Map[K, V], key: K) -> ?V
+pub #builtin fn get[K, plain V](map: *Map[K, V], key: K) -> ?V
 
 // A writable pointer to the value under key, or none if key is not there.
 // cost: O(1)
@@ -77,10 +84,10 @@ pub #builtin fn cap[K, V](map: *Map[K, V]) -> int
 
 // Removes every entry. It works for plain values only.
 // cost: O(slots)
-pub #builtin fn clear[K, V](map: *mut Map[K, V])
+pub #builtin fn clear[K, plain V](map: *mut Map[K, V])
 
 // Cursors over the keys and over the values (see std/iterator), made by m.keys() and m.values().
-// Use them like this: for k in m.keys() { }, m.values().into_array(mut allocator), mut out.extend(m.values()).
+// Use them like this: for k in m.keys() { }, m.values().into_array(mut allocator), mut out.extend(mut allocator, m.values()).
 // They follow the Map's own order, which is not sorted, so sort the result when the order matters.
 // Values are copied out, so V must be plain.
 pub struct Keys[K, V]   { entries: *Map[K, V] }
@@ -104,8 +111,9 @@ pub fn values[K, V](map: *Map[K, V]) -> iterator::Iter[Values[K, V], V] {
     return iterator::Iter.from(Values(entries = map))
 }
 
-// Rebuilds the tables with room for cap entries, allocated from allocator.
-pub #builtin fn grow[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, cap: int)
+// Makes room for at least cap entries, rebuilding the tables in allocator. It does nothing when cap <= cap(map).
+// panics: cap is negative or exceeds the maximum Map capacity
+pub #builtin fn ensure_cap[K, V](map: *mut Map[K, V], allocator: *mut mem::Allocator, cap: int)
 
 // Gives map's tables back to allocator, which must be the one that made them.
 // Whatever the values point to is left alone.

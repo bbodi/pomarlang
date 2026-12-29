@@ -3,8 +3,8 @@
     let mut memory = mut arena.allocator()
     let own pipe   = Pipe() orelse panic("cannot create pipe")
     let result = read_lines(&mut pipe.write, &mut memory, { line => panic("unexpected line ", line) })
-    close(own pipe.read)
-    close(own pipe.write)
+    let _ = close(own pipe.read)
+    let _ = close(own pipe.write)
     if let _ = result {
         panic("read failure reported as EOF")
     } else err {
@@ -26,6 +26,55 @@
     let mut buf = [8192]u8(fill = 0)
     let _ = read(&mut pipe.read, &mut buf) orelse panic("read failed")
     assert(writable(&pipe.write))
-    close(own pipe.read)
-    close(own pipe.write)
+    let _ = close(own pipe.read)
+    let _ = close(own pipe.write)
+}
+
+#alloc fn test_temp_files_have_the_asked_permissions() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    let file_path = dir.join(&mut memory, "secret")
+    assert((file_mode(dir.path()) orelse 0) == 0o700)
+    write_file(file_path, "old") orelse panic("write failed")
+    write_file_atomic(&mut memory, file_path, "new", mode = Mode.Private) orelse panic("atomic write failed")
+    assert((file_mode(file_path) orelse 0) == 0o600)
+    let ro_path = dir.join(&mut memory, "readonly")
+    write_file_atomic(&mut memory, ro_path, "fixed", mode = Mode.ReadOnly) orelse panic("readonly atomic write failed")
+    assert((file_mode(ro_path) orelse 0) == 0o444)
+    assert(text_of(&mut memory, ro_path) == "fixed")
+    drop(own dir, &mut memory)
+}
+
+// The link itself is replaced, and its target stays as it was.
+#alloc fn test_write_file_atomic_replaces_a_link() {
+    let mut arena  = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory = mut arena.allocator()
+    let own dir    = TempDir.scratch(&mut memory)
+    let target = dir.join(&mut memory, "target")
+    let link   = dir.join(&mut memory, "link")
+    write_file(target, "old") orelse panic("write failed")
+    symlink("target", link)   orelse panic("symlink failed")
+    write_file_atomic(&mut memory, link, "new") orelse panic("atomic write failed")
+    assert(not is_symlink(link))
+    assert(text_of(&mut memory, link) == "new")
+    assert(text_of(&mut memory, target) == "old")
+    drop(own dir, &mut memory)
+}
+
+#alloc fn test_temp_dir_remove_does_not_follow_links() {
+    let mut arena   = #alloc mem::Arena.create(1 * mem::MB, name = "os test")
+    let mut memory  = mut arena.allocator()
+    let own outside = TempDir.scratch(&mut memory)
+    let own dir     = TempDir.scratch(&mut memory)
+    let folder    = dir.path()
+    let file_path = outside.join(&mut memory, "kept.txt")
+    write_file(file_path, "kept")                               orelse panic("write failed")
+    symlink(file_path, dir.join(&mut memory, "to-file"))        orelse panic("symlink failed")
+    symlink(outside.path(), dir.join(&mut memory, "to-folder")) orelse panic("symlink failed")
+    remove(own dir, &mut memory)                                orelse panic("remove failed")
+    assert(path_kind(folder, follow = false) == 0)
+    assert(text_of(&mut memory, file_path) == "kept")
+    assert(entry_count(&mut memory, outside.path()) == 1)
+    drop(own outside, &mut memory)
 }

@@ -1,0 +1,21 @@
+// std/json: a streaming Writer has no text to give, so finish panics; flush ends it
+import "std/json"
+
+struct Count { bytes: int }
+
+fn add(count: *mut Count, bytes: []u8) -> bool {
+    set count.bytes += bytes.len()
+    return true
+}
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(1 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+
+    let mut count = Count(bytes = 0)
+    let mut w     = json::Writer.streaming(&mut memory, 0, &mut count, add)
+    json::write(&mut w, "text")
+    println("sent ", json::flush(&mut w), " ", count.bytes)
+    println(json::finish(&w))
+    println("not reached")
+}

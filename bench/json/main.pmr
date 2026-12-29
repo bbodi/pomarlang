@@ -11,24 +11,65 @@ struct Geometry   { kind: Str, coordinates: Array[Array[Array[f64]]] }
 struct Feature    { kind: Str, name: Str, geometry: Geometry }
 struct Collection { kind: Str, features: Array[Feature] }
 
-#impl(json::from_json) fn read_geometry(value: *json::Value, allocator: *mut mem::Allocator) -> Geometry | json::Mismatch {
-    let kind        = json::read[Str](value, mut allocator, "type") orelse return
-    let coordinates = json::read[Array[Array[Array[f64]]]](value, mut allocator, "coordinates") orelse return
-    return Geometry(kind = kind, coordinates = coordinates)
+#impl(json::from_json) fn read_geometry(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Geometry | json::JsonError {
+    let mut kind: ?Str = none
+    let mut coordinates: ?Array[Array[Array[f64]]] = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == {
+            "type"        => set kind = some(json::member[Str](mut r, mut allocator, key) orelse return)
+            "coordinates" => set coordinates = some(json::member[Array[Array[Array[f64]]]](mut r, mut allocator, key) orelse return)
+            else          => json::skip_value(mut r) orelse return
+        }
+    }
+    return Geometry(
+        kind        = json::required(kind, "type") orelse return,
+        coordinates = json::required(coordinates, "coordinates") orelse return,
+    )
 }
 
-#impl(json::from_json) fn read_feature(value: *json::Value, allocator: *mut mem::Allocator) -> Feature | json::Mismatch {
-    let kind     = json::read[Str](value, mut allocator, "type")          orelse return
-    let props    = value.get("properties")                                orelse json::Value.Null
-    let name     = json::read[Str](&props, mut allocator, "name")         orelse return
-    let geometry = json::read[Geometry](value, mut allocator, "geometry") orelse return
-    return Feature(kind = kind, name = name, geometry = geometry)
+// The members of a feature's "properties" object that a Feature keeps.
+struct Properties { name: Str }
+
+#impl(json::from_json) fn read_feature(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Feature | json::JsonError {
+    let mut kind: ?Str              = none
+    let mut properties: ?Properties = none
+    let mut geometry: ?Geometry     = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == {
+            "type"       => set kind = some(json::member[Str](mut r, mut allocator, key) orelse return)
+            "properties" => set properties = some(json::member[Properties](mut r, mut allocator, key) orelse return)
+            "geometry"   => set geometry = some(json::member[Geometry](mut r, mut allocator, key) orelse return)
+            else         => json::skip_value(mut r) orelse return
+        }
+    }
+    let named = json::required(properties, "properties") orelse return
+    return Feature(
+        kind     = json::required(kind, "type") orelse return,
+        name     = named.name,
+        geometry = json::required(geometry, "geometry") orelse return,
+    )
 }
 
-#impl(json::from_json) fn read_collection(value: *json::Value, allocator: *mut mem::Allocator) -> Collection | json::Mismatch {
-    let kind     = json::read[Str](value, mut allocator, "type")                orelse return
-    let features = json::read[Array[Feature]](value, mut allocator, "features") orelse return
-    return Collection(kind = kind, features = features)
+#impl(json::from_json) fn read_collection(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Collection | json::JsonError {
+    let mut kind: ?Str                = none
+    let mut features: ?Array[Feature] = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == {
+            "type"     => set kind = some(json::member[Str](mut r, mut allocator, key) orelse return)
+            "features" => set features = some(json::member[Array[Feature]](mut r, mut allocator, key) orelse return)
+            else       => json::skip_value(mut r) orelse return
+        }
+    }
+    return Collection(
+        kind     = json::required(kind, "type") orelse return,
+        features = json::required(features, "features") orelse return,
+    )
 }
 
 #impl(json::to_json) fn write_json(geometry: Geometry, w: *mut json::Writer) {
@@ -55,7 +96,7 @@ struct Collection { kind: Str, features: Array[Feature] }
 }
 
 fn read_text(allocator: *mut mem::Allocator, path: Str) -> Str {
-    return os::read_text(mut allocator, path) orelse err { panic("cannot read ", path) }
+    return os::read_text(mut allocator, path) orelse err { panic("cannot read ", path, ": ", err) }
 }
 
 #alloc fn main() {
@@ -65,7 +106,7 @@ fn read_text(allocator: *mut mem::Allocator, path: Str) -> Str {
     let mut round       = mut round_arena.allocator()
     let dir = os::args()[0]
     for name in ["twitter", "citm_catalog", "canada"] {
-        let text = read_text(&mut data, fmt(&mut data, dir, "/", name, ".json"))
+        let text = read_text(&mut data, fmt(&mut data, "${dir}/${name}.json"))
         let mut best_parse  = 1 << 62
         let mut best_encode = 1 << 62
         for _ in 0..RUNS {
@@ -89,12 +130,12 @@ fn read_text(allocator: *mut mem::Allocator, path: Str) -> Str {
         println(name, " parse ", best_parse / 1000)
         println(name, " encode ", best_encode / 1000)
     }
-    let text = read_text(&mut data, fmt(&mut data, dir, "/canada.json"))
+    let text = read_text(&mut data, fmt(&mut data, "${dir}/canada.json"))
     let mut best_decode = 1 << 62
     let mut best_encode = 1 << 62
     for _ in 0..RUNS {
         let decode_started = time::Instant.now()
-        let collection     = json::decode[Collection](&mut round, text) orelse err { panic("decode canada") }
+        let collection     = json::decode[Collection](&mut round, text) orelse err { panic("decode canada: ", err) }
         let decode_nanos   = time::nanos(time::elapsed(decode_started))
         let encode_started = time::Instant.now()
         let encoded        = json::encode(&mut round, collection)

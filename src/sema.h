@@ -87,6 +87,7 @@ TypeId type_ptr(TypeId to, int mut);
 TypeId type_ptr_bit(TypeId to, u32 index);   /* a pattern while inferring: *m T whose mutability parameter (index) is not bound yet; b = 2 + index */
 TypeId type_array(TypeId elem);
 TypeId type_slice(TypeId elem, u32 mut);   /* mut: 0 read-only elements, 1 writable, 2 + k a mutability parameter not bound yet */
+TypeId unchecked_slice_inner(TypeId t);   /* the Slice field of std/array's UncheckedSlice, or NONE */
 TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
 TypeId type_thread(TypeId result);
@@ -198,7 +199,7 @@ enum {
 	BI_NONE,
 	BI_PUSH, BI_POP, BI_LEN, BI_CAP, BI_CLEAR, BI_GET, BI_SWAP_REMOVE, BI_SLICE,
 	BI_LAST, BI_CONSUME, BI_DRAIN, BI_RESIZE, BI_INSERT_AT, BI_REMOVE_AT,
-	BI_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
+	BI_PUT, BI_FETCH_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
 	BI_EQUAL, BI_STARTS_WITH, BI_ENDS_WITH, BI_INDEX_OF, BI_PUSH_STR, BI_AS_STR, BI_WRITE, BI_PARSE_INT, BI_PARSE_FLOAT,
 	BI_TRIM, BI_STR_AS_BYTES,
 	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_CLONE, BI_FORGET,
@@ -216,7 +217,7 @@ enum {
 	/* std/thread.pmr */
 	BI_THREAD_SPAWN, BI_THREAD_JOIN, BI_THREAD_DETACH, BI_CHAN_MAKE, BI_CHAN_SEND, BI_CHAN_RECV, BI_CHAN_TRY_RECV, BI_CHAN_CLOSE, BI_CHAN_LEN, BI_CHAN_EACH,
 	BI_BUILD_FLAG,   /* build::flag("name"): a constant */
-	BI_GROW, BI_TRY_PUSH, BI_TRY_PUSH_STR, BI_TRY_INSERT_AT, BI_TRY_RESIZE, BI_TRY_PUT,
+	BI_ENSURE_CAP, BI_TRY_PUSH, BI_TRY_PUSH_STR, BI_TRY_INSERT_AT, BI_TRY_RESIZE, BI_TRY_PUT,
 	BI_FREE,   /* free(xs, mut allocator) of a Map or an Array: the tables or the buffer go back */
 	BI_DUMP, BI_DEBUGGER,   /* #dump e and #debugger: the parser makes these calls */
 	BI_COUNT
@@ -262,6 +263,13 @@ extern U32Map import_targets;   /* per N_IMPORT node: the module it names (load.
 TypeId conv_get(u32 n);
 void conv_set(u32 n, TypeId t);
 static inline TypeId conv_of(u32 n) { return (node_cfl[n] & C_CONV) ? conv_get(n) : NONE; }
+
+/* ---- pomar check --fix (check/lint.c): the edits that answer its warnings, made while lint_fix_mode is set ---- */
+/* text replaces the bytes start..end of the file mod; str_a and str_b are the checker's own */
+typedef struct { u32 mod, start, end; char *text; u32 str_a, str_b; } LintFix;
+typedef VEC(LintFix) VecLintFix;
+extern int lint_fix_mode;
+extern VecLintFix lint_fixes;
 
 /* ---- the program (check.c) ---- */
 extern u32 main_decl;

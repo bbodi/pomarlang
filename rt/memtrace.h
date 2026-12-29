@@ -367,7 +367,15 @@ static NOINLINE void mt_scan(u32 when, uintptr_t floor, size_t pad) {
 	for (int i = 0; i < rt_memory_count; i++) {
 		RtMemory *m = &rt_memories[i];
 		if (!m->head) continue;
-		i64 n = m->heap ? m->head->reach : m->head->used;
+		/* reach stays high after a free_all that released the pages: an empty heap has nothing to read, and
+		 * reading would bring its pages back */
+		i64 n = m->heap && m->head->used > 0 ? m->head->reach : m->head->used;
+#ifdef _WIN32
+		/* a released heap that grew back a little: the pages past committed are not mapped */
+		uintptr_t data = (uintptr_t)m->base + RT_USAGE_BYTES, committed = (uintptr_t)m->committed;
+		i64 usable = committed > data ? (i64)(committed - data) : 0;
+		if (n > usable) n = usable;
+#endif
 		if (n > 0) mt_scan_words((uintptr_t)m->base + RT_USAGE_BYTES, (uintptr_t)m->base + RT_USAGE_BYTES + (uintptr_t)n, MT_IN_MEMORY, (u32)i);
 	}
 }

@@ -180,6 +180,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname, int sl) {
 		}
 		if (!m) { mut_unneeded(a, fname); return; }
 		if (!types.v[t].b) { readonly_ptr_arg(NA(a), t, P); return; }
+		if (loops.n) check_source_change(NA(a), sl ? CHANGE_ELEMENTS : CHANGE_RELEND, NT(a));
 		if (slice_conv(a, types.v[t].a, pt, fname)) return;
 		ptr_coerce(a, t, pt, sl);
 		return;
@@ -211,7 +212,11 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname, int sl) {
 		set_type(a, TYPE_BAD);
 		return;
 	}
+	u32 lends = lends_elements;
+	if (sl && m) lends_elements = a;
 	TypeId t = check_expr(a, NK(a) == N_ARRAYLIT ? pt : !m && TK(P) == TY_SLICE ? slice_arg_exp(a, P) : NONE);
+	lends_elements = lends;
+	if (sl && m && loops.n && NK(a) == N_ADDR && !(node_cfl[a] & C_USERIDX)) check_source_change(NA(a), CHANGE_ELEMENTS, NT(a));
 	if (!m && TK(P) == TY_SLICE) lint_fixed_list(a, P);
 	/* A slice and its read-only view have the same header. A pointer that can replace the
 	   source header must keep the original element type. */
@@ -387,7 +392,7 @@ static int check_mut_copy(u32 a, TypeId pt, const char *fname) {
 			char want[256];
 			snprintf(want, sizeof want, "mut %s", type_str(pt));
 			mark_missing(value, fname, want, "mut", a == dot_recv);
-		}
+		} else if (loops.n) check_source_change(value, CHANGE_LEND, NT(a));
 	} else if (ro_shared_source(value, NT(value))) {
 		error_at(NT(value), "read-only value cannot be passed to a mut parameter: %s holds a writable reference that %s could write through", type_str(pt), fname);
 	} else if (!marked && wrapped_mut_place(value, NT(value))) {
@@ -589,13 +594,15 @@ static COLD u32 shared_pick(u32 d, TypeId t) {
 	u32 p = tn == NONE ? NONE : module_lookup(m, op_key(name, tn));
 	if (p == NONE && TK(t) == TY_STRING) p = module_lookup(m, op_key(name, S_Str));     /* a String passes as a Str */
 	if (p == NONE && TK(t) == TY_FIXED) p = module_lookup(m, op_key(name, S_Slice));    /* a [N]T passes as a slice */
+	if (p == NONE && (decls.v[d].flags & DF_BUILTIN)) return d;   /* len still takes all builtin containers */
 	return p;
 }
 /* a bare call of a shared name: the first argument picks, as the receiver of the dot form does. DECL_REPORTED after an error */
 static COLD u32 shared_call_pick(CallArgs actual, u32 d, u32 tok) {
 	StrId name = decls.v[d].name;
 	if (!actual.n) { error_at(tok, "%s is declared for several types: the first argument picks one, and this call has none", str_of(name)); return DECL_REPORTED; }
-	TypeId t = recv_type_peek(actual.v[0]);
+	u32 first = actual.v[0];
+	TypeId t = recv_type_peek(NK(first) == N_NAMED ? NA(first) : first);
 	if (TK(t) == TY_BAD) return DECL_REPORTED;
 	u32 p = shared_pick(d, t);
 	if (p == NONE) { error_at(tok, "no %s for %s: %s is declared for several types, none of them this one", str_of(name), type_str(t), str_of(name)); return DECL_REPORTED; }
@@ -621,6 +628,7 @@ static u32 method_candidate(u32 module, StrId key, TypeId receiver, StrId nomina
 	if (d == NONE || (decls.v[d].kind != D_FN && decls.v[d].kind != D_EXTERN)) return NONE;
 	if (!decls.v[d].shared) return d;
 	if (receiver != TYPE_BAD) return shared_pick(d, receiver);
+	if (nominal == S_Array && (decls.v[d].flags & DF_BUILTIN)) return d;   /* Array.len uses Slice.len here too */
 	return nominal != NONE ? module_lookup(module, op_key(decls.v[d].name, nominal)) : NONE;
 }
 
@@ -644,6 +652,8 @@ static u32 select_dot_method(u32 scope, u32 instance, StrId name, TypeId receive
 	u32 module = NONE;
 	if (TK(base) == TY_FIXED) module = prelude_array_mod;
 	if (TK(base) == TY_STRING && types.v[TYPE_STR].decl != NONE) module = decls.v[types.v[TYPE_STR].decl].mod;
+	/* Text borrows its bytes through the same []m T parameter as arrays. */
+	if ((base == TYPE_STR || base == TYPE_STRING) && name == intern_c("unchecked")) module = prelude_array_mod;
 	if (module != NONE && (local == NONE || !local_takes(local, base))) {
 		u32 d = module_lookup(module, key);
 		if (d != NONE && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return d;
@@ -2009,11 +2019,15 @@ static u32 json_try(u32 tok, u32 expr) {
 	vpush(extra, ORELSE_BLOCK); vpush(extra, NT(err)); vpush(extra, block);
 	return mk_node(N_ORELSE, 0, 0, tok, expr, rec);
 }
-static u32 json_mut_writer(u32 tok) {
-	return mk_node(N_MARK, 0, MARK_MUT, tok, json_ident(tok, "w"), 0);
+static u32 json_mut(u32 tok, const char *name) {
+	return mk_node(N_MARK, 0, MARK_MUT, tok, json_ident(tok, name), 0);
 }
-static u32 json_mut_allocator(u32 tok) {
-	return mk_node(N_MARK, 0, MARK_MUT, tok, json_ident(tok, "allocator"), 0);
+static u32 json_mut_writer(u32 tok) { return json_mut(tok, "w"); }
+static u32 json_mut_reader(u32 tok) { return json_mut(tok, "r"); }
+static u32 json_mut_allocator(u32 tok) { return json_mut(tok, "allocator"); }
+static u32 json_int(u32 tok, u64 value) {
+	vpush(nums, value);
+	return mk_node(N_INT, 0, 0, tok, nums.n - 1, 0);
 }
 static TypeId json_allocator_type(void) {
 	for (u32 d = 0; d < decls.n; d++)
@@ -2023,12 +2037,34 @@ static TypeId json_allocator_type(void) {
 	return TYPE_BAD;
 }
 
+/* t is an instance of a generic struct that has a hook of its own for this direction, but not one for t. Its author
+   chose what the JSON shows, so no default may show the fields */
+static int json_hook_misses(TypeId t, int decode) {
+	u32 hook = std_hooks[decode ? H_FROM_JSON : H_TO_JSON];
+	if (TK(t) != TY_STRUCT || types.v[t].targs == NONE || hook == NONE || hook_group(hook, t) == NONE) return 0;
+	u32 d = exact_impl(hook, t);
+	TypeId bound[16]; memset(bound, 0xff, sizeof bound);
+	return d == NONE || !hook_match(hook_params.v[decls.v[d].aux2], t, bound);
+}
+
+/* t is a struct of std, or of a folder module under it, that keeps a field private: its fields are not data, and
+   decoding them could build a value its own functions panic on. The structs of std's tests convert like a program's */
+static int json_std_private(TypeId t) {
+	if (TK(t) != TY_STRUCT || types.v[t].decl == NONE) return 0;
+	const char *path = mods.v[toks.v[NT(decls.v[types.v[t].decl].node)].mod].path;
+	size_t sl = strlen(std_dir), n = strlen(path);
+	if (!sl || strncmp(path, std_dir, sl) || path[sl] != '/' || (n > 9 && !strcmp(path + n - 9, "_test.pmr"))) return 0;
+	for (u32 i = 0; i < types.v[t].count; i++)
+		if (tfields.v[types.v[t].fields + i].priv) return 1;
+	return 0;
+}
+
 /* Validate a field through the standard container adapters. Struct fields are
    checked when their own default is requested, so recursive structs terminate.
    A user hook defines its own representation and is checked normally instead. */
 static int json_field_ok(TypeId t, int decode) {
 	Type ty = types.v[t];
-	if (ty.kind == TY_PTR || type_is_own(t) || type_is_nocopy(t)) return 0;
+	if (ty.kind == TY_PTR || type_is_own(t) || type_is_nocopy(t) || json_hook_misses(t, decode)) return 0;
 	u32 hook = std_hooks[decode ? H_FROM_JSON : H_TO_JSON];
 	u32 d = decode ? exact_impl(hook, t) : lookup_impl(hook, t);
 	if (d != NONE && decls.v[d].mod != json_module()) return 1;
@@ -2036,7 +2072,7 @@ static int json_field_ok(TypeId t, int decode) {
 	if (d != NONE && ty.decl != NONE && decls.v[ty.decl].mod == json_module()) return 1;
 	if (type_is_num(t) || ty.kind == TY_BOOL || ty.kind == TY_STR || ty.kind == TY_STRING) return 1;
 	switch (ty.kind) {
-	case TY_STRUCT: return !(ty.flags & (TF_ERROR | TF_VARIANT));
+	case TY_STRUCT: return !(ty.flags & (TF_ERROR | TF_VARIANT)) && !json_std_private(t);
 	case TY_OPT: case TY_ARRAY: return json_field_ok(ty.a, decode);
 	case TY_FIXED: case TY_SLICE: return !decode && json_field_ok(ty.a, decode);
 	case TY_MAP: return ty.a == TYPE_STR && json_field_ok(ty.b, decode);
@@ -2044,53 +2080,115 @@ static int json_field_ok(TypeId t, int decode) {
 	}
 }
 
+/* The statements of a struct's default json::from_json: one pass over the members, in the order of the text.
+       let mut field0: ?T0 = none                                    one for each field
+       expect_object(mut r, mut allocator) orelse err { return err }
+       let mut place = 0
+       loop {
+           set place = next_field(mut r, mut allocator, ["x", "y"], place) orelse err { return err }
+           if place == 1 { set field0 = field_value[T0](mut r, mut allocator, "x") orelse err { return err } }
+           else if place == 2 { ... }
+           else { break }
+       }
+       return T.with_fields(x = field_or_absent[T0](field0, mut allocator, "x") orelse err { return err }, ...)
+   next_field steps over the members that name no field and gives 0 at the closing }. The locals are tokens of
+   the compiler's own, so a field's name cannot meet one. */
+static void json_decode_body(TypeId t, u32 tok, VecU32 *stmts) {
+	u32 nf = types.v[t].count;
+	VecU32 parts = {0};
+	char slot[32];
+	for (u32 i = 0; i < nf; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		u32 ft = synth_tok(f.tok, str_of(f.name));
+		snprintf(slot, sizeof slot, "field%u", i);
+		u32 none = mk_node(N_NONE, 0, 0, ft, 0, 0);
+		vpush(*stmts, mk_node(N_LET, F_MUT, 0, synth_tok(ft, slot), none, json_type(ft, type_opt(f.type))));
+	}
+	u32 enter[] = {json_mut_reader(tok), json_mut_allocator(tok)};
+	u32 entered = json_try(tok, json_call(tok, "expect_object", enter, 2, NONE));
+	vpush(*stmts, mk_node(N_EXPRSTMT, 0, 0, tok, entered, 0));
+	vpush(*stmts, mk_node(N_LET, F_MUT, 0, synth_tok(tok, "place"), json_int(tok, 0), NONE));
+	/* the if chain, from the last field back to the first */
+	u32 leave = mk_node(N_BREAK, 0, 0, tok, 0, NONE);
+	u32 chain = nf ? json_block(tok, &leave, 1) : leave;
+	for (u32 i = nf; i-- > 0;) {
+		TField f = tfields.v[types.v[t].fields + i];
+		u32 ft = synth_tok(f.tok, str_of(f.name));
+		snprintf(slot, sizeof slot, "field%u", i);
+		u32 args[] = {json_mut_reader(ft), json_mut_allocator(ft), mk_node(N_STR, 0, 0, ft, f.name, 0)};
+		u32 value = json_try(ft, json_call(ft, "field_value", args, 3, f.type));
+		u32 store = mk_node(N_SET, 0, T_EQ, ft, json_ident(ft, slot), value);
+		u32 then = json_block(ft, &store, 1);
+		u32 found = mk_node(N_BIN, 0, T_EQEQ, ft, json_ident(ft, "place"), json_int(ft, i + 1));
+		u32 rec = extra.n;
+		vpush(extra, then); vpush(extra, chain);
+		chain = mk_node(N_IF, 0, 0, ft, found, rec);
+	}
+	for (u32 i = 0; i < nf; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		vpush(parts, mk_node(N_STR, 0, 0, synth_tok(f.tok, str_of(f.name)), f.name, 0));
+	}
+	u32 names = extra.n;
+	for (u32 i = 0; i < nf; i++) vpush(extra, parts.v[i]);
+	u32 next[] = {json_mut_reader(tok), json_mut_allocator(tok), mk_node(N_ARRAYLIT, 0, 0, tok, names, nf), json_ident(tok, "place")};
+	u32 body[] = {
+		mk_node(N_SET, 0, T_EQ, tok, json_ident(tok, "place"), json_try(tok, json_call(tok, "next_field", next, 4, NONE))),
+		chain,
+	};
+	vpush(*stmts, mk_node(N_LOOP, 0, 0, tok, json_block(tok, body, 2), NONE));
+	parts.n = 0;
+	for (u32 i = 0; i < nf; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		u32 ft = synth_tok(f.tok, str_of(f.name));
+		snprintf(slot, sizeof slot, "field%u", i);
+		u32 args[] = {json_ident(ft, slot), json_mut_allocator(ft), mk_node(N_STR, 0, 0, ft, f.name, 0)};
+		u32 value = json_try(ft, json_call(ft, "field_or_absent", args, 3, f.type));
+		vpush(parts, mk_node(N_NAMED, 0, 0, ft, value, 0));
+	}
+	u32 ty = mk_node(N_TYPEREF, 0, 0, tok, json_type(tok, t), 0), rec = extra.n;
+	vpush(extra, nf);
+	for (u32 i = 0; i < nf; i++) vpush(extra, parts.v[i]);
+	vpush(*stmts, mk_node(N_RETURN, 0, 0, tok, mk_node(N_CALL, 0, CALL_FIELDS, tok, ty, rec), 0));
+	free(parts.v);
+}
+
 static u32 json_default(TypeId t, int decode, u32 tok) {
-	if (TK(t) != TY_STRUCT || (types.v[t].flags & (TF_OWN | TF_NOCOPY | TF_ERROR | TF_VARIANT)) || json_module() == NONE) return NONE;
+	if (TK(t) != TY_STRUCT || (types.v[t].flags & (TF_OWN | TF_NOCOPY | TF_ERROR | TF_VARIANT)) || json_module() == NONE || json_hook_misses(t, decode)) return NONE;
+	const char *verb = decode ? "decode" : "encode", *impl = decode ? "#impl(json::from_json)" : "#impl(json::to_json)";
+	if (json_std_private(t)) {
+		error_at(tok, "cannot automatically %s %s: it has private fields; define %s for %s", verb, type_str(t), impl, type_str(t));
+		return NONE;
+	}
 	for (u32 i = 0; i < json_defaults.n; i++)
 		if (json_defaults.v[i].type == t && json_defaults.v[i].decode == decode) return json_defaults.v[i].decl;
 	for (u32 i = 0; i < types.v[t].count; i++) {
 		TField f = tfields.v[types.v[t].fields + i];
 		if (!json_field_ok(f.type, decode)) {
-			error_at(tok, "cannot automatically %s %s.%s: %s has no JSON conversion; define %s for %s", decode ? "decode" : "encode",
-				type_str(t), str_of(f.name), type_str(f.type), decode ? "#impl(json::from_json)" : "#impl(json::to_json)", type_str(t));
+			error_at(tok, "cannot automatically %s %s.%s: %s has no JSON conversion; define %s for %s", verb,
+				type_str(t), str_of(f.name), type_str(f.type), impl, type_str(t));
 			return NONE;
 		}
 	}
-	u32 vd = module_lookup(json_mod, intern_c(decode ? "Value" : "Writer"));
-	u32 ed = module_lookup(json_mod, intern_c("Mismatch"));
+	u32 vd = module_lookup(json_mod, intern_c(decode ? "Reader" : "Writer"));
+	u32 ed = module_lookup(json_mod, intern_c("JsonError"));
 	if (vd == NONE || ed == NONE) return NONE;
-	TypeId param = type_ptr(decls.v[vd].type, !decode);
+	TypeId param = type_ptr(decls.v[vd].type, 1);
 	TypeId allocator = decode ? json_allocator_type() : TYPE_BAD;
 	if (decode && allocator == TYPE_BAD) return NONE;
 	TypeId ret = decode ? type_result(t, decls.v[ed].type) : TYPE_NOTHING;
 	u32 first = nodes.n, nf = types.v[t].count;
 	VecU32 stmts = {0}, fields = {0};
-	if (decode) {
-		u32 args[] = {json_ident(tok, "v"), json_mut_allocator(tok)};
-		u32 check = json_try(tok, json_call(tok, "expect_object", args, 2, NONE));
-		vpush(stmts, mk_node(N_EXPRSTMT, 0, 0, tok, check, 0));
-	}
-	for (u32 i = 0; i < nf; i++) {
-		TField f = tfields.v[types.v[t].fields + i];
-		u32 ft = synth_tok(f.tok, str_of(f.name));
-		u32 key = mk_node(N_STR, 0, 0, ft, f.name, 0);
-		if (decode) {
-			u32 args[] = {json_ident(ft, "v"), json_mut_allocator(ft), key};
-			u32 value = json_try(ft, json_call(ft, "read", args, 3, f.type));
-			vpush(fields, mk_node(N_NAMED, 0, 0, ft, value, 0));
-		} else {
+	if (decode) json_decode_body(t, tok, &stmts);
+	else {
+		for (u32 i = 0; i < nf; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			u32 ft = synth_tok(f.tok, str_of(f.name));
+			u32 key = mk_node(N_STR, 0, 0, ft, f.name, 0);
 			u32 value = mk_node(N_FIELDX, 0, 0, ft, json_ident(ft, "x"), 0);
 			u32 args[] = {json_mut_writer(ft), key, value};
 			u32 call = json_call(ft, "field", args, 3, NONE);
 			vpush(fields, mk_node(N_EXPRSTMT, 0, 0, ft, call, 0));
 		}
-	}
-	if (decode) {
-		u32 ty = mk_node(N_TYPEREF, 0, 0, tok, json_type(tok, t), 0), rec = extra.n;
-		vpush(extra, nf); for (u32 i = 0; i < nf; i++) vpush(extra, fields.v[i]);
-		u32 value = mk_node(N_CALL, 0, CALL_FIELDS, tok, ty, rec);
-		vpush(stmts, mk_node(N_RETURN, 0, 0, tok, value, 0));
-	} else {
 		u32 body = json_block(tok, fields.v, fields.n), rec = extra.n;
 		vpush(extra, 0); vpush(extra, body);
 		u32 block = mk_node(N_BLOCKEXPR, 0, 0, tok, rec, 0);
@@ -2100,7 +2198,7 @@ static u32 json_default(TypeId t, int decode, u32 tok) {
 	}
 	u32 body = json_block(tok, stmts.v, stmts.n);
 	free(stmts.v); free(fields.v);
-	u32 p0 = mk_node(N_PARAM, 0, 0, synth_tok(tok, decode ? "v" : "x"), json_type(tok, decode ? param : t), NONE);
+	u32 p0 = mk_node(N_PARAM, 0, 0, synth_tok(tok, decode ? "r" : "x"), json_type(tok, decode ? param : t), NONE);
 	u32 p1 = mk_node(N_PARAM, 0, 0, synth_tok(tok, decode ? "allocator" : "w"), json_type(tok, decode ? allocator : param), NONE);
 	u32 rt = json_type(tok, ret), ps = extra.n;
 	vpush(extra, p0); vpush(extra, p1);
@@ -2153,7 +2251,7 @@ static TypeId dispatch_hook(CallArgs actual, u32 n, u32 hook, TypeId exp) {
 		return set_type(n, TYPE_BAD);
 	}
 	u32 d = h.return_key ? exact_impl(hook, hook_base(t)) : lookup_impl(hook, t);
-	if (d == NONE && (hook == std_hooks[H_TO_JSON] || hook == std_hooks[H_FROM_JSON])) {
+	if ((hook == std_hooks[H_TO_JSON] || hook == std_hooks[H_FROM_JSON]) && (d == NONE || json_hook_misses(t, hook == std_hooks[H_FROM_JSON]))) {
 		int before = n_errors;
 		d = json_default(t, hook == std_hooks[H_FROM_JSON], NT(n));
 		if (before != n_errors) return set_type(n, TYPE_BAD);
@@ -2314,15 +2412,16 @@ static TypeId check_call_in(CallArgs actual, u32 n, TypeId exp) {
 			check_args_loose(actual, 0, 0);
 			return set_type(n, TYPE_BAD);
 		}
-		/* equal and index_of name both a Str builtin and an Array helper. A bare call picks by its
+		/* equal, index_of and len name both a builtin and an array module helper. A bare call picks by its
 		   first argument, just as the dot form does, before the builtin fallback claims the name. */
-		if (actual.n && (name == bi_ids[BI_EQUAL] || name == bi_ids[BI_INDEX_OF])) {
-			TypeId t = recv_type_peek(actual.v[0]);
+		if (actual.n && (name == bi_ids[BI_EQUAL] || name == bi_ids[BI_INDEX_OF] || name == S_len)) {
+			u32 first = actual.v[0];
+			TypeId t = recv_type_peek(NK(first) == N_NAMED ? NA(first) : first);
 			if (TK(t) == TY_PTR) t = types.v[t].a;
 			int k = TK(t);
-			if (k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
-				d = module_lookup(prelude_array_mod, name);
-				if (d != NONE) {
+			if (name == S_len ? unchecked_slice_inner(t) != NONE : k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
+				d = method_candidate(prelude_array_mod, name, t, NONE);
+				if (d != NONE && !(decls.v[d].flags & DF_BUILTIN)) {
 					if (parsed_use) d = prelude_or_use(actual.v[0], name, d);
 					node_ref[callee] = d; in_unsafe = mark; return finish_user_call(actual, n, d, exp);
 				}
@@ -2335,7 +2434,16 @@ static TypeId check_call_in(CallArgs actual, u32 n, TypeId exp) {
 			lint_builtin_call(n, b, actual.v, actual.n);
 			return r;
 		}
-		if ((d = prelude_fn(name)) != NONE) {
+		d = prelude_fn(name);
+		/* The prelude's UncheckedSlice accessors only apply to their own receiver. In particular
+		   at(&array, i) and at_mut(&mut array, i) remain unknown functions. */
+		if (d != NONE && actual.n && unchecked_slice_accessor(&decls.v[d])) {
+			u32 first = actual.v[0];
+			TypeId t = recv_type_peek(NK(first) == N_NAMED ? NA(first) : first);
+			if (TK(t) == TY_PTR) t = types.v[t].a;
+			if (unchecked_slice_inner(t) == NONE) d = NONE;
+		}
+		if (d != NONE) {
 			if (actual.n) d = prelude_by_arg(actual.v[0], name, d);
 			if (parsed_use && actual.n) d = prelude_or_use(actual.v[0], name, d);
 			if (UNLIKELY(decls.v[d].shared)) {

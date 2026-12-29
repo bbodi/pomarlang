@@ -825,10 +825,17 @@ static TypeId check_builtin(CallArgs actual, u32 n, int bi, TypeId exp, u32 decl
 		r = TYPE_BAD; break;
 	}
 	case BI_TRY_PUT:
+	case BI_FETCH_PUT:
 	case BI_PUT: {
-		/* put(m, allocator, k, v) grows a full Map; try_put(m, k, v) never allocates */
+		/* put and fetch_put(m, allocator, k, v) grow a full Map; try_put(m, k, v) never allocates */
 		if (bi == BI_PUT && cn == 3) { old_fixed_form_of(n, nm, "key, val", "Map"); return set_type(n, TYPE_BAD); }
-		int grows = bi == BI_PUT;
+		if (bi == BI_FETCH_PUT && cn == 3) {
+			error_at(NT(n), "fetch_put grows a full Map through an allocator: write mut %s.fetch_put(mut allocator, key, val)", arg_text(A[0]));
+			check_container_arg(A[0], 1, nm);
+			for (u32 i = 1; i < cn; i++) check_expr(A[i], NONE);
+			return set_type(n, TYPE_BAD);
+		}
+		int grows = bi != BI_TRY_PUT;
 		if (!argc_is(n, grows ? 4 : 3, nm)) return set_type(n, TYPE_BAD);
 		TypeId c = check_container_arg(A[0], 1, nm);
 		u32 key = A[grows ? 2 : 1], val = A[grows ? 3 : 2];
@@ -840,19 +847,24 @@ static TypeId check_builtin(CallArgs actual, u32 n, int bi, TypeId exp, u32 decl
 		}
 		/* try_put gives only a bool: a full Map, or the old value under the key, would be lost */
 		if (!grows && type_is_own(types.v[c].b))
-			error_at(NT(n), "no try_put for %s: values are own and a full Map or a replaced value would be lost, use put(mut m, mut allocator, k, v)", type_str(c));
+			error_at(NT(n), "no try_put for %s: values are own and a full Map or a replaced value would be lost, use fetch_put(mut m, mut allocator, k, v)", type_str(c));
+		if (bi == BI_PUT && type_is_own(types.v[c].b))
+			error_at(NT(n), "no put for %s: values are own and a replaced value would be lost, use fetch_put(mut m, mut allocator, k, v)", type_str(c));
 		TypeId kt = check_value(key, types.v[c].a, MV_BORROW);
 		TypeId vt = check_value(val, types.v[c].b, type_is_own(types.v[c].b) ? MV_MOVE : MV_BORROW);
 		check_launder(key, kt, NT(key));
 		check_launder(val, vt, NT(val));
 		check_stack_escape(key, types.v[c].a, NONE, NT(key));
 		check_stack_escape(val, vt, NONE, NT(val));
-		r = bi == BI_TRY_PUT ? TYPE_BOOL : type_opt(types.v[c].b);
+		r = bi == BI_TRY_PUT ? TYPE_BOOL : bi == BI_PUT ? TYPE_NOTHING : type_opt(types.v[c].b);
 		break;
 	}
 	case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
 		if (!argc_is(n, 2, nm)) return set_type(n, TYPE_BAD);
+		u32 lends = lends_elements;
+		if (bi == BI_GET_PTR) lends_elements = A[0];
 		TypeId c = check_container_arg(A[0], bi != BI_HAS, nm);
+		lends_elements = lends;
 		if (TK(c) != TY_MAP) { if (TK(c) != TY_BAD) error_at(NT(n), "%s needs a Map", nm); check_expr(A[1], NONE); r = TYPE_BAD; break; }
 		check_value(A[1], types.v[c].a, MV_BORROW);
 		r = bi == BI_HAS ? TYPE_BOOL : bi == BI_REMOVE ? type_opt(types.v[c].b) : type_opt(type_ptr(types.v[c].b, 1));
@@ -980,11 +992,11 @@ static TypeId check_builtin(CallArgs actual, u32 n, int bi, TypeId exp, u32 decl
 			error_at(NT(n), "cannot take_value on %s: %s cannot be copied or moved", type_str(t), type_str(types.v[t].a));
 		r = t; break;
 	}
-	case BI_GROW: {
+	case BI_ENSURE_CAP: {
 		if (!argc_is(n, 3, nm)) return set_type(n, TYPE_BAD);
 		TypeId c = check_container_arg(A[0], 1, nm);
 		if (TK(c) != TY_ARRAY && TK(c) != TY_STRING && TK(c) != TY_MAP && TK(c) != TY_BAD)
-			error_at(NT(n), "grow takes an Array, String or Map");
+			error_at(NT(n), "ensure_cap takes an Array, String or Map");
 		check_allocator_arg(A[1], nm); check_value(A[2], TYPE_INT, MV_BORROW); break;
 	}
 	case BI_WITH_CAP: case BI_WITH_LEN: {

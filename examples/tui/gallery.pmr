@@ -95,9 +95,9 @@ let TABS: Array[Str] = ["1 Status", "2 Charts", "3 Tree", "4 Files", "5 Calendar
 // true to quit
 fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App, now: f64, elapsed: f64) -> bool {
     let rows = rows(mut allocator, inset(frame.area, 1), [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(1)])
-    tabs(mut frame, rows[0], TABS, &mut app.tab)
+    let _ = tabs(mut frame, rows[0], TABS, &mut app.tab)
     let title = "✨ std/tui"
-    tui::gradient_text(
+    let _ = tui::gradient_text(
         mut frame,
         (rows[0].x + rows[0].w) - str_width(title),
         rows[0].y,
@@ -108,7 +108,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App, now: f
     )
     let page = rows[2]
     let keys = help_for(app.tab)
-    help(mut frame, rows[3], keys, style = theme::hint(), key = theme::hint_key())
+    let _ = help(mut frame, rows[3], keys, style = theme::hint(), key = theme::hint_key())
     // the page, then the program's own keys: widgets that took a key have marked it
     if app.tab == {
         0 => {
@@ -130,7 +130,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App, now: f
             big_page(mut allocator, mut frame, page, mut app, elapsed)
         }
     }
-    toast(
+    let _ = toast(
         mut frame,
         page,
         app.toast_text.as_str(),
@@ -184,12 +184,12 @@ fn status_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, ap
         notify(mut app, "Saved 3 files", now, 3.0)
     }
     let mut y = area.y
-    label(mut frame, area.x, y, "Spinners")
+    let _ = label(mut frame, area.x, y, "Spinners")
     set y += 1
     let cell = max(area.w / 4, 16)
     for i, kind in SPINNERS {
         let x = area.x + ((i % 4) * cell)
-        spinner(
+        let _ = spinner(
             mut frame,
             x,
             y + (i / 4),
@@ -199,7 +199,7 @@ fn status_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, ap
         )
     }
     set y += 4
-    label(mut frame, area.x, y, "Progress")
+    let _ = label(mut frame, area.x, y, "Progress")
     set y += 1
     let phase = (elapsed / 5.0) - floor(elapsed / 5.0)
     let ratio = if phase < 0.8 then tui::ease(phase / 0.8) else 1.0
@@ -211,9 +211,9 @@ fn status_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, ap
         gradient_end = theme::pink(),
     )
     set y += 2
-    label(mut frame, area.x, y, "Paginator")
+    let _ = label(mut frame, area.x, y, "Paginator")
     set y += 1
-    paginator(
+    let _ = paginator(
         mut frame,
         mut allocator,
         Rect(x = area.x, y = y, w = area.w, h = 1),
@@ -329,7 +329,7 @@ fn tree_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app:
         style  = theme::colored(if focus then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
-    tree(mut frame, mut allocator, inner, &mut app.nodes, &mut app.tree_st)
+    let _ = tree(mut frame, mut allocator, inner, &mut app.nodes, &mut app.tree_st)
     let box = block(
         mut frame,
         cols[1],
@@ -353,7 +353,7 @@ fn tree_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app:
         }
         path
     }
-    text(
+    let _ = text(
         mut frame,
         box,
         fmt(
@@ -395,9 +395,9 @@ fn files_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, app
         border = Border.Rounded,
     )
     if app.picked.len() == 0 {
-        text(mut frame, box, "Pick a file with enter.", style = theme::colored(theme::dim()))
+        let _ = text(mut frame, box, "Pick a file with enter.", style = theme::colored(theme::dim()))
     } else {
-        text(mut frame, box, app.picked.as_str(), style = theme::colored(theme::mint()), wrap = true)
+        let _ = text(mut frame, box, app.picked.as_str(), style = theme::colored(theme::mint()), wrap = true)
     }
 }
 
@@ -435,7 +435,7 @@ fn calendar_page(allocator: *mut mem::Allocator, frame: *mut Frame, area: Rect, 
     } else {
         fmt(mut allocator, 0 - gap, " days ago")
     }
-    text(
+    let _ = text(
         mut frame,
         box,
         fmt(

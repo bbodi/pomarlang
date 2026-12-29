@@ -10,19 +10,28 @@ pub #impl(json::to_json) fn write_json(renamed: Renamed, w: *mut json::Writer) {
     json::object(mut w, { json::field(mut w, "horizontal", renamed.x) })
 }
 pub #impl(json::from_json) fn read_renamed(
-    value:     *json::Value,
+    r:         *mut json::Reader,
     allocator: *mut mem::Allocator,
-) -> Renamed | json::Mismatch {
-    let x = json::read[int](value, mut allocator, "horizontal") orelse return
-    return Renamed(x = x)
+) -> Renamed | json::JsonError {
+    let mut x: ?int = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == "horizontal" {
+            set x = some(json::member[int](mut r, mut allocator, key) orelse return)
+        } else {
+            json::skip_value(mut r) orelse return
+        }
+    }
+    return Renamed(x = json::required(x, "horizontal") orelse return)
 }
 
 pub struct Wrapped[T] { pub value: T }
 pub #impl(json::to_json) fn write_json[T](wrapped: Wrapped[T], w: *mut json::Writer) { json::write(mut w, wrapped.value) }
 pub #impl(json::from_json) fn read_wrapped[T](
-    value:     *json::Value,
+    r:         *mut json::Reader,
     allocator: *mut mem::Allocator,
-) -> Wrapped[T] | json::Mismatch {
-    let x = json::from_value[T](value, mut allocator) orelse return
+) -> Wrapped[T] | json::JsonError {
+    let x = json::from_json[T](mut r, mut allocator) orelse return
     return Wrapped(value = x)
 }

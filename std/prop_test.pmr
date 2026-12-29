@@ -1,0 +1,775 @@
+import "std/bin"
+import "std/collections"
+import "std/gzip"
+import "std/json"
+
+// ---- the tape ----
+
+#alloc fn test_hex_round_trip() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        let data   = mut tape.bytes(mut scratch, 40)
+        let hex    = Tape(data = data, pos = 0).to_hex(mut scratch)
+        let parsed = Tape.from_hex(mut scratch, hex) orelse panic("to_hex wrote bad hex")
+        Str.from_bytes(parsed.data) == Str.from_bytes(data) and (hex.len() == data.len() * 2)
+    })
+    let mut memory = mut arena.allocator()
+    let capitals = Tape.from_hex(&mut memory, "0AfF") orelse panic("capital digits are fine")
+    assert(capitals.to_hex(&mut memory) == "0aff")
+}
+
+#alloc fn test_bad_replay() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut memory = mut arena.allocator()
+    let before       = arena.usage().used
+    let cases: []Str = ["0", "0a1", "0g0", "0g", "g0", "00 1", "0x00", "é"]
+    let places       = [1, 3, 1, 1, 0, 2, 1, 0]
+    for i, hex in cases {
+        if let _ = Tape.from_hex(&mut memory, hex) {
+            panic("accepted ${hex}")
+        } else err {
+            assert(err.at == places[i], hex)
+        }
+    }
+    assert(arena.usage().used == before, "invalid replay allocated memory")
+}
+
+#alloc fn test_an_empty_tape_draws_the_simplest_values() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut memory = mut arena.allocator()
+    let mut tape   = Tape.from_hex(&mut memory, "") orelse panic("the empty tape is fine")
+    assert(mut tape.next_u8() == 0 and mut tape.next_u64() == 0 and not mut tape.next_bool())
+    assert(mut tape.pick(1000) == 0 and mut tape.range(-5, 5) == -5)
+    assert((mut tape.bytes(&mut memory, 9)).is_empty())
+    assert(mut tape.ascii(&mut memory, 9) == "" and mut tape.utf8(&mut memory, 9) == "")
+    assert(tape.used() == 0)
+}
+
+#alloc fn test_draws_stay_in_bounds() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        let limit  = 1 + int((mut tape.next_u64()) >> (1 + mut tape.pick(63)))
+        let picked = mut tape.pick(limit)
+        let low    = mut tape.range(-100, 100)
+        let ranged = mut tape.range(low, low + 7)
+        let raw    = mut tape.bytes(mut scratch, 5)
+        let ascii  = mut tape.ascii(mut scratch, 6)
+        let utf8   = mut tape.utf8(mut scratch, 7)
+        let plain  = not ascii.as_bytes().contains_where({ byte => (byte < 0x20) or (byte > 0x7E) })
+        let sizes  = (raw.len() <= 5) and (ascii.len() <= 6) and (utf8.len() <= 7)
+        (picked >= 0) and
+            (picked < limit) and
+            (ranged >= low) and
+            (ranged < low + 7) and
+            plain and
+            sizes and
+            codec::valid(utf8)
+    })
+}
+
+#alloc fn test_draws_reach_every_value() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut picks = [10]bool(fill = false)
+    let mut sizes = [5]bool(fill = false)
+    let mut full  = false
+    check(&mut arena, { mut tape, mut scratch =>
+        set picks[mut tape.pick(10)] = true
+        for codepoint in (mut tape.utf8(mut scratch, 12)).chars() {
+            set sizes[codec::encoded_len(codepoint) orelse 0] = true
+        }
+        if (mut tape.bytes(mut scratch, 3)).len() == 3 {
+            set full = true
+        }
+        true
+    })
+    for reached in picks { assert(reached) }
+    for size in 1..=4 { assert(sizes[size]) }
+    assert(full)
+}
+
+// ---- shrinking ----
+
+fn sum_is_small(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let mut sum = 0
+    for byte in mut tape.bytes(mut scratch, 30) { set sum += int(byte) }
+    return sum < 1000
+}
+
+#alloc fn test_shrinks_a_sum() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut memory = mut arena.allocator()
+    let failure = try_check(&mut arena, { mut tape, mut scratch => sum_is_small(mut tape, mut scratch) }) orelse {
+        panic("the property is false")
+    }
+    let mut tape = Tape.from_hex(&mut memory, failure.replay_hex) orelse panic("bad replay")
+    let data = mut tape.bytes(&mut memory, 30)
+    // the fewest bytes that make 1000, and no more than that
+    let mut sum = 0
+    for byte in data { set sum += int(byte) }
+    assert(data.len() == 4 and sum == 1000)
+    assert(failure.seed == 1 and failure.shrink_steps < MAX_SHRINK_STEPS)
+
+    let mut again = Tape.from_hex(&mut memory, failure.replay_hex) orelse panic("bad replay")
+    assert(not sum_is_small(&mut again, &mut memory), "the replay fails too")
+}
+
+#alloc fn test_shrinks_a_number_to_the_limit() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let word = try_check(&mut arena, { mut tape, _ => (mut tape.next_u64()) < 1_000_000 }) orelse panic("false")
+    assert(word.replay_hex == "40420f")
+    let picked = try_check(&mut arena, { mut tape, _ => (mut tape.pick(50_000)) < 777 }) orelse panic("false")
+    let mut memory = mut arena.allocator()
+    let mut tape   = Tape.from_hex(&mut memory, picked.replay_hex) orelse panic("bad replay")
+    assert(mut tape.pick(50_000) == 777)
+}
+
+#alloc fn test_shrinks_a_sequence() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut memory = mut arena.allocator()
+    let failure = try_check(&mut arena, trials = 2000, { mut tape, mut scratch =>
+        let mut digits = Array[int].with_cap(mut scratch, 100)
+        for _ in 0..mut tape.pick(100) { mut digits.push(mut scratch, mut tape.pick(6)) }
+        let mut found = false
+        for i in 2..digits.len() {
+            if digits[i - 2] == 3 and digits[i - 1] == 1 and digits[i] == 2 {
+                set found = true
+            }
+        }
+        not found
+    }) orelse panic("the property is false")
+    let mut tape = Tape.from_hex(&mut memory, failure.replay_hex) orelse panic("bad replay")
+    let drawn = [mut tape.pick(100), mut tape.pick(6), mut tape.pick(6), mut tape.pick(6)]
+    assert(drawn[0] == 3 and drawn[1] == 3 and drawn[2] == 1 and drawn[3] == 2)
+    assert(failure.replay_hex.len() == 8)
+}
+
+#alloc fn test_a_property_that_is_always_false_shrinks_to_nothing() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let failure = try_check(&mut arena, { _, _ => false }) orelse panic("false")
+    assert(failure.trial == 0 and failure.replay_hex == "" and failure.shrink_steps == 0)
+}
+
+#alloc fn test_same_seed_same_failure() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut found = [2]Str(fill = "")
+    for mut hex in &mut found {
+        let failure = try_check(&mut arena, seed = 9, { mut tape, _ =>
+            (mut tape.next_u64()) % 1000 != 7
+        }, trials = 5000)
+        set *hex = (failure orelse panic("the property is false")).replay_hex
+    }
+    assert(found[0] == found[1] and found[0] != "")
+}
+
+#alloc fn test_shrinking_stops_at_its_limit() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    let mut runs  = 0
+    let failure = try_check(&mut arena, max_bytes = 1000, { mut tape, _ =>
+        set runs += 1
+        let mut filled = 0
+        for _ in 0..1000 {
+            if mut tape.next_u8() != 0 {
+                set filled += 1
+            }
+        }
+        filled < 400
+    }) orelse panic("the property is false")
+    assert(failure.shrink_steps == MAX_SHRINK_STEPS and (runs == failure.trial + 1 + MAX_SHRINK_STEPS))
+}
+
+#alloc fn test_runs_leave_the_arena_as_it_was() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::KB, name = "prop")
+    let before = arena.usage().used
+    // 200 runs of 4 KB would not fit
+    check(&mut arena, { _, mut scratch => Array[u8].with_len(mut scratch, 4096).len() == 4096 })
+    assert(arena.usage().used == before)
+    replay(&mut arena, "ff", { mut tape, _ => mut tape.next_u8() == 255 })
+    assert(arena.usage().used == before)
+    let failure = try_check(&mut arena, { mut tape, mut scratch =>
+        Array[u8].with_len(mut scratch, 4096).len() == int(mut tape.next_u8()) + 4096
+    })
+    assert(failure != none and (arena.usage().used - before < 2048))
+}
+
+// ---- std/gzip ----
+
+// Bytes with the repeats that a compressor looks for: runs, copies of earlier parts, and plain noise.
+fn compressible(tape: *mut Tape, scratch: *mut mem::Allocator) -> Array[u8] {
+    let mut data = Array[u8].with_cap(mut scratch, 1024)
+    for _ in 0..mut tape.pick(12) {
+        let source = mut tape.pick(3)
+        if source == {
+            0 => mut data.extend(mut scratch, mut tape.bytes(mut scratch, 20))
+            1 => {
+                let byte = mut tape.next_u8()
+                for _ in 0..mut tape.pick(400) { mut data.push(mut scratch, byte) }
+            }
+            else => {
+                let distance = 1 + mut tape.pick(300)
+                for _ in 0..mut tape.pick(300) {
+                    if distance > data.len() then break
+                    mut data.push(mut scratch, data[data.len() - distance])
+                }
+            }
+        }
+    }
+    return data
+}
+
+fn gzip_round_trips(tape: *mut Tape, scratch: *mut mem::Allocator, level: gzip::Level) -> bool {
+    return gzip_keeps(mut scratch, compressible(mut tape, mut scratch), level)
+}
+
+fn gzip_keeps(scratch: *mut mem::Allocator, data: []u8, level: gzip::Level) -> bool {
+    let packed   = gzip::compress(mut scratch, data, level = level) orelse return false
+    let unpacked = gzip::decompress(mut scratch, packed)            orelse return false
+    return Str.from_bytes(unpacked) == Str.from_bytes(data)
+}
+
+#alloc fn test_gzip_round_trip() {
+    let mut arena = #alloc mem::Arena.create(16 * mem::MB, name = "prop")
+    for level in [gzip::Level.NoCompression, gzip::Level.Fast, gzip::Level.Default, gzip::Level.Best] {
+        check(&mut arena, trials = 25, { mut tape, mut scratch => gzip_round_trips(mut tape, mut scratch, level) })
+    }
+}
+
+#alloc fn test_gzip_survives_bad_streams() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        let mut out = [512]u8(fill = 0)
+        let raw = mut tape.bytes(mut scratch, 100)
+        let _ = gzip::decompress_into(raw, &mut out)
+        let _ = gzip::decompress_zlib_into(raw, &mut out)
+        let _ = gzip::decompress_raw_into(raw, &mut out)
+        true
+    })
+    check(&mut arena, trials = 60, { mut tape, mut scratch =>
+        let mut out = [512]u8(fill = 0)
+        let data = mut tape.bytes(mut scratch, 100)
+        let mut packed = gzip::compress(mut scratch, data) orelse panic("compress failed")
+        let cut     = mut tape.pick(packed.len())
+        let refused = if let _ = gzip::decompress_into(packed.slice(0, cut), &mut out) then false else true
+        // one changed byte: it may still be a valid stream, of the same bytes or of others
+        set packed[cut] = mut tape.next_u8()
+        let size        = gzip::decompress_into(packed, &mut out) orelse 0
+        refused and gzip_keeps(mut scratch, out.slice(0, size), gzip::Level.Default)
+    })
+}
+
+// ---- std/json ----
+
+fn json_value(tape: *mut Tape, scratch: *mut mem::Allocator, depth: int) -> json::Value {
+    let kind = mut tape.pick(if depth == 0 then 5 else 7)
+    return if kind == {
+        0 => json::Value.Null
+        1 => json::Value.Bool(mut tape.next_bool())
+        2 => json::Value.integer(mut scratch, #cast(int, mut tape.next_u64()))
+        3 => json::Value.number(mut scratch, f64(mut tape.range(-1000000, 1000000)) / 1024.0)
+        4 => json::Value.Text(mut tape.utf8(mut scratch, 12))
+        5 => {
+            let mut list = json::Value.new_array(mut scratch)
+            for _ in 0..mut tape.pick(5) { mut list.append(mut scratch, json_value(mut tape, mut scratch, depth - 1)) }
+            list
+        }
+        else => {
+            let mut object = json::Value.new_object(mut scratch)
+            for _ in 0..mut tape.pick(5) {
+                let key = mut tape.utf8(mut scratch, 6)
+                mut object.put(mut scratch, key, json_value(mut tape, mut scratch, depth - 1))
+            }
+            object
+        }
+    }
+}
+
+fn same_json(a: *json::Value, b: *json::Value) -> bool {
+    if a.kind() != b.kind() or a.len() != b.len() then return false
+    if a.kind() == json::Kind.Object {
+        for key, member in a.members() {
+            let other = b.get(key) orelse return false
+            if not same_json(member, other) then return false
+        }
+        return true
+    }
+    for i in 0..a.len() {
+        let left  = a.at(i) orelse return false
+        let right = b.at(i) orelse return false
+        if not same_json(left, right) then return false
+    }
+    return a.as_str() == b.as_str() and
+        a.as_bool() == b.as_bool() and
+        a.as_int() == b.as_int() and
+        a.as_f64() == b.as_f64()
+}
+
+fn json_round_trips(value: json::Value, scratch: *mut mem::Allocator) -> bool {
+    let text   = json::encode(mut scratch, value)
+    let parsed = json::Value.parse(mut scratch, text) orelse return false
+    return same_json(value, parsed) and json::encode(mut scratch, parsed) == text
+}
+
+#alloc fn test_json_round_trip() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        json_round_trips(json_value(mut tape, mut scratch, 3), mut scratch)
+    })
+}
+
+#alloc fn test_json_text_round_trip() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        json_round_trips(json::Value.Text(mut tape.utf8(mut scratch, 60)), mut scratch)
+    })
+}
+
+#alloc fn test_json_survives_bad_text() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    let pieces: []Str = ["[", "]", "{", "}", ",", ":", "\"", "\\", "\\u", "d83d", "0", "-", "1", ".", "e", "true", "null", " "]
+    check(&mut arena, trials = 400, { mut tape, mut scratch =>
+        let mut text = String.with_cap(mut scratch, 200)
+        if mut tape.next_bool() {
+            for _ in 0..mut tape.pick(40) { mut text.push_str(mut scratch, pieces[mut tape.pick(pieces.len())]) }
+        } else {
+            for byte in mut tape.bytes(mut scratch, 40) { mut text.push(mut scratch, byte) }
+        }
+        // what is accepted must survive its own encoding
+        if let value = json::Value.parse(mut scratch, text.as_str()) then json_round_trips(value, mut scratch) else true
+    })
+}
+
+enum EditKind { Insert, Delete, Replace }
+
+// place and pick are reduced modulo a length that is not known when they are drawn.
+struct Edit { kind: EditKind, place: int, source: int, pick: int }
+
+fn Edit.draw(tape: *mut Tape) -> Edit {
+    let kinds = [EditKind.Insert, EditKind.Delete, EditKind.Replace]
+    return Edit(
+        kind   = kinds[mut tape.pick(kinds.len())],
+        place  = mut tape.pick(65536),
+        source = mut tape.pick(8),
+        pick   = mut tape.pick(65536),
+    )
+}
+
+// text with one byte inserted, deleted or replaced. The new byte is mostly one that text already has, because that
+// keeps many documents valid; else it is one that JSON gives a meaning, or any byte.
+fn apply(edit: Edit, scratch: *mut mem::Allocator, text: Str) -> Str {
+    let meaningful = "[]{},:\"\\0-1.e "
+    let place      = edit.place % text.len()
+    let byte       = if edit.source == {
+        0    => u8(edit.pick % 256)
+        1, 2 => meaningful.as_bytes()[edit.pick % meaningful.len()]
+        else => text.as_bytes()[edit.pick % text.len()]
+    }
+    let mut out = String.with_cap(mut scratch, text.len() + 1)
+    mut out.push_str(mut scratch, text.slice(0, place))
+    if edit.kind != EditKind.Delete {
+        mut out.push(mut scratch, byte)
+    }
+    let rest = if edit.kind == EditKind.Insert then place else place + 1
+    mut out.push_str(mut scratch, text.slice(rest, text.len()))
+    return out.as_str()
+}
+
+// The text of an array of three values, with one or two bytes edited: often still JSON, often not.
+fn mutated_json(tape: *mut Tape, scratch: *mut mem::Allocator) -> Str {
+    // the edits are drawn first, because the value can use up the tape
+    let edits = [Edit.draw(mut tape), Edit.draw(mut tape)]
+    let count = 1 + mut tape.pick(2)
+    let mut list = json::Value.new_array(mut scratch)
+    for _ in 0..3 { mut list.append(mut scratch, json_value(mut tape, mut scratch, 2)) }
+    let mut text = json::encode(mut scratch, list)
+    for i in 0..count { set text = apply(edits[i], mut scratch, text) }
+    return text
+}
+
+fn mutated_json_round_trips(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let text  = mutated_json(mut tape, mut scratch)
+    let value = json::Value.parse(mut scratch, text) orelse return true
+    return json_round_trips(value, mut scratch)
+}
+
+// Where and why a read refused its text.
+fn refusal(scratch: *mut mem::Allocator, failure: json::JsonError) -> String {
+    if failure as json::JsonError.{
+        BadJson  => return fmt(mut scratch, failure.at, " ", failure.why)
+        Mismatch => return fmt(mut scratch, "mismatch at ", failure.path, ": ", failure.why)
+    }
+}
+
+// Steps over the one value of text with a json::Reader, which keeps nothing.
+fn skip_whole(text: Str) -> Nothing | json::BadJson {
+    let mut reader = json::Reader(text)
+    json::skip_value(&mut reader) orelse return
+    json::finish(&mut reader)     orelse return
+}
+
+// Value.parse, the Reader behind json::decode and json::skip_value read a text the same way: what one takes the
+// others take, to the same Value, and what one refuses the others refuse at the same byte for the same reason.
+fn json_readers_agree(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let text   = mutated_json(mut tape, mut scratch)
+    let parsed = if let value = json::Value.parse(mut scratch, text) {
+        fmt(mut scratch, "ok ", value)
+    } else failure {
+        fmt(mut scratch, failure.at, " ", failure.why)
+    }
+    let decoded = if let value = json::decode[json::Value](mut scratch, text) {
+        fmt(mut scratch, "ok ", value)
+    } else failure {
+        refusal(mut scratch, failure)
+    }
+    let skipped = if let _ = skip_whole(text) {
+        fmt(mut scratch, "ok")
+    } else failure {
+        fmt(mut scratch, failure.at, " ", failure.why)
+    }
+    if parsed != decoded then return false
+    return if parsed.starts_with("ok ") then skipped == "ok" else skipped == parsed
+}
+
+#alloc fn test_json_readers_agree_on_mutated_text() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 400, { mut tape, mut scratch => json_readers_agree(mut tape, mut scratch) })
+}
+
+struct Probe { id: int, name: Str, tags: Array[int], note: ?Str }
+
+// A struct takes its members in whatever order the text has them, between members that name no field. It takes
+// the last value of a key the text repeats, and none for a ?T member that is null or left out.
+fn struct_decodes_in_any_order(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let want = Probe(
+        id   = mut tape.range(-1000, 1000),
+        name = mut tape.utf8(mut scratch, 12),
+        tags = {
+            let mut tags = Array[int].with_cap(mut scratch, 4)
+            for _ in 0..mut tape.pick(4) { mut tags.push(mut scratch, mut tape.range(-9, 9)) }
+            tags
+        },
+        note = if mut tape.next_bool() then some(mut tape.utf8(mut scratch, 6)) else none,
+    )
+    let mut keys = Array[Str].with_cap(mut scratch, 8)
+    let mut vals = Array[json::Value].with_cap(mut scratch, 8)
+    mut keys.extend(mut scratch, ["id", "name", "tags"])
+    mut vals.push(mut scratch, json::Value.integer(mut scratch, want.id))
+    mut vals.push(mut scratch, json::Value.Text(want.name))
+    mut vals.push(mut scratch, json::Value.from(mut scratch, want.tags))
+    if let note = want.note {
+        mut keys.push(mut scratch, "note")
+        mut vals.push(mut scratch, json::Value.Text(note))
+    } else if mut tape.next_bool() {
+        mut keys.push(mut scratch, "note")
+        mut vals.push(mut scratch, json::Value.Null)
+    }
+    for i in 0..mut tape.pick(4) {
+        mut keys.push(mut scratch, fmt(mut scratch, "extra", i).as_str())
+        mut vals.push(mut scratch, json_value(mut tape, mut scratch, 2))
+    }
+    // Fisher-Yates: every order of the members
+    let mut last = keys.len() - 1
+    while last > 0 {
+        let other       = mut tape.pick(last + 1)
+        let key         = keys[last]
+        let value       = vals[last]
+        set keys[last]  = keys[other]
+        set vals[last]  = vals[other]
+        set keys[other] = key
+        set vals[other] = value
+        set last -= 1
+    }
+    let stale = mut tape.next_bool()
+    let text  = json::build(mut scratch, mut tape.pick(3), { mut w =>
+        json::object(mut w, {
+            if stale {
+                json::field(mut w, "id", want.id + 1)
+            }
+            for i, key in keys { json::field(mut w, key, vals[i]) }
+        })
+    })
+    let got = json::decode[Probe](mut scratch, text) orelse return false
+    return json::encode(mut scratch, got) == json::encode(mut scratch, want)
+}
+
+#alloc fn test_json_struct_decodes_in_any_order() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch => struct_decodes_in_any_order(mut tape, mut scratch) })
+}
+
+#alloc fn test_json_mutated_text_round_trip() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 400, { mut tape, mut scratch => mutated_json_round_trips(mut tape, mut scratch) })
+}
+
+// What a streaming json::Writer sent. text has room for the whole document, so gather never allocates.
+struct Sent { text: String, largest: int }
+
+fn gather(sent: *mut Sent, bytes: []u8) -> bool {
+    set sent.largest = max(sent.largest, bytes.len())
+    return mut sent.text.try_push_str(Str.from_bytes(bytes))
+}
+
+// A buffer of any size, down to one byte, sends the text that encode gives, in pieces no longer than the buffer
+// and one number.
+fn json_streams_as_encoded(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let buf_cap  = mut tape.range(1, 48)
+    let indent   = mut tape.pick(3)
+    let value    = json_value(mut tape, mut scratch, 3)
+    let expected = json::encode_indent(mut scratch, value, indent)
+    let mut sent = Sent(text = String.with_cap(mut scratch, expected.len()), largest = 0)
+    let mut w    = json::Writer.streaming(mut scratch, indent, &mut sent, gather, buf_cap = buf_cap)
+    json::write(&mut w, value)
+    return json::flush(&mut w) and (sent.text == expected) and (sent.largest < buf_cap + 32)
+}
+
+#alloc fn test_json_streams_what_it_encodes() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch => json_streams_as_encoded(mut tape, mut scratch) })
+}
+
+// ---- std/collections and Map ----
+
+let KEYS = 100
+
+// Runs drawn commands on map, which starts empty, and on an array with a place per key.
+fn map_matches_model[M](tape: *mut Tape, scratch: *mut mem::Allocator, map: *mut M) -> bool {
+    let mut model = [KEYS]?int(fill = none)
+    let mut count = 0
+    for step in 0..mut tape.pick(250) {
+        let command = mut tape.pick(32)
+        let key     = mut tape.pick(KEYS)
+        if command == {
+            0..20 => {
+                if mut map.fetch_put(mut scratch, key, step) != model[key] then return false
+                if model[key] == none {
+                    set count += 1
+                }
+                set model[key] = some(step)
+            }
+            20..31 => {
+                if mut map.remove(key) != model[key] then return false
+                if model[key] != none {
+                    set count -= 1
+                }
+                set model[key] = none
+            }
+            else => {
+                mut map.clear()
+                set model = [KEYS]?int(fill = none)
+                set count = 0
+            }
+        }
+        if map.len() != count or map.get(key) != model[key] or map.has(key) != (model[key] != none) then return false
+    }
+    let mut visited = 0
+    for key, value in *map {
+        if model[key] != some(value) then return false
+        set visited += 1
+    }
+    return visited == count
+}
+
+#alloc fn test_map_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 60, max_bytes = 500, { mut tape, mut scratch =>
+        let mut map = Map[int, int].with_cap(mut scratch, 0)
+        map_matches_model(mut tape, mut scratch, &mut map)
+    })
+}
+
+#alloc fn test_btree_map_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 60, max_bytes = 500, { mut tape, mut scratch =>
+        let mut map = collections::BTreeMap[int, int].empty()
+        let matches = map_matches_model(mut tape, mut scratch, &mut map)
+        let mut last   = -1
+        let mut sorted = true
+        for key, _ in map {
+            if key <= last {
+                set sorted = false
+            }
+            set last = key
+        }
+        matches and sorted
+    })
+}
+
+#alloc fn test_secure_map_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 60, max_bytes = 500, { mut tape, mut scratch =>
+        let seed = mut tape.next_u64()
+        let mut map = collections::SecureMap[int, int].with_seed(mut scratch, 0, seed, 1)
+        map_matches_model(mut tape, mut scratch, &mut map)
+    })
+}
+
+struct Slotted { key: collections::SlotKey, value: ?int }
+
+// The model keeps every key ever made, so removed keys are tried again and again.
+fn slot_map_matches_model(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let mut map   = collections::SlotMap[int].with_cap(mut scratch, 0)
+    let mut model = Array[Slotted].with_cap(mut scratch, 64)
+    for step in 0..mut tape.pick(100) {
+        let command = mut tape.pick(16)
+        if command < 9 or model.is_empty() {
+            let key = mut map.insert(mut scratch, step)
+            mut model.push(mut scratch, Slotted(key = key, value = some(step)))
+        } else if command < 15 {
+            let mut entry = &mut model[mut tape.pick(model.len())]
+            if mut map.remove(entry.key) != entry.value then return false
+            set entry.value = none
+        } else {
+            mut map.clear()
+            for mut entry in &mut model { set entry.value = none }
+        }
+        let mut count = 0
+        for entry in model {
+            if map.get(entry.key) != entry.value or map.has(entry.key) != (entry.value != none) then return false
+            if entry.value != none {
+                set count += 1
+            }
+        }
+        if map.len() != count then return false
+    }
+    return true
+}
+
+#alloc fn test_slot_map_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 50, { mut tape, mut scratch => slot_map_matches_model(mut tape, mut scratch) })
+}
+
+fn deque_matches_model(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let mut queue = collections::Deque[int].with_cap(mut scratch, mut tape.pick(4))
+    let mut model = Array[int].with_cap(mut scratch, 64)
+    for step in 0..mut tape.pick(200) {
+        let command = mut tape.pick(5)
+        if command == {
+            0, 1 => {
+                mut queue.push_back(mut scratch, step)
+                mut model.push(mut scratch, step)
+            }
+            2 => {
+                mut queue.push_front(mut scratch, step)
+                mut model.insert_at(mut scratch, 0, step)
+            }
+            3 => {
+                let expected = if model.is_empty() then none else some(mut model.remove_at(0))
+                if mut queue.pop_front() != expected then return false
+            }
+            else => {
+                if mut queue.pop_back() != mut model.pop() then return false
+            }
+        }
+        if queue.len() != model.len() then return false
+    }
+    let mut at = 0
+    for value in queue {
+        if value != model[at] then return false
+        set at += 1
+    }
+    return at == model.len()
+}
+
+#alloc fn test_deque_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 100, { mut tape, mut scratch => deque_matches_model(mut tape, mut scratch) })
+}
+
+fn heap_matches_model(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool {
+    let mut queue = collections::BinaryHeap[int].with_cap(mut scratch, 0)
+    let mut model = Array[int].with_cap(mut scratch, 64)
+    for _ in 0..mut tape.pick(120) {
+        if mut tape.pick(8) < 5 {
+            let value = mut tape.pick(50)   // equal values are likely
+            mut queue.push(mut scratch, value)
+            mut model.push(mut scratch, value)
+        } else {
+            mut model.sort()
+            if mut queue.pop() != mut model.pop() then return false
+        }
+        if queue.len() != model.len() then return false
+    }
+    mut model.sort()
+    while not model.is_empty() {
+        if queue.peek() != model.last() or mut queue.pop() != mut model.pop() then return false
+    }
+    return queue.is_empty()
+}
+
+#alloc fn test_binary_heap_matches_a_model() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    check(&mut arena, trials = 100, { mut tape, mut scratch => heap_matches_model(mut tape, mut scratch) })
+}
+
+// ---- std/utf8 and std/bin ----
+
+#alloc fn test_utf8_decodes_what_it_encodes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, trials = 500, max_bytes = 8, { mut tape, mut scratch =>
+        let size    = 1 + mut tape.pick(4)
+        let point   = mut tape.code_point(size)
+        let text    = codec::to_str(mut scratch, point)
+        let first   = codec::decode(text, 0)
+        let last    = codec::decode_last(text, text.len())
+        let forward = first.code_point == point and first.size == size and text.len() == size
+        forward and last.code_point == point and last.size == size and codec::encoded_len(point) == some(size)
+    })
+}
+
+fn boundaries_hold(text: Str, offset: int) -> bool {
+    let floor = codec::floor_boundary(text, offset)
+    let ceil  = codec::ceil_boundary(text, offset)
+    let sound = codec::is_boundary(text, floor) and codec::is_boundary(text, ceil)
+    let close = floor <= offset and offset <= ceil and (ceil - floor <= codec::MAX_LEN)
+    let exact = (floor == ceil) == codec::is_boundary(text, offset)
+    return sound and close and exact and codec::valid(text.slice(0, floor)) and codec::valid(text.slice(ceil, text.len()))
+}
+
+#alloc fn test_utf8_boundaries() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        let text = mut tape.utf8(mut scratch, 30)
+        boundaries_hold(text, mut tape.pick(text.len() + 1))
+    })
+}
+
+#alloc fn test_utf8_walks_any_bytes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, { mut tape, mut scratch =>
+        let text = Str.from_bytes(mut tape.bytes(mut scratch, 30))
+        let mut offset = 0
+        let mut count  = 0
+        while offset < text.len() {
+            set offset += codec::decode(text, offset).size
+            set count  += 1
+        }
+        offset == text.len() and count == codec::count(text)
+    })
+}
+
+#alloc fn test_varints_round_trip() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, max_bytes = 32, { mut tape, mut scratch =>
+        let value  = (mut tape.next_u64()) >> (mut tape.pick(64))   // every length is likely
+        let signed = #cast(i64, mut tape.next_u64()) >> (mut tape.pick(64))
+        let mut out = Array[u8].with_cap(mut scratch, 20)
+        let split  = bin::append_uvarint(&mut out, mut scratch, value)
+        let rest   = bin::append_varint(&mut out, mut scratch, signed)
+        let first  = bin::uvarint(out, 0)
+        let second = bin::varint(out, split)
+        let sizes  = first.size == split and second.size == rest and split == bin::uvarint_len(value)
+        let short  = bin::uvarint(out.slice(0, split - 1), 0)
+        first.value == value and second.value == signed and sizes and short.size == 0
+    })
+}
+
+#alloc fn test_varints_survive_any_bytes() {
+    let mut arena = #alloc mem::Arena.create(mem::MB, name = "prop")
+    check(&mut arena, max_bytes = 16, { mut tape, mut scratch =>
+        let raw     = mut tape.bytes(mut scratch, 12)
+        let decoded = bin::uvarint(raw, 0)
+        (decoded.size <= raw.len()) and
+            (decoded.size >= -(bin::MAX_VARINT_LEN + 1)) and
+            (decoded.size <= 0 or bin::uvarint_len(decoded.value) <= decoded.size)
+    })
+}

@@ -9,7 +9,7 @@ struct Job { rounds: int, total: *thread::AtomicInt, entered: *thread::AtomicBoo
 fn work(job: Job) -> int {
     let first = if job.entered.swap(true) then 0 else 1
     for round in 0..job.rounds {
-        HITS.add(1)
+        let _ = HITS.add(1)
         // add by hand: retried until no other thread got in between
         let mut seen = job.total.load()
         while not job.total.compare_exchange(seen, seen + 2) { set seen = job.total.load() }

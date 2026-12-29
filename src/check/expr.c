@@ -1096,13 +1096,13 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		if (is_lit(a) && !is_lit(b)) { tb = check_operand(b, NONE); ta = check_operand(a, cmp_hint(tb)); }
 		else {
 			ta = check_operand(a, NONE);
-			if (op == T_EQEQ || op == T_NE) lint_eq_as_str(n, a);
+			if (op == T_EQEQ || op == T_NE) lint_eq_as_str(a, b);
 			/* a Str compares by itself, which also lets the right side be a ?Str */
 			if (op_overloadable(ta) && TK(ta) != TY_STR) {
 				enum HookKind fn = binary_hook(op);
 				if (std_impl(fn, ta) != NONE) {
 					TypeId t = bin_by_call(n, fn, exp);
-					if (op == T_EQEQ || op == T_NE) lint_eq_as_str(n, b);
+					if (op == T_EQEQ || op == T_NE) lint_eq_as_str(b, a);
 					return t;
 				}
 			}
@@ -1120,7 +1120,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		else { unify_compare = 1; t = unify_branches(a, ta, b, tb, NT(n)); unify_compare = 0; }
 		Type *ty = &types.v[t];
 		int eq = op == T_EQEQ || op == T_NE;
-		if (eq) lint_eq_as_str(n, b);
+		if (eq) lint_eq_as_str(b, a);
 		if (ty->kind == TY_BAD) {}
 		else if (type_is_num(t)) {}
 		else if (eq && none_cmp) {}
@@ -1300,6 +1300,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 					"cannot take &mut of %s: it is not let mut; declare it let mut", str_of(NA(in)));
 			else error_at(NT(n), made ? "read-only place" : "cannot take &mut of a read-only place");
 		}
+		/* the &mut of x[i] on a user type (C_USERIDX) writes an element */
+		else if (m && loops.n && n != lends_elements && !(node_cfl[n] & C_USERIDX))
+			check_source_change(in, CHANGE_LEND, NT(n));
 		if (NK(in) == N_IDENT && node_ref[in] != NONE && decls.v[node_ref[in]].kind == D_STATIC) {}
 		t = set_type(n, type_ptr(it, m));
 		break;
@@ -1402,9 +1405,12 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		u32 expr = NA(n), in = expr;
 		while (NK(in) == N_ALLOC) in = NA(in);
 		if (NK(in) != N_CALL && NK(in) != N_DOTCALL) { error_at(NT(n), "#unsafe marks a call to an extern"); t = check_expr(in, exp); break; }
+		u32 recv = (NF(n) & F_RECVMUT) ? NA(in) : NONE;
+		if (recv != NONE) NF(recv) |= F_UNSAFEFN;
 		in_unsafe = 1;
 		t = check_expr(expr, exp);
 		if (in_unsafe) { in_unsafe = 0; }
+		if (recv != NONE && NK(recv) == N_ADDR && (NF(recv) & F_UNSAFEFN)) { t = set_type(n, t); break; }
 		int is_forget = (node_cfl[in] & C_BUILTIN) && bi_is_marked((int)node_ref[in]);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) &&
 		(decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));

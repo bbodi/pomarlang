@@ -124,7 +124,7 @@ fn test_blend_oklab() {
     let mut memory   = mut arena.allocator()
     let own terminal = Terminal.headless(&mut memory, 4, 1)
     let mut frame    = Frame(&mut memory, &mut terminal)
-    put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 200, 200)).bg(rgb(0, 0, 0)))
+    let _ = put(&mut frame, 0, 0, "ab", style = Style().fg(rgb(200, 200, 200)).bg(rgb(0, 0, 0)))
     tint_cell(&mut frame, 0, 0, rgb(255, 255, 255), fg = rgb(0, 0, 0), alpha = 1.0)
     tint_cell(&mut frame, 1, 0, rgb(100, 100, 100), alpha = 0.5)
     let first = cell(&frame, 0, 0) orelse panic("no cell")
@@ -147,7 +147,7 @@ fn test_blend_oklab() {
     let own terminal = Terminal.headless(&mut memory, 4, 2)
     let mut frame    = Frame(&mut memory, &mut terminal)
     fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 0)))
-    put(&mut frame, 0, 0, "xyz")
+    let _ = put(&mut frame, 0, 0, "xyz")
     tint_subcell(&mut frame, 0.75, 0.0, rgb(200, 200, 200))
     let left  = cell(&frame, 0, 0) orelse panic("no cell")
     let right = cell(&frame, 1, 0) orelse panic("no cell")
@@ -190,7 +190,7 @@ fn test_blend_oklab() {
     // the first draw puts it at its target, at rest
     let mut first = Frame(&mut memory, &mut terminal)
     fill(&mut first, paper, Style().bg(background))
-    put(&mut first, 0, 0, "hello world")
+    let _ = put(&mut first, 0, 0, "hello world")
     animated_cursor(&mut first, paper, 0, 0, &mut cursor)
     assert(not animating(&first))
     let resting = cell(&first, 0, 0) orelse panic("no cell")
@@ -202,8 +202,8 @@ fn test_blend_oklab() {
     loop {
         let mut frame = Frame(&mut memory, &mut terminal)
         fill(&mut frame, paper, Style().bg(background))
-        put(&mut frame, 0, 0, "hello world")
-        put(&mut frame, 0, 2, "status")
+        let _ = put(&mut frame, 0, 0, "hello world")
+        let _ = put(&mut frame, 0, 2, "status")
         animated_cursor(&mut frame, paper, 30, 0, &mut cursor)
         // nothing lands outside the rect
         assert((cell(&frame, 0, 2) orelse panic("no cell")).style.bg == RESET)
@@ -240,14 +240,14 @@ fn test_blend_oklab() {
     use_colors(&mut terminal, Colors.Mono)
     let mut soft  = AnimatedCursor()
     let mut frame = Frame(&mut memory, &mut terminal)
-    put(&mut frame, 0, 0, "abc")
+    let _ = put(&mut frame, 0, 0, "abc")
     animated_cursor(&mut frame, frame.area, 1, 0, &mut soft)
     let held = cell(&frame, 1, 0) orelse panic("no cell")
     assert((held.code_point == c'b') and held.style.attrs.has(Attr.Reverse))
     // resting with hide_native false: the terminal's cursor, no block
     let mut native = AnimatedCursor()
     let mut second = Frame(&mut memory, &mut terminal)
-    put(&mut second, 0, 0, "abc")
+    let _ = put(&mut second, 0, 0, "abc")
     cursor(&mut second, 2, 0)
     animated_cursor(&mut second, second.area, 2, 0, &mut native, hide_native = false)
     assert(caret(&second) != none)
@@ -285,7 +285,7 @@ fn test_blend_oklab() {
         let decor = Style().linked(&mut frame, "https://example.org").underline(
             kind = UnderlineStyle.Curly,
         ).underline_color(RED)
-        put(&mut frame, 0, 0, "x", style = decor)
+        let _ = put(&mut frame, 0, 0, "x", style = decor)
         let mut cursor = AnimatedCursor()
         animated_cursor(&mut frame, frame.area, 0, 0, &mut cursor)
         let held = cell(&frame, 0, 0) orelse panic("missing cell")
@@ -303,8 +303,8 @@ fn test_blend_oklab() {
     let mut frame    = Frame(&mut memory, &mut terminal)
     let paper = rgb(0, 0, 0)
     let style = Style().bg(paper)
-    put(&mut frame, 1, 0, "界", style = style)
-    put(&mut frame, 1, 1, "👩‍💻", style = style)
+    let _ = put(&mut frame, 1, 0, "界", style = style)
+    let _ = put(&mut frame, 1, 1, "👩‍💻", style = style)
     let mut cursor = AnimatedCursor()
     mut cursor.remember(2.0, 0.0, 0.0)
     clipped(&mut frame, Rect(x = 2, y = 0, w = 3, h = 3), {
@@ -314,7 +314,7 @@ fn test_blend_oklab() {
     draw_trail(&mut frame, &cursor, 2.0, 2.0, CURSOR_COLOR)
     assert((cell(&frame, 1, 0) orelse panic("wide cell")).style.bg != paper)
     assert((cell(&frame, 1, 1) orelse panic("wide cluster")).style.bg != paper)
-    put(&mut frame, 1, 0, "界", style = style)
+    let _ = put(&mut frame, 1, 0, "界", style = style)
     tint_subcell(&mut frame, 1.5, 0.0, CURSOR_COLOR, alpha = 0.4)
     assert((cell(&frame, 1, 0) orelse panic("wide cell")).style.bg == blend_oklab(paper, CURSOR_COLOR, 0.4))
     use_colors(&mut terminal, Colors.Mono)
@@ -334,7 +334,7 @@ fn test_blend_oklab() {
     set frame.time = 0.04
     for row in 0..2 {
         fill(&mut frame, Rect(x = 0, y = row, w = 7, h = 1), Style().bg(rgb(0, 0, 0)))
-        put(&mut frame, 2, row, "X")
+        let _ = put(&mut frame, 2, row, "X")
         let mut cursor = AnimatedCursor()
         if row == 0 {
             mut cursor.remember(1.0, f64(row), 0.0)

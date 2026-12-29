@@ -40,7 +40,7 @@ fn text_at(allocator: *mut mem::Allocator, line: int, col: int) -> Str {
 
 fn add(allocator: *mut mem::Allocator, list: *mut Array[Str], x: Str) {
     if list.len() == list.cap() {
-        mut list.grow(mut allocator, max(8, list.cap() * 2))
+        mut list.ensure_cap(mut allocator, max(8, list.cap() * 2))
     }
     mut list.push(mut allocator, x)
 }
@@ -549,7 +549,7 @@ fn wanted_errors(allocator: *mut mem::Allocator, text: Str) -> Array[Str] {
         uri,
         "\"}}}",
     )
-    lsp::handle(&mut memory, mut documents, mut server, close)
+    let _ = lsp::handle(&mut memory, mut documents, mut server, close)
     mut file_arena.free_all()
 }
 
@@ -573,7 +573,7 @@ fn wanted_errors(allocator: *mut mem::Allocator, text: Str) -> Array[Str] {
         root,
         "\"}}",
     )
-    lsp::handle(&mut session, &mut documents, &mut server, hello)
+    let _ = lsp::handle(&mut session, &mut documents, &mut server, hello)
     let words = pomarc::words(&mut session)
     for file in os::args() {
         #alloc check_file(&mut file_arena, &mut name_arena, &mut documents, &mut server, root, file, words)

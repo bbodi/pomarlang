@@ -13,6 +13,8 @@ make                                  # builds build/pomar, build/rt.o and build
 ./build/pomar check .                 # check the whole project: every program, every module, the _test files;
                                       # folders named testdata or starting with . or _ are skipped, as in go
 ./build/pomar check . --watch         # check again on every save
+./build/pomar check . --fix           # rewrite what a warning has one safe answer for, then check
+./build/pomar audit .                 # list externs, FFI directives, #unsafe, #alloc and known C heap calls (--json, --include-std)
 ./build/pomar test .                  # run the tests: every module with a _test file (see Testing)
 ./build/pomar test file.pmr --run name -v   # one module's tests, those whose name has "name", with output
                                       # on a terminal, phase timings go to stderr; --time forces them, --quiet hides them
@@ -37,30 +39,23 @@ make                                  # builds build/pomar, build/rt.o and build
 ```
 
 `--target` takes linux-x64, linux-arm64, macos-x64, macos-arm64, windows-x64, android-arm64 and android-x64 (doc/android.md) too.
-tinygen writes the objects for that machine, and `zig cc` (on PATH) compiles the
-runtime and the `#c_source` files and links, so no SDK is needed for programs that
-only use libc. The runtime is compiled once per target and cached in `~/.cache/pomar`.
-`#library` names and `only =` follow the target. A library other than libc has to
-exist for the target, and `--cc=name` replaces zig with your own cross compiler.
-The target that is this machine builds as if `--target` were not given.
-Windows programs use MinGW's C library (zig's UCRT), take their arguments and paths as UTF-8,
-and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
-(`QEMU_LD_PREFIX`).
+tinygen writes the objects for that machine, and `zig cc` (on PATH) compiles the runtime and `#c_source` files and links,
+so no SDK is needed for programs that only use libc. The runtime is compiled once per target and cached in `~/.cache/pomar`.
+`#library` names and `only =` follow the target; any library other than libc must exist for the target, and `--cc=name`
+replaces zig with your own cross compiler. Naming this machine builds as if `--target` were not given.
+Windows programs use MinGW's C library (zig's UCRT), take arguments and paths as UTF-8, and write `\n` as is. A glibc arm64
+program needs an aarch64 sysroot under qemu (`QEMU_LD_PREFIX`).
 
 ## Names and lines
 
 - `CamelCase` is a type or a variant. `snake_case` is a value, function, field
   or module. A name with no lowercase letter and at least two capital letters is a value, for constants (`MAX`, `KEY_F1`, `GL_TRIANGLES`). Digits and underscores do not count as letters, so `T`, `F1`, `V2`, `A4` are type names (type parameters, variants).
 - Use descriptive names for fields, globals, public parameters and locals in functions over 20 statements. In those places the compiler warns about names of one or two letters, with exceptions for coordinates, units, common abbreviations such as `dt uv ip tx rx`, and indexed names such as `p0 v1 a2`. A trailing underscore draws a warning even in a short function. Extern bindings keep C’s spellings.
-- Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
-  `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
-  `Array[T]`, `Slice[T]`, `Map[K, V]`, `Maybe[T]` (written `?T` for short), `T | E`
-  (a value or an error), `*fn(T) -> R` (the address of a function), `Nothing`, `Never`.
-- A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. A line that starts
-  with `.name` (a chain, one call a line) or `then` (after a long `if`) continues the one
-  above; break binary operators at the end of the previous line. Effectless expression
-  statements (`- b`, `& x`, `a == b`, bare values) are errors; use `let _ = expr` to discard
-  one explicitly. `;` also separates statements.
+- Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types:
+  `Str`, `String`, `Array[T]`, `Slice[T]`, `Map[K, V]`, `Maybe[T]` (written `?T`), `T | E` (a value or an error), `*fn(T) -> R`, `Nothing`, `Never`.
+- A newline ends a statement; inside `( )` and `[ ]` newlines are spaces. A line starting with `.name` (a chain, one call a line)
+  or `then` (after a long `if`) continues the one above; break binary operators at the end of the previous line. A statement that
+  leaves a value unused (`f(x)` returning `int`, `xs.pop()`, `- b`, `a == b`) is an error: bind it, or write `let _ = expr` to discard it. `;` also separates statements.
 - `//` comments only.
 - `"hello ${name}, ${n + 1} left"` is an interpolated `#text` template for `println`, `fmt`, `assert`, `panic` and `#text`
   parameters (`log::warn("retry ${i}")`); to keep a `String`, pass it to `fmt(mut allocator, "...")`. Only `${` is special; `\${` writes it.
@@ -112,14 +107,10 @@ parameter nothing reads (`_` or a name starting with `_` marks one unused on pur
   fold into one constant that takes the type of what it meets (a `u8` with a char literal and no context, as `c'h'` alone), and must fit: `2.0 * pow(x, 0.5)`,
   `x + (if c then 1.0 else 0.0)` and `[-1.0, x]` stay `f32` for `x: f32`. Lossless widening is implicit (`u8` to
   `int`, any int to `f64`, `f32` to `f64`); everything else is written out.
-- `+ - *` on integers panic on overflow, in `--release` too; only
-  `--unchecked` makes them wrap. Hashes and random generators wrap on purpose with
-  `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul`, in every build.
-  Division by zero always panics.
-- Lossy conversions:
-  `u8(x)` converts and panics when `x` does not fit (truncates with `--unchecked`);
-  `#cast(u8, x)` keeps the low bits on purpose, in every build (hashes,
-  fixed-point maths); `#bitcast(f32, x)` reinterprets the bits.
+- `+ - *` on integers panic on overflow, in `--release` too; only `--unchecked` makes them wrap. Hashes and random
+  generators wrap on purpose with `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul` in every build. Division by zero always panics.
+- Lossy conversions: `u8(x)` converts and panics when `x` does not fit (truncates with `--unchecked`); `#cast(u8, x)` keeps
+  the low bits on purpose in every build (hashes, fixed-point maths); `#bitcast(f32, x)` reinterprets the bits.
 
 ## Bindings and mutation
 
@@ -134,22 +125,18 @@ let TABLE = [seven(), 8]  // a compile-time constant: a call is fine when the co
 #unsafe let mut hits = 0  // a global that changes; every write says so: #unsafe set hits += 1
 ```
 
-A global `let` is read-only like any `let`. One that changes is `#unsafe let mut`, and each write
-to it is marked too: `#unsafe set hits += 1`, `push(#unsafe &mut log, mut allocator, x)`, `#unsafe mut log.push(mut allocator, x)`. Reads need no mark, and a `*mut` kept in a global reads as a `*T`; `*(#unsafe &mut pool)` reads it as the `*mut` it is. So a
-call with no `&mut` or `mut` changes nothing, globals included, and `grep -n "#unsafe set\|#unsafe &mut\|#unsafe mut"` lists
-every global write (a bare `#unsafe` also finds the C calls). Prefer state in a struct passed by `*mut`;
-the mark is for what has no other home.
+A global `let` is read-only like any `let`. One that changes is `#unsafe let mut`, and each write to it is marked too:
+`#unsafe set hits += 1`, `push(#unsafe &mut log, mut allocator, x)`, `#unsafe mut log.push(mut allocator, x)`. Reads need no mark, and a `*mut` kept in a global reads as a `*T`; `*(#unsafe &mut pool)` reads it as the `*mut` it is. So a call with no `&mut` or `mut` changes nothing, globals included, and `grep -n "#unsafe set\|#unsafe &mut\|#unsafe mut"` lists every global write (a bare `#unsafe` also finds the C calls). Prefer state in a struct passed by `*mut`; the mark is for what has no other home.
 
 A global is a compile-time constant, data in the program: no code runs before `main`. Its initializer is made of
 literals, other `let` globals, operators, casts, struct, enum and list literals, and calls of functions that only
 `let`, `if` and `return` over those. Anything else is an error, and so is a module-level `let _ = expr`. What needs
 an allocator or the OS starts empty (`[]`, `none`, `""`) and is set in `main`.
 
-Parameters are read-only. A `*mut T` parameter lets the function write through
-it. A `mut` parameter is the function's own writable copy of a plain value: `fn render(mut b: Band)`,
-called `render(mut b)` when the copy contains a writable pointer or slice. A fresh value can be passed directly. An `own` parameter takes an own value, writable too, and the caller hands it
-over with `own`: `close(own f)`. A builder step
-that takes `mut d: Div` and returns `Div` chains plainly: `div::div(mut c).column().p(16.0)`.
+Parameters are read-only. A `*mut T` parameter lets the function write through it. A `mut` parameter is the function's own
+writable copy of a plain value (`fn render(mut b: Band)`), called `render(mut b)` when the copy contains a writable pointer
+or slice; a fresh value passes directly. An `own` parameter takes an own value, writable too, handed over with `own` (`close(own f)`).
+A builder step taking `mut d: Div` and returning `Div` chains plainly: `div::div(mut c).column().p(16.0)`.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `for mut row in rows` over an `Array[*mut Row]`, `{ mut a => ... }`.
@@ -164,9 +151,8 @@ fn greet(allocator: *mut mem::Allocator, name: Str, greeting: Str = "hi") -> Str
 greet(mut allocator, "bob")  greet(mut allocator, "bob", greeting = "hello")   // a parameter with a default is passed by name only
 ```
 
-A variable or parameter may share a function's name until that function is called where it is in scope: then the
-error is at the variable (`word hides the function word, which line 7 calls`). `let total = total(xs)` is fine, the
-call comes first.
+A variable or parameter may share a function's name until that function is called in scope: then the error is at the
+variable (`word hides the function word, which line 7 calls`). `let total = total(xs)` is fine: the call comes first.
 
 ## Pointers and call-site marks
 
@@ -187,10 +173,9 @@ Box[Ship].of(8)      // constructor call: fn Box.of in the type's module, result
 
 Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array[T]` or `[]T`.
 
-Prefer the dot-call when a call has a receiver. Write `mut r.pending.clear()`, not `clear(&mut r.pending)`;
-`buf.len()`, not `len(buf)`. The value acted on comes first and the `mut` sits in front of it, so a line reads
-left to right: what, then what happens to it. The plain form is for functions without a natural receiver,
-`area(2, 3)`, `fmt(mut allocator, ...)`.
+Prefer the dot-call when a call has a receiver: write `mut r.pending.clear()`, not `clear(&mut r.pending)`, and `buf.len()`,
+not `len(buf)`. The value acted on comes first with `mut` in front, reading left to right: what, then what happens to it.
+The plain form is for functions without a natural receiver: `area(2, 3)`, `fmt(mut allocator, ...)`.
 
 Functions of a module share a name when their first parameters are of different named types: `destroy(ui: *mut Ctx)`
 and `destroy(app: *mut App)`. The receiver picks, `mut app.destroy()`, or the first argument of a plain call,
@@ -283,16 +268,14 @@ let CELLS = SIZE * SIZE       // a constant made of constants is one too
 struct Board { cells: [CELLS]int }
 ```
 
-No allocation, no `==`, no own elements. Element indexes past `N` panic, in
-`--release` too; a constant one is a compile error.
+No allocation, no `==`, no own elements. Element indexes past `N` panic in `--release` too; a constant one is a compile error.
 
 A bare `[x, y]` of runtime values already is a `[N]T`, and a list takes the `[N]T` or `[]T` its place asks for. So
 `[N]T[...]` is only for a place that asks for nothing: to pin the element type (`[3]u8[1, 2, 3]`), or to get a fixed
 array where a list of constants would be a read-only `Array`. Where a type is wanted the check warns: drop the `[N]T`.
 
-In `[N]T[a, b]` the `[` after the element type holds type arguments only when the literal's own `[` or `(` follows
-its `]`: `[3]Pair[int, Str](fill = x)` and `[2]Pair[int, Str][p, q]` are arrays of `Pair[int, Str]`, `[3]int[1, 2, 3]` is
-three ints.
+In `[N]T[a, b]` the `[` after the element type holds type arguments only when the literal's own `[` or `(` follows its `]`:
+`[3]Pair[int, Str](fill = x)` and `[2]Pair[int, Str][p, q]` are arrays of `Pair[int, Str]`, `[3]int[1, 2, 3]` is three ints.
 
 ## Generics
 
@@ -367,7 +350,7 @@ fn run(assets: *mut mem::Allocator, frame_arena: *mut mem::Arena) {
     let title = fmt(mut assets, "Application")
     let mut scores = Array[int].with_cap(mut assets, 100)
     mut scores.push(mut assets, 1)            // grows through assets when full: twice the capacity
-    mut scores.grow(mut assets, 200)          // explicit resize within assets
+    mut scores.ensure_cap(mut assets, 200)    // room for at least 200, within assets
     if not mut scores.try_push(2) { }         // never allocates: false when full
     let own before = mut frame_arena.temp_begin()
     let status = fmt(&mut frame, "${title}: ${scores.len()}")
@@ -381,9 +364,9 @@ An `#alloc fn` requires `#alloc` at every call and an `#alloc` caller. Function 
 
 `mem::Allocator` contains a handler and state. An arena or a heap is not one: `mut a.allocator()` makes its Allocator, which points at it, so keep the arena where it is while that Allocator is in use. Pass `&mut frame` for a local Allocator, `mut allocator` for a pointer. The handler is a plain function, so it cannot grow the process's memory. `mem::Arena` bumps within its cap; free it with `free_all` at cycle boundaries. An own `mem::Temp` from `temp_begin` must end with `mem::temp_end(own t)` or `mem::temp_keep(own t)` on every path. Results that survive a rewind need a different allocator.
 
-`heap::Heap` (`heap::Heap.create`) supports individual release for data with independent lifetimes. Make it during setup and pass its Allocator to allocating calls. `xs.free(mut allocator)` releases the one buffer of an Array, a String or a Str, and the tables of a Map: there is no deep free, so free what the elements hold first. An arena ignores individual frees; in a debug build the freed bytes of an Array or a Map die there, so a pointer kept into them traps. Containers do not remember an allocator: pass their allocator to `push`, `insert_at`, `put`, `push_str`, `grow` and `free`.
+`heap::Heap` (`heap::Heap.create`) supports individual release for data with independent lifetimes. Make it during setup and pass its Allocator to allocating calls. `xs.free(mut allocator)` releases the one buffer of an Array, a String or a Str, and the tables of a Map: there is no deep free, so free what the elements hold first. An arena ignores individual frees; in a debug build the freed bytes of an Array or a Map die there, so a pointer kept into them traps. Containers do not remember an allocator: pass their allocator to `push`, `insert_at`, `put`, `fetch_put`, `push_str`, `ensure_cap` and `free`.
 
-`push`, `insert_at`, `push_str` and `put(mut allocator, k, v)` grow a full Array, String or Map through the allocator they take, to twice its capacity; `try_push`, `try_insert_at`, `try_push_str` and `try_put` never allocate and give false when full. A Map's `set m[k] = v` panics when a new key finds it full. Constant list literals are static data, in no allocator; clone them into an arena or a heap before mutation, and a `let mut` over one, global or local, is a check error. A write that still reaches one, through a struct field or a call result, changes static data: a later use of the same list can read the new value. `[]` is not one: it is the empty Array with no buffer, so `let mut xs: Array[int] = []` starts a local, a field or a global that is pushed to or assigned later. A run-time list literal is a fixed `[N]T` value; a global that changes in place is one too, `#unsafe let mut G = [3]int(fill = 0)`, written as `#unsafe set G[i] = x` or through `#unsafe &mut G[i]`. `clone(mut allocator, value)` makes a deep copy.
+`push`, `insert_at`, `push_str`, `put(mut allocator, k, v)` and `fetch_put` grow a full Array, String or Map through the allocator they take, to twice its capacity; `try_push`, `try_insert_at`, `try_push_str` and `try_put` never allocate and give false when full. A Map's `set m[k] = v` panics when a new key finds it full. Constant list literals are static data, in no allocator; clone them into an arena or a heap before mutation, and a `let mut` over one, global or local, is a check error. A write that still reaches one, through a struct field or a call result, changes static data: a later use of the same list can read the new value. `[]` is not one: it is the empty Array with no buffer, so `let mut xs: Array[int] = []` starts a local, a field or a global that is pushed to or assigned later. A run-time list literal is a fixed `[N]T` value; a global that changes in place is one too, `#unsafe let mut G = [3]int(fill = 0)`, written as `#unsafe set G[i] = x` or through `#unsafe &mut G[i]`. `clone(mut allocator, value)` makes a deep copy.
 
 Interpolation streams directly to output and `#text` parameters. A stored String needs `fmt(mut allocator, "hello ${name}")`. `panic` and `assert` work with every arena full. `#text` parameters make a function inline and can only be forwarded to text consumers, never stored or returned.
 
@@ -407,9 +390,9 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array[T], allocato
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get last swap_remove insert_at remove_at resize`, `mut a.grow(mut allocator, cap)`, `mut a.try_push(x)` (never allocates; `push_str`/`try_push_str` on a String), `a.free(mut allocator)`, `a.slice(i, j)` (a `Slice[T]`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op::cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index_of sum min_of max_of reverse` and the `_where` forms, `stable_sort`; `xs.iter()`, `m.keys()`, `m.values()` are iterators (std/iterator: `skip take each_indexed count find position nth any all contains into_array map_into_array map_indexed_into_array into_map_by`), `mut xs.extend(mut allocator, src)` appends anything with an `iterator::iter`: `&ys`, `m.values()` (see doc/std.md) |
+| Containers | `push pop len cap clear get last swap_remove insert_at remove_at resize`, `mut a.ensure_cap(mut allocator, cap)` (never shrinks), `mut a.try_push(x)` (never allocates; `push_str`/`try_push_str` on a String), `a.free(mut allocator)`, `a.slice(i, j)` (a `Slice[T]`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op::cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index_of sum min_of max_of reverse` and the `_where` forms, `stable_sort`; `xs.iter()`, `m.keys()`, `m.values()` are iterators (std/iterator: `skip take each_indexed count find position nth any all contains into_array map_into_array map_indexed_into_array into_map_by`), `mut xs.extend(mut allocator, src)` appends anything with an `iterator::iter`: `&ys`, `m.values()` (see doc/std.md) |
 |---|---|
-| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `mut m.put(mut allocator, k, v) -> ?V` (grows), `mut m.try_put(k, v) -> bool`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in consume(own m)` empties, `for k, v in free(own m, mut allocator)` empties and gives the tables back; a plain Map's `m.free(mut allocator)` is a call |
+| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `mut m.put(mut allocator, k, v)` (grows), `mut m.fetch_put(mut allocator, k, v) -> ?V` (grows, gives the value it replaced), `mut m.try_put(k, v) -> bool`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `mut m.fetch_put(mut allocator, k, own v)` stores and gives the old value to consume (`put` and `try_put` take plain values only), `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in consume(own m)` empties, `for k, v in free(own m, mut allocator)` empties and gives the tables back; a plain Map's `m.free(mut allocator)` is a call |
 | Strings | on `Str`, no import: `trim starts_with ends_with index_of contains count_matches split_once split lines split_whitespace join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte_at`, `s.split_collect(mut allocator, sep)`, `s.lines_collect(mut allocator)`, `s.split_whitespace_collect(mut allocator)` give Arrays of views, `s.split_iter(sep)` and `s.lines_iter()` start iterator chains, `is_digit(b)` and friends on a `u8`; `equal as_str as_bytes push_str`, in place on a `mut` String `splice insert_str remove_range truncate` (UTF-8 boundaries checked); `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `Fixed.from(x, 3)` sets float digits, `Hex.from(n)` prints hex; a struct prints through its module's `core::fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; an error set prints the error it holds, through that error's `core::fmt`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Debugging | `#dump e` prints `e` and its parts to stderr as a failing `assert` does, and has `e`'s value: `let y = #dump x * 2`, `if #dump a > b {`, `f(#dump own c)`, one word to add and to remove; `#debugger` stops in a debugger at that line, starting gdb or lldb on the program when none is attached ([errors §7](spec/errors.md)) |
@@ -463,9 +446,8 @@ for i, s in ships { }                                 // op::each, s is a *Ship
 for i, mut s in &mut ships { set s.hp += 1 }          // s is a *mut Ship
 ```
 
-Like `op::add`, they are found in the module that declares the type, or in the current
-module when it takes the type. `Array`, `Map` and `Str` index as before. `let mut` and `*mut` decide
-what may be written, as everywhere.
+Like `op::add`, they are found in the module that declares the type, or in the current module when it takes the type.
+`Array`, `Map` and `Str` index as before; `let mut` and `*mut` decide what may be written, as everywhere.
 
 ## Str
 
@@ -511,8 +493,7 @@ elements takes `[]T`, one that writes elements takes `[]mut T`, only `push pop c
 the like take `*mut Array[T]`, and `cap` stays on `*Array[T]`. A `String` is passed by value where it is only read.
 `*Map[K, V]` stays, and so does `*Array[T]` in a generic function that must also work for own elements: a by-value
 `Array[own File]` or `Map[Str, own File]` would be consumed by the call, and a slice of own elements does not exist.
-No container has a function that hands out a pointer to an element, on purpose: `&a[i]` and `&mut a[i]` are that,
-so there is nothing to look up.
+Use `&a[i]` or `&mut a[i]` for a pointer to an element.
 
 ## Slices
 
@@ -554,6 +535,7 @@ let picked: []Str = if deep then [root, "a"] else [root]   // arms of different 
   `[2]Str` in the frame), cannot be returned, stored longer than the function or held by a global `[]T`; a list of constants is data that lasts. A slice of
   arena memory must remain alive until the last use; debug builds check recorded pointers when the memory is freed. `Slice[T]` prints like `Array`: `[1, 2]`.
 - Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `clone` gives an `Array`.
+- `#unsafe xs.unchecked()` gives an `UncheckedSlice` (`#unsafe mut xs.unchecked()` for writes); debug checks bounds, `--release` omits them, so keep indexes in range.
 
 ## Loops and blocks
 
@@ -592,6 +574,9 @@ twice({ set n += 1 })                          // no parameters, no =>
 `*mut` parameter: `set row.hp = 1` and `heal(mut row)` write the row, `set row = other` is an error, since that write
 would be lost. An element type with no `*mut` in it is the error `for mut needs &mut a`. To store another pointer in
 the array, take the cell: `for mut slot in &mut rows { set *slot = other }`.
+
+The body of a `for` cannot change the container it iterates (`push`, `remove`, a `set` of it, `set m[k] = v`): collect
+the changes and make them after the loop. Its elements stay writable.
 
 Ranges count upward. Descending literal bounds are an error; dynamic bounds with start greater than
 end produce no iterations. For counting down, use `let mut i = 3; while i > 0 { set i -= 1 }`.
@@ -688,8 +673,7 @@ log::set_time(false)                               // no time: output that must 
 let _ = log::to_file("app.log")                    // best effort: append there if opening the file succeeds
 ```
 
-Lines from threads that log at once never mix, on stderr or in the file (up to 4KB a line). The file is opened
-for every line, so a crash loses nothing.
+Lines from threads that log at once never mix, on stderr or in the file (up to 4KB a line); the file opens per line so a crash loses nothing.
 
 ## Testing
 
@@ -712,17 +696,14 @@ fn test_blank() {                     // in words_test.pmr, for module words
   tests of every module that imports `editor`. Only the named modules' tests run; std and vendor never read theirs.
 - `foo_unix_test.pmr` and `foo_linux_test.pmr` (OS before `_test`) are read only on those OSes. Normal builds never
   read `_test` files, and `import "foo_test"` is an error.
-- A `_test.pmr` with no module beside it (`tests/rename_test.pmr`) is a test-only module: black-box tests, like
-  Go's `package foo_test`. Nothing can import it, so it may import any module of the program, and it gets their
-  `pub` test helpers.
-- Several paths are each built and run on their own, one binary a path, with one summary at the end; a path that does
-  not build counts as `did not build`.
-- Flags: `--run substr` (a name is `module.test_x`, shown without its module unless two modules share it), `-v`,
-  `--list`, and the build flags (`--release`; `--target wasm` runs each test under node, other `--target`s under qemu
-  or wine like `pomar run`).
+- A `_test.pmr` with no module beside it (`tests/rename_test.pmr`) is a test-only module (like Go's `package foo_test`):
+  nothing can import it, so it may import any module of the program and gets their `pub` test helpers.
+- Several paths are each built and run on their own (one binary per path, one summary at the end; build failures count as `did not build`).
+- Flags: `--run substr` (names are `module.test_x`, shown without module unless two share it), `--failed` (only what failed
+  last time on this path), `--slowest N` (the N slowest after the summary), `-v`, `--list`, and build flags (`--release`;
+  `--target wasm` runs each test under node, other `--target`s under qemu or wine like `pomar run`).
 
-Each test prints `run test_x`, then `ok` or `FAIL test_x (0.00s)` with its output, then `N passed, M failed`; exit 1 on
-any failure.
+Each test prints `run test_x`, then `ok` or `FAIL test_x (0.00s)` with its output, then `N passed, M failed` (exit 1 on any failure).
 
 ## Standard library and vendor
 
@@ -735,11 +716,14 @@ walks each module with its idioms, the part the signatures cannot show.
 | `std/mem`, `std/op` | the Allocator, arenas and allocation; the operator, equality, ordering and `for` hooks. Both need no import: `mem::`, `op::` |
 | `std/heap` | a bounded TLSF heap for data freed one by one; pair it with arenas (see Memory) |
 | `std/iterator` | `Iter[S, T]` over a cursor, with Rust-style adapters and terminals; `xs.iter()`, `m.values()` give one |
-| `std/collections` | `Set`, `Deque`, `BinaryHeap` and `BitSet[E]`, a set of enum flags in one unsigned integer |
+| `std/collections` | `Set`, `Deque`, `BinaryHeap`, `BitSet[E]` of enum flags; `BTreeMap` (sorted), `SecureMap` (untrusted keys), `SlotMap` (stable keys) |
+| `std/prop` | property tests: `prop::check` runs a body on generated input, shrinks a failure and prints a `prop::replay` tape |
 | `std/utf8`, `std/unicode` | the encoding, strict as Go's; categories, simple case mapping, grapheme clusters |
 | `std/regex` | RE2 syntax plus lookahead and back-references, leftmost-first, byte offsets; a backtracker: past `regex::MAX_STEPS` it counts as no match |
-| `std/json` | strict RFC 8259: a `Value` tree, a `Writer` that nests with blocks, `encode`/`decode` through `json::to_json`/`json::from_json` |
-| `std/base64` | RFC 4648 with padding, strict when decoding |
+| `std/json` | strict RFC 8259: a `Value` tree, a `Writer` that nests with blocks, a `Reader` that pulls values, `encode`/`decode` through `json::to_json`/`json::from_json` |
+| `std/toml` | TOML 1.0, `Doc.parse`, dotted paths and a line-by-line `Writer` |
+| `std/base64`, `std/enc` | standard and URL-safe Base64 with or without padding, and hex |
+| `std/crypto`, `std/hash` | SHA-256, HMAC-SHA256 and ChaCha20 in `crypto`. CRC-32C, FNV-1a, wyhash and SipHash in `hash` |
 | `std/gzip` | gzip, zlib and raw DEFLATE streams, CRC32 and Adler32, after Go's; pure pomar |
 | `std/bin` | numbers in bytes, le and be, varints; no allocation |
 | `std/time` | the monotonic clock as `Instant` and `Duration`, the wall clock, `Date` arithmetic |
@@ -759,14 +743,12 @@ walks each module with its idioms, the part the signatures cannot show.
 
 ## The browser
 
-`--target web` compiles as `--target wasm` and writes a folder: `name.wasm`, `pomar.js` (the
-runtime), `libs.js`, and `index.html`, a full-window canvas. Serve the folder over http (a
-`file://` page cannot fetch the wasm). `println` goes to the console a line at a time, a panic or
-a nonzero exit also shows its message on the page, and `os::args()` is the URL's query split at
-`&` (`?level=2&fast` is `["level=2", "fast"]`). `std/os` files are an in-memory map: `--preload
-p` (a file or a folder, repeatable, a path inside the current folder) is copied into the output
-and fetched before `main`, so `os::read_file(mut allocator, "data/map.txt")` stays synchronous; `write_file`
-writes into the map.
+`--target web` compiles as `--target wasm` and writes a folder: `name.wasm`, `pomar.js` (the runtime), `libs.js`, and
+`index.html`, a full-window canvas. Serve the folder over http (a `file://` page cannot fetch the wasm). `println` goes
+to the console a line at a time, a panic or nonzero exit also shows its message on the page, and `os::args()` is the URL's
+query split at `&` (`?level=2&fast` is `["level=2", "fast"]`). `std/os` files are an in-memory map: `--preload p` (a file
+or folder, repeatable, inside the current folder) is copied into the output and fetched before `main`, so
+`os::read_file(mut allocator, "data/map.txt")` stays synchronous and `write_file` writes into the map.
 
 A browser must not block, so a program that animates hands its frame function to `std/web`:
 
@@ -788,35 +770,24 @@ fn frame(g: *mut Game, allocator: *mut mem::Allocator, dt: f64) -> bool {  // dt
 }
 ```
 
-- `#alloc web::run(&mut state, &mut frame_arena, frame)` takes the state, frame arena and a `*#alloc fn(*mut S, *mut mem::Allocator, f64) -> bool`, a name or any
-  value of the type (a plain function fits too), and hands the state to every frame. In a browser it
-  returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
-  false. Natively and under `--target wasm` it loops right there, back to back, and returns.
+- `#alloc web::run(&mut state, &mut frame_arena, frame)` takes the state, frame arena and a `*#alloc fn(*mut S, *mut mem::Allocator, f64) -> bool`
+  (a plain function fits too), passing the state to every frame. In a browser it returns to the page, which calls `frame` on
+  each `requestAnimationFrame` until it returns false. Natively and under `--target wasm` it loops back to back and returns.
 - `web::run` passes the frame arena's Allocator to the callback and frees the arena after each frame. The frame may be `#alloc`: in a browser all work after `main` runs in it, GPU uploads included. Allocate lasting state in a separate arena or heap. The browser keeps `main`'s frame, so a local of `main` is a valid state.
-- `web::Event.poll() -> ?web::Event`, an enum: `Key { code, down, mods }` (the browser's keyCode,
-  `web::KEY_LEFT` and friends; `mods` is a `collections::BitSet[web::Mod]`, so
-  `mods.has(web::Mod.Ctrl)`), `MouseMove { x, y }`, `MouseButton { button, down, x, y }`,
-  `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`,
-  `Text: u32` (a code point the keyboard's layout typed, after its `Key` down; none for Ctrl or Meta
-  shortcuts), `Paste: web::Pasted` (`bytes`; `pasted.text(mut allocator) -> ?Str` reads it, once).
-  Positions are canvas pixels. The page writes them into a ring of 256 in wasm memory and never
-  calls in per event. Natively and under node there are none.
-- The page: `web::set_cursor(web::Cursor.Text)` (CSS's cursors), `web::set_title(s)`,
-  `web::clipboard_write(s)` (call it in the frame after the key or click: browsers allow it only
-  then), `web::prefers_dark() -> bool`. A browser reads the clipboard only when it pastes, so
-  reading is `Event.Paste`. Natively they do nothing.
-- `web::Size.canvas() -> web::Size` (`w`, `h` in device pixels; 0 natively), `web::scale() -> f64` (the
-  page's devicePixelRatio; 1 natively), `web::now() -> f64`,
-  `web::Frame() -> web::Frame` (`ms`, `bytes`, `allocs` of the frame that ran last).
-- A server: `std/fetch` is the page's `fetch`, polled instead of awaited. `fetch::Request.get(url)`
-  (also `post`, `send`) starts it and gives an own handle; `r.done()` on a later frame, then
-  `fetch::finish(own r, mut allocator)` gives an `http::Response | http::HttpError` with the body in
-  that allocator, or `fetch::abort(own r)` drops it. A relative URL is relative to the page.
-  Natively the same code works with full URLs: `finish` sends the request through std/http and waits
-  (doc/std.md, std/fetch).
-- JS libraries: `rt/wasm/libs.js` exports a list of `(h) => ({ ...env imports })`, merged into
-  the imports an `extern` sees (FFI chapter, section 6); the build copies it and the modules it
-  imports next to `pomar.js`. A module adds its own with `#js_source("file.mjs")` (section 6a).
+- `web::Event.poll() -> ?web::Event`, an enum: `Key { code, down, mods }` (the browser's keyCode, `web::KEY_LEFT` and friends;
+  `mods` is `collections::BitSet[web::Mod]`, so `mods.has(web::Mod.Ctrl)`), `MouseMove { x, y }`, `MouseButton { button, down, x, y }`,
+  `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`, `Text: u32` (typed code point after `Key` down;
+  none for Ctrl or Meta shortcuts), `Paste: web::Pasted` (`bytes`; `pasted.text(mut allocator) -> ?Str` reads it once). Positions
+  are canvas pixels; the page writes them into a 256-slot ring in wasm memory without calling in per event (none natively/node).
+- The page: `web::set_cursor(web::Cursor.Text)` (CSS cursors), `web::set_title(s)`, `web::clipboard_write(s)` (call in the frame
+  after the key or click: browsers allow it only then), `web::prefers_dark() -> bool`. Clipboard reads come as `Event.Paste`. Natively they do nothing.
+- `web::Size.canvas() -> web::Size` (`w`, `h` in device pixels; 0 natively), `web::scale() -> f64` (`devicePixelRatio`; 1 natively),
+  `web::now() -> f64`, `web::Frame() -> web::Frame` (`ms`, `bytes`, `allocs` of the last frame).
+- A server: `std/fetch` is the page's `fetch`, polled instead of awaited. `fetch::Request.get(url)` (also `post`, `send`) starts
+  it and returns an own handle; `r.done()` on a later frame, then `fetch::finish(own r, mut allocator)` gives `http::Response | http::HttpError`
+  in that allocator, or `fetch::abort(own r)` drops it. Relative URLs resolve against the page; natively full URLs go through std/http (doc/std.md, std/fetch).
+- JS libraries: `rt/wasm/libs.js` exports a list of `(h) => ({ ...env imports })`, merged into `extern` imports (FFI §6) and
+  copied next to `pomar.js` with its imports. A module adds its own with `#js_source("file.mjs")` (§6a).
 
 ## FFI
 
@@ -882,7 +853,7 @@ game/world.pmr:40: panic: Array full
   inlined from another module shows its own location marked `(inlined)`, then the calling frame.
 - Runaway recursion ends in `stack overflow in f` and the chain, not a segfault. The stack is 256 MB natively and
   65535 frames under wasm, where a function with big locals can still hit node's `RangeError: Maximum call stack size
-  exceeded`.
+  exceeded`. `--release` without `--stack-trace` keeps the OS's stack, and overflow there is a plain segfault.
 - macOS shows names and files without lines, and its stack overflow is a plain segfault. Under wine 10 an overflow
   ends with exit code 1 and no chain. A stripped executable or one without `/proc` prints no chain.
 
@@ -945,8 +916,7 @@ pub fn split_collect(s: Str, allocator: *mut mem::Allocator, sep: Str) -> Array[
 - Then `panics:` and `cost:`, one line each, last. `panics:` says when, `cost:` says how much and
   whether it allocates, and where (the named allocator, a heap, the C heap). Leave out `panics:` only when it
   never panics, so `grep -n "panics:" std/*.pmr` lists every way std can stop a program.
-- A comment above a run of one-line declarations, with no blank line between, serves the whole run:
-  constants, overloads, `sin cos tan`.
+- A comment above a run of one-line declarations with no blank line between serves the whole run (constants, overloads, `sin cos tan`).
 - A file's module doc is the comment block at its top, followed by a blank line.
 - No history, no restating the signature, no "This function...".
 
@@ -965,14 +935,7 @@ pomar api vendor/gl | grep -i texture
 pomar api std/os --all           # private declarations too
 ```
 
-For a type, "first parameter" lists the functions a dot-call reaches, `file.read(buf)`. A `String` also lists the
-functions on `Str`, and an `Array` those on `Slice`: the dot-call converts to them. A `#builtin` constructor is shown as it is called, `Array[T].with_cap(allocator: *mut mem::Allocator, cap: int) -> Array[T]`, since
-`with_cap[int](8)` is not a form. Overloads of one name with the same doc line print once, their types
-joined: `json::to_json(x: f64 | f32, w: *mut Writer)`. A pub name with no doc shows `(no doc)`; an `extern` with none shows the C
-function it binds, `(C: glViewport)`, whose own reference is its doc. A function whose body calls `panic` or
-`assert` with no `panics:` line shows `panics: undocumented` (one returning `Never` is exempt). The full suite
-fails when std or vendor shows either; user code is never asked. `--os` picks another OS's files, as for
-`pomar check`.
+For a type, "first parameter" lists the functions a dot-call reaches (`file.read(buf)`); `String` also lists `Str` functions and `Array` those on `Slice` (dot-call converts to them). A `#builtin` constructor shows as it is called (`Array[T].with_cap(allocator: *mut mem::Allocator, cap: int) -> Array[T]`), since `with_cap[int](8)` is not a form. Overloads with the same doc line print once with joined types: `json::to_json(x: f64 | f32, w: *mut Writer)`. A pub name with no doc shows `(no doc)`; an `extern` with none shows the C function it binds, `(C: glViewport)`. A function whose body calls `panic` or `assert` with no `panics:` line shows `panics: undocumented` (`-> Never` is exempt). The full suite fails when std or vendor shows either; user code is never asked. `--os` picks another OS's files, as for `pomar check`.
 
 This guide is what an agent keeps in its context, so it has a limit the suite checks: under 1000 lines. Module
 detail goes to doc/std.md, the reasons to doc/spec/, and what a signature and its doc comment can say goes there.

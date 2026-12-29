@@ -1,0 +1,313 @@
+import "std/heap"
+import "std/json"
+import "std/rand"
+
+// Checks every rule of the tree: sorted keys, node sizes, equal leaf depths, and that each node is in use or free.
+fn check_tree[K, V](map: *BTreeMap[K, V]) {
+    let used = if let root = map.root then check_node(map, root, 1, tree_depth(map, root)) else 0
+    let mut unused = 0
+    let mut next   = map.first_free
+    loop {
+        let index = next orelse break
+        set unused += 1
+        set next = map.nodes[index].next_free
+    }
+    assert((used + unused) == map.nodes.len())
+    let mut before: ?K = none
+    let mut seen       = 0
+    for key, _ in map {
+        if let previous = before {
+            assert(previous < key)
+        }
+        set before = key
+        set seen += 1
+    }
+    assert(seen == map.len())
+}
+
+fn tree_depth[K, V](map: *BTreeMap[K, V], top: int) -> int {
+    let mut index = top
+    let mut depth = 1
+    while not map.nodes[index].leaf {
+        set index = map.nodes[index].children[0]
+        set depth += 1
+    }
+    return depth
+}
+
+// The number of nodes in the subtree, whose leaves are depth levels down and whose top holds at least fewest entries.
+fn check_node[K, V](map: *BTreeMap[K, V], index: int, fewest: int, depth: int) -> int {
+    let node = &map.nodes[index]
+    assert(node.count <= BTREE_MAX)
+    assert(node.count >= fewest)
+    assert(node.leaf == (depth == 1))
+    if node.leaf then return 1
+    let mut nodes = 1
+    for i in 0..=node.count { set nodes += check_node(map, node.children[i], BTREE_MIN, depth - 1) }
+    return nodes
+}
+
+#alloc fn test_btree_empty_and_single() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[int, Str].empty()
+    assert(map.is_empty() and map.len() == 0)
+    assert(map.get(1) == none and not map.has(1))
+    assert(mut map.get_ptr(1) == none)
+    assert(mut map.remove(1) == none)
+    assert(map.min_key() == none and map.max_key() == none)
+    for _, _ in map { panic("an empty map has no entries") }
+
+    assert(mut map.fetch_put(&mut memory, 1, "one") == none)
+    assert(mut map.fetch_put(&mut memory, 1, "uno") == some("one"))
+    assert(map.len() == 1 and map.get(1) == some("uno"))
+    assert(map.min_key() == some(1) and map.max_key() == some(1))
+    assert(mut map.remove(2) == none)
+    assert(mut map.remove(1) == some("uno"))
+    assert(map.is_empty() and map.min_key() == none)
+    check_tree(map)
+    assert(mut map.fetch_put(&mut memory, 3, "three") == none)
+    assert(map.nodes.len() == 1, "the emptied root is reused")
+}
+
+enum Order { Up, Down, Mixed }
+
+// The i-th of count keys in an order; count is prime, so the steps of Mixed meet every key once.
+fn key_at(order: Order, i: int, count: int) -> int {
+    return if order == {
+        Order.Up    => i
+        Order.Down  => count - 1 - i
+        Order.Mixed => (i * 211) % count
+    }
+}
+
+#alloc fn test_btree_splits_and_merges() {
+    let mut store  = #alloc heap::Heap.create(4 * mem::MB, name = "btree")
+    let mut memory = mut store.allocator()
+    let count = 499
+    for filling in [Order.Up, Order.Down, Order.Mixed] {
+        for emptying in [Order.Up, Order.Down, Order.Mixed] {
+            let mut map = BTreeMap[int, int].empty()
+            for i in 0..count {
+                let key = key_at(filling, i, count)
+                assert(mut map.fetch_put(&mut memory, key, key * 2) == none)
+                if (i % 50) == 0 {
+                    check_tree(map)
+                }
+            }
+            check_tree(map)
+            let root = map.root orelse panic("a full map has a root")
+            assert(tree_depth(map, root) >= 3, "the splits reach past one level")
+            assert(map.min_key() == some(0) and map.max_key() == some(count - 1))
+            let size = map.nodes.len()
+            for i in 0..count {
+                let key = key_at(emptying, i, count)
+                assert(mut map.remove(key) == some(key * 2))
+                assert(not map.has(key))
+                if (i % 50) == 0 {
+                    check_tree(map)
+                }
+            }
+            assert(map.is_empty() and map.root == none)
+            check_tree(map)
+            assert(map.nodes.len() == size, "removing allocates nothing")
+            map.free(&mut memory)
+        }
+    }
+    assert(store.usage().used == 0)
+}
+
+// random puts and removes, against an array indexed by key
+#alloc fn test_btree_matches_a_model() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut random = rand::Rng(7)
+    let mut model  = [300]?int(fill = none)
+    let mut map    = BTreeMap[int, int].empty()
+    for step in 0..4000 {
+        let key = mut random.intn(300)
+        // the map grows for a thousand steps, then shrinks for a thousand
+        let adding = mut random.intn(4) < (if ((step / 1000) % 2) == 0 then 3 else 1)
+        if adding {
+            assert(mut map.fetch_put(&mut memory, key, step) == model[key])
+            set model[key] = step
+        } else {
+            assert(mut map.remove(key) == model[key])
+            set model[key] = none
+        }
+        if (step % 100) == 0 {
+            check_tree(map)
+        }
+    }
+    check_tree(map)
+    for key, expected in model { assert(map.get(key) == expected) }
+}
+
+#alloc fn test_btree_iterates_in_key_order() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let map = {
+        let mut map = BTreeMap[int, int].empty()
+        for i in 0..199 {
+            let key = (i * 83) % 199
+            mut map.put(&mut memory, key, key)
+        }
+        for _, mut value in &mut map { set *value += 1000 }
+        map
+    }
+    let mut expected = 0
+    for key, value in map {
+        assert(key == expected and (value == expected + 1000))
+        set expected += 1
+    }
+    assert(expected == 199)
+    assert(map.keys().nth(198) == some(198))
+    assert(map.keys().take(3).into_array(&mut memory).last() == some(2))
+    assert(map.values().nth(0) == some(1000))
+    for key, _ in map { if key == 5 then return }   // leaving the loop early
+    panic("key 5 was not visited")
+}
+
+#alloc fn test_btree_get_ptr_writes() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[int, int].empty()
+    for key in 0..100 { mut map.put(&mut memory, key, 0) }
+    for key in 0..100 {
+        let mut value = mut map.get_ptr(key) orelse panic("the key is there")
+        set *value = key * key
+    }
+    for key in 0..100 { assert(map.get(key) == some(key * key)) }
+}
+
+#alloc fn test_btree_text_keys() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[Str, int].empty()
+    let words = ["pear", "", "fig", "apple", "figs", "Zebra", "banana"]
+    for i, word in words { mut map.put(&mut memory, word, i) }
+    let sorted = map.keys().into_array(&mut memory)
+    assert(join(sorted, &mut memory, ",") == ",Zebra,apple,banana,fig,figs,pear")
+    let built = fmt(&mut memory, "f", "ig")
+    assert(map.get(built.as_str()) == some(2), "keys compare by their bytes")
+    assert(map.min_key() == some("") and map.max_key() == some("pear"))
+    assert(mut map.remove("fig") == some(2) and map.has("figs"))
+}
+
+// a key whose order is not that of its fields
+struct Version { minor: int, major: int }
+
+pub #impl(op::cmp) fn compare(a: Version, b: Version) -> Ordering {
+    if a.major != b.major then return Ordering.compare(a.major, b.major)
+    return Ordering.compare(a.minor, b.minor)
+}
+
+#alloc fn test_btree_keys_with_op_cmp() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[Version, int].empty()
+    for i in 0..100 { mut map.put(&mut memory, Version(minor = i % 10, major = 9 - i / 10), i) }
+    let mut expected = 0
+    for key, _ in map {
+        assert((key.major * 10 + key.minor) == expected)
+        set expected += 1
+    }
+    assert(expected == 100)
+    assert(map.get(Version(minor = 3, major = 9)) == some(3))
+    assert(mut map.remove(Version(minor = 3, major = 9)) == some(3))
+    assert(map.get(Version(minor = 3, major = 9)) == none)
+}
+
+#alloc fn test_btree_clear_and_free() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "btree")
+    let mut memory = mut store.allocator()
+    let mut map    = BTreeMap[int, int].empty()
+    map.free(&mut memory)   // a map that never allocated
+    for key in 0..200 { mut map.put(&mut memory, key, key) }
+    let used = store.usage().used
+    for key in 50..150 { let _ = mut map.remove(key) }
+    mut map.clear()
+    assert(map.is_empty() and map.get(1) == none and map.min_key() == none)
+    check_tree(map)
+    for key in 0..200 { mut map.put(&mut memory, key, -key) }
+    check_tree(map)
+    assert(map.get(7) == some(-7))
+    assert(store.usage().used == used, "clear keeps the buffer")
+    map.free(&mut memory)
+    assert(store.usage().used == 0)
+}
+
+struct Scores { title: Str, points: BTreeMap[Str, int] }
+
+#alloc fn test_btree_prints_only_live_entries_in_order() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[Str, int].empty()
+    assert(fmt(&mut memory, "${map}") == "{}")
+    assert(json::encode(&mut memory, map) == "{}")
+    for i, word in ["pear", "secret", "fig", "apple"] { mut map.put(&mut memory, word, i + 10) }
+    let _ = mut map.remove("secret")
+    let scores = Scores(title = "t", points = map)
+    assert(fmt(&mut memory, "${map}") == "{\"apple\": 13, \"fig\": 12, \"pear\": 10}")
+    assert(fmt(&mut memory, "${scores}") == "Scores(title = \"t\", points = {\"apple\": 13, \"fig\": 12, \"pear\": 10})")
+    assert(json::encode(&mut memory, map) == "{\"apple\":13,\"fig\":12,\"pear\":10}")
+    assert(json::encode(&mut memory, scores) == "{\"title\":\"t\",\"points\":{\"apple\":13,\"fig\":12,\"pear\":10}}")
+    for word in ["pear", "fig", "apple"] { let _ = mut map.remove(word) }
+    assert(fmt(&mut memory, "${map}") == "{}")
+    assert(json::encode(&mut memory, map) == "{}")
+}
+
+// removes that merge nodes leave whole stale nodes behind, not only stale entries
+#alloc fn test_btree_prints_no_freed_nodes() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let mut map    = BTreeMap[int, int].empty()
+    for key in 0..100 { mut map.put(&mut memory, key, key) }
+    assert(fmt(&mut memory, "${map}").as_str().ends_with("15: 15, ... 84 more}"))
+    for key in 3..100 { let _ = mut map.remove(key) }
+    assert(map.first_free != none)
+    assert(fmt(&mut memory, "${map}") == "{0: 0, 1: 1, 2: 2}")
+}
+
+#alloc fn test_btree_json_round_trip() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    let map = {
+        let mut map = BTreeMap[Str, int].empty()
+        for i in 0..60 { mut map.put(&mut memory, fmt(&mut memory, "k", (i * 7) % 60).as_str(), i) }
+        map
+    }
+    let text = json::encode(&mut memory, map)
+    let back = json::decode[BTreeMap[Str, int]](&mut memory, text) orelse panic("an object of ints")
+    check_tree(back)
+    assert(back.len() == 60)
+    for key, value in map { assert(back.get(key) == some(value)) }
+    assert(json::encode(&mut memory, back) == text)
+
+    let scores = json::decode[Scores](&mut memory, "{\"title\":\"t\",\"points\":{\"b\":1,\"a\":2,\"b\":3}}") orelse panic("scores")
+    assert(json::encode(&mut memory, scores) == "{\"title\":\"t\",\"points\":{\"a\":2,\"b\":3}}")
+}
+
+#alloc fn test_btree_decode_names_what_is_wrong() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "btree")
+    let mut memory = mut arena.allocator()
+    check_mismatch[BTreeMap[Str, int]](&mut memory, "[]", "", "expected an object, found array")
+    check_mismatch[BTreeMap[Str, int]](&mut memory, "null", "", "expected an object, found null")
+    check_mismatch[BTreeMap[Str, int]](&mut memory, "{\"a\":1,\"b\":\"x\"}", "b", "expected an integer, found string")
+    check_mismatch[BTreeMap[Str, Array[int]]](&mut memory, "{\"a\":[1,true]}", "a[1]", "expected an integer, found bool")
+    check_mismatch[Scores](&mut memory, "{\"title\":\"t\",\"points\":{\"x\":[]}}", "points.x", "expected an integer, found array")
+    // a root that is its own child would make every lookup run forever
+    let crafted = "{\"nodes\":[{\"count\":0,\"leaf\":false,\"children\":[0]}],\"root\":0,\"first_free\":null,\"count\":1}"
+    check_mismatch[BTreeMap[Str, int]](&mut memory, crafted, "nodes", "expected an integer, found array")
+    let numbers = json::decode[BTreeMap[Str, int]](&mut memory, "{\"root\":99,\"count\":5}") orelse panic("an object of ints")
+    assert(numbers.len() == 2 and numbers.get("root") == some(99) and numbers.get("a") == none)
+}
+
+#alloc fn test_btree_decode_error_frees_the_buffer() {
+    let mut store = #alloc heap::Heap.create(mem::MB, name = "btree")
+    let mut nodes = mut store.allocator()
+    let _ = json::decode[bool](&mut nodes, "[]") orelse false
+    let error_text = store.usage().used
+    check_mismatch[BTreeMap[Str, bool]](&mut nodes, "{\"a\":true,\"b\":[]}", "b", "expected a bool, found array")
+    assert(store.usage().used == error_text * 2, "only the text of the second error was added")
+}

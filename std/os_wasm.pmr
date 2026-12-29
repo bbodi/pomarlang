@@ -80,6 +80,10 @@ fn bytes_at(allocator: *mut mem::Allocator, path: Str, offset: int, length: int)
 
 fn new_dir(path: Str, perm: int) -> bool { return (#unsafe host_make_dir(path.ptr(), path.len())) != 0 }
 
+// makes the folder only when nothing is at path; host_make_dir accepts a folder already there, so path_kind is
+// checked first
+fn create_dir(path: Str, perm: int) -> bool { return path_kind(path, follow = false) == 0 and new_dir(path, perm) }
+
 fn put_file(path: Str, data: []u8, perm: int) -> bool {
     return (#unsafe host_file_write(path.ptr(), path.len(), data.ptr(), data.len())) != 0
 }
@@ -95,6 +99,9 @@ fn stdin_bytes(allocator: *mut mem::Allocator) -> Str {
 }
 
 fn pause(seconds: f64) {}
+
+// the host takes a path of any length without embedded nul bytes
+fn path_fits(path: Str) -> bool { return not path.as_bytes().contains(0) }
 
 // 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
 fn path_kind(path: Str, follow: bool) -> int {
@@ -183,7 +190,7 @@ fn fs_read_link(allocator: *mut mem::Allocator, path: Str) -> ?Str { return none
 
 fn fs_symlink(target: Str, link: Str) -> bool { return false }
 
-// one program owns the host's files, so checking first is enough
+// checks path_kind, then opens: two steps, so a file made between them is opened and not reported as Exists
 fn fh_create_new(path: Str, perm: int) -> int {
     if path_kind(path, follow = false) != 0 then return -2
     return fh_open(path, 1, perm)

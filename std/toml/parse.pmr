@@ -1,0 +1,960 @@
+// The TOML parser: one pass over the text, which adds each value to the Doc as it is read. Nothing here panics
+// on any text or on a full allocator: every index is checked first and every allocation is a checked one.
+import "std/math"
+import "std/utf8"
+
+// A position in the text, and the Doc built from what is before it.
+struct Parser {
+    text: Str,
+    pos:  int,
+    doc:  Doc,
+}
+
+// How many of the quotes at a place in a string are its text, and whether the string closes after them.
+struct Quotes {
+    kept:   int,
+    closes: bool,
+}
+
+// ---- the document
+
+fn parse_document(p: *mut Parser, allocator: *mut mem::Allocator) -> Nothing | TomlError {
+    let top = add_container(&mut p.doc, mut allocator, Origin.Header)           orelse return
+    keep(&mut p.doc.nodes, mut allocator, Node.holding("", Content.Table(top))) orelse return
+    let mut home = Spot(table = top, depth = 0)
+    loop {
+        skip_blank(mut p)   orelse return
+        let byte = p.peek() orelse break
+        if byte == c'[' {
+            set home = parse_header(mut p, mut allocator) orelse return
+        } else {
+            parse_key_value(mut p, mut allocator, home) orelse return
+        }
+        end_line(mut p) orelse return
+    }
+    index_order(&mut p.doc, mut allocator) orelse return
+}
+
+// At a [: a header [a.b] or [[a.b]]. It gives the table that the lines below it fill.
+fn parse_header(p: *mut Parser, allocator: *mut mem::Allocator) -> Spot | TomlError {
+    let of_array = p.rest().starts_with("[[")
+    set p.pos += if of_array then 2 else 1
+    let mut spot = Spot(table = 0, depth = 0)
+    loop {
+        skip_space(mut p)
+        let key_at = p.pos
+        let key    = parse_key(mut p, mut allocator) orelse return
+        skip_space(mut p)
+        if not p.sees(c'.') {
+            set spot = if of_array {
+                open_element(mut p, mut allocator, spot, key, key_at) orelse return
+            } else {
+                open_table(mut p, mut allocator, spot, key, key_at) orelse return
+            }
+            break
+        }
+        set p.pos += 1
+        set spot = step_into(mut p, mut allocator, spot, key, key_at) orelse return
+    }
+    let close = if of_array then "]]" else "]"
+    if not p.rest().starts_with(close) then return p.bad(p.pos, "expected ] after the name of the table")
+    set p.pos += close.len()
+    return spot
+}
+
+// One name of a header before its last: the table that key names in from, made when it is not there. An array
+// of tables stands for its last table.
+fn step_into(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    from:      Spot,
+    key:       Str,
+    key_at:    int,
+) -> Spot | TomlError {
+    let depth = deeper(p, from.depth, key_at) orelse return
+    let found = find(&p.doc, from.table, key) orelse {
+        let made = add_table(&mut p.doc, mut allocator, from.table, key, Origin.Implicit) orelse return
+        return Spot(table = made, depth = depth)
+    }
+    let content = p.doc.nodes[found].content
+    if content as Content.{
+        Table => {
+            if p.doc.containers[content.value].origin == Origin.Inline {
+                return p.bad(key_at, "an inline table cannot be extended")
+            }
+            return Spot(table = content.value, depth = depth)
+        }
+        Array => {
+            let last = last_table(&p.doc, content.value) orelse {
+                return p.bad(key_at, "an array written with [ ] cannot be extended")
+            }
+            return Spot(table = last, depth = deeper(p, depth, key_at) orelse return)
+        }
+        String, Int, Float, Bool, DateTime => return p.bad(key_at, "the key is already a value, not a table")
+    }
+}
+
+// The last table of an array of tables, or none for an array written with [ ].
+fn last_table(doc: *Doc, array: int) -> ?int {
+    if doc.containers[array].origin != Origin.Tables then return none
+    let last    = doc.containers[array].last orelse return
+    let content = doc.nodes[last].content
+    if content as Content.Table { return content.value }
+    return none
+}
+
+// The last name of a header [a.b]: the table it defines, which no line defined before.
+fn open_table(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    from:      Spot,
+    key:       Str,
+    key_at:    int,
+) -> Spot | TomlError {
+    let depth = deeper(p, from.depth, key_at) orelse return
+    let found = find(&p.doc, from.table, key) orelse {
+        let made = add_table(&mut p.doc, mut allocator, from.table, key, Origin.Header) orelse return
+        return Spot(table = made, depth = depth)
+    }
+    let content = p.doc.nodes[found].content
+    if content as Content.Table {
+        if p.doc.containers[content.value].origin == {
+            Origin.Implicit => {
+                set p.doc.containers[content.value].origin = Origin.Header
+                return Spot(table = content.value, depth = depth)
+            }
+            Origin.Inline => return p.bad(key_at, "an inline table cannot be extended")
+            Origin.Dotted => return p.bad(key_at, "dotted keys already defined the table")
+            Origin.Header, Origin.Literal, Origin.Tables => return p.bad(key_at, "the table is defined twice")
+        }
+    }
+    return p.bad(key_at, "the key is already a value, not a table")
+}
+
+// The last name of a header [[a.b]]: a new table at the end of the array of tables a.b, which the first such
+// header makes.
+fn open_element(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    from:      Spot,
+    key:       Str,
+    key_at:    int,
+) -> Spot | TomlError {
+    let array_depth = deeper(p, from.depth, key_at)                           orelse return
+    let depth       = deeper(p, array_depth, key_at)                          orelse return
+    let array       = tables_array(mut p, mut allocator, from, key, key_at)   orelse return
+    let element     = add_container(&mut p.doc, mut allocator, Origin.Header) orelse return
+    add_element(&mut p.doc, mut allocator, array, Content.Table(element))     orelse return
+    return Spot(table = element, depth = depth)
+}
+
+// The array of tables that key names in from, made when the key is new.
+fn tables_array(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    from:      Spot,
+    key:       Str,
+    key_at:    int,
+) -> int | TomlError {
+    let found = find(&p.doc, from.table, key) orelse {
+        let made = add_container(&mut p.doc, mut allocator, Origin.Tables)          orelse return
+        add_member(&mut p.doc, mut allocator, from.table, key, Content.Array(made)) orelse return
+        return made
+    }
+    let content = p.doc.nodes[found].content
+    if content as Content.Array {
+        if p.doc.containers[content.value].origin == Origin.Tables then return content.value
+        return p.bad(key_at, "an array written with [ ] cannot be extended")
+    }
+    return p.bad(key_at, "the key is already a value, not an array of tables")
+}
+
+// A line key = value, or a member of an inline table: puts the value under its key in home, through the tables
+// that a dotted key names.
+fn parse_key_value(p: *mut Parser, allocator: *mut mem::Allocator, home: Spot) -> Nothing | TomlError {
+    let mut spot = home
+    loop {
+        let key_at = p.pos
+        let key    = parse_key(mut p, mut allocator) orelse return
+        skip_space(mut p)
+        if p.sees(c'.') {
+            set p.pos += 1
+            skip_space(mut p)
+            set spot = step_dotted(mut p, mut allocator, spot, key, key_at) orelse return
+            continue
+        }
+        if not p.sees(c'=') then return p.bad(p.pos, "expected = after the key")
+        if find(&p.doc, spot.table, key) != none then return p.bad(key_at, "the key is defined twice")
+        set p.pos += 1
+        skip_space(mut p)
+        let content = parse_value(mut p, mut allocator, spot.depth)     orelse return
+        add_member(&mut p.doc, mut allocator, spot.table, key, content) orelse return
+        return
+    }
+}
+
+// One name of a dotted key before its last: the table that key names in from, made when it is not there. Only
+// a table that dotted keys made, or that no line has defined yet, takes more keys this way.
+fn step_dotted(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    from:      Spot,
+    key:       Str,
+    key_at:    int,
+) -> Spot | TomlError {
+    let depth = deeper(p, from.depth, key_at) orelse return
+    let found = find(&p.doc, from.table, key) orelse {
+        let made = add_table(&mut p.doc, mut allocator, from.table, key, Origin.Dotted) orelse return
+        return Spot(table = made, depth = depth)
+    }
+    let content = p.doc.nodes[found].content
+    if content as Content.Table {
+        if p.doc.containers[content.value].origin == {
+            Origin.Dotted => {}
+            // From here on dotted keys define it, so no header may.
+            Origin.Implicit => set p.doc.containers[content.value].origin = Origin.Dotted
+            Origin.Inline   => return p.bad(key_at, "an inline table cannot be extended")
+            Origin.Header, Origin.Literal, Origin.Tables => {
+                return p.bad(key_at, "a dotted key cannot add to a table that a header defined")
+            }
+        }
+        return Spot(table = content.value, depth = depth)
+    }
+    return p.bad(key_at, "the key is already a value, not a table")
+}
+
+// The depth one below depth, for the table or array named at offset: a BadToml past MAX_DEPTH.
+fn deeper(p: *Parser, depth: int, offset: int) -> int | BadToml {
+    if depth >= MAX_DEPTH then return p.bad(offset, "nested too deep")
+    return depth + 1
+}
+
+// A key at the Parser: bare, or in quotes of either kind. The dots of a dotted key are the caller's.
+fn parse_key(p: *mut Parser, allocator: *mut mem::Allocator) -> Str | TomlError {
+    let start = p.pos
+    let byte  = p.peek() orelse return p.bad(start, "expected a key")
+    if (byte == c'"') or (byte == c'\'') then return read_string(mut p, mut allocator, byte, multiline = false)
+    while (p.pos < p.text.len()) and is_bare(p.text.byte_at(p.pos)) { set p.pos += 1 }
+    if p.pos == start then return p.bad(start, "expected a key")
+    return p.text.slice(start, p.pos)
+}
+
+fn is_bare(byte: u8) -> bool { return is_alnum(byte) or (byte == c'_') or (byte == c'-') }
+
+// ---- values
+
+// A value at the Parser, for a table or an array that is depth deep. A table or an array has its members in
+// the Doc when this returns.
+fn parse_value(p: *mut Parser, allocator: *mut mem::Allocator, depth: int) -> Content | TomlError {
+    let byte = p.peek() orelse return p.bad(p.pos, "expected a value")
+    if byte == {
+        c'"', c'\'' => {
+            let three = if byte == c'"' then "\"\"\"" else "'''"
+            let text  = read_string(mut p, mut allocator, byte, multiline = p.rest().starts_with(three)) orelse return
+            return Content.String(text)
+        }
+        c'[' => return parse_array(mut p, mut allocator, depth)
+        c'{' => return parse_inline_table(mut p, mut allocator, depth)
+        else => return parse_scalar(mut p, mut allocator)
+    }
+}
+
+// At a [ where a value goes: an array. Line ends and comments may stand between its elements, and a comma
+// may follow the last one.
+fn parse_array(p: *mut Parser, allocator: *mut mem::Allocator, depth: int) -> Content | TomlError {
+    let open  = p.pos
+    let inner = deeper(p, depth, open) orelse return
+    let array = add_container(&mut p.doc, mut allocator, Origin.Literal) orelse return
+    set p.pos += 1
+    loop {
+        skip_blank(mut p)   orelse return
+        let byte = p.peek() orelse return p.bad(open, "unclosed array")
+        if byte == c']' then break
+        let content = parse_value(mut p, mut allocator, inner) orelse return
+        add_element(&mut p.doc, mut allocator, array, content) orelse return
+        skip_blank(mut p)    orelse return
+        let after = p.peek() orelse return p.bad(open, "unclosed array")
+        if after == c']' then break
+        if after != c',' then return p.bad(p.pos, "expected , or ] in an array")
+        set p.pos += 1
+    }
+    set p.pos += 1
+    return Content.Array(array)
+}
+
+// At a {: an inline table, which ends on the line it starts on and takes no comma after its last member.
+fn parse_inline_table(p: *mut Parser, allocator: *mut mem::Allocator, depth: int) -> Content | TomlError {
+    let open  = p.pos
+    let inner = deeper(p, depth, open) orelse return
+    let home  = Spot(table = add_container(&mut p.doc, mut allocator, Origin.Inline) orelse return, depth = inner)
+    set p.pos += 1
+    skip_space(mut p)
+    if p.sees(c'}') {
+        set p.pos += 1
+        return Content.Table(home.table)
+    }
+    loop {
+        if p.at_line_end() then return p.bad(p.pos, "an inline table ends on the line it starts on")
+        parse_key_value(mut p, mut allocator, home) orelse return
+        skip_space(mut p)
+        let after = p.peek() orelse return p.bad(open, "unclosed inline table")
+        if after == c'}' then break
+        if p.at_line_end() then return p.bad(p.pos, "an inline table ends on the line it starts on")
+        if after != c',' then return p.bad(p.pos, "expected , or } in an inline table")
+        set p.pos += 1
+        skip_space(mut p)
+        if p.sees(c'}') then return p.bad(p.pos, "an inline table takes no comma after its last member")
+    }
+    set p.pos += 1
+    return Content.Table(home.table)
+}
+
+// A value with no quotes and no brackets: a bool, a number, a date or a time.
+fn parse_scalar(p: *mut Parser, allocator: *mut mem::Allocator) -> Content | TomlError {
+    let start = p.pos
+    let token = {
+        let first = word_at(p.text, start)
+        // One space may part a date from its time: 1979-05-27 07:32:00
+        let after = start + first.len() + 1
+        if (date_end(first, 0) == some(first.len())) and
+            (after < p.text.len()) and
+            (p.text.byte_at(after - 1) == c' ') and
+            is_digit(p.text.byte_at(after)) {
+            p.text.slice(start, after + word_at(p.text, after).len())
+        } else {
+            first
+        }
+    }
+    if token.len() == 0 then return p.bad(start, "expected a value")
+    set p.pos = start + token.len()
+    if token == {
+        "true"                => return Content.Bool(true)
+        "false"               => return Content.Bool(false)
+        "inf", "+inf"         => return Content.Float(math::INF)
+        "-inf"                => return Content.Float(math::NEG_INF)
+        "nan", "+nan", "-nan" => return Content.Float(math::NAN)
+        else                  => {}
+    }
+    if looks_dated(token) {
+        if not valid_datetime(token) then return p.bad(start, "not a date or a time")
+        return Content.DateTime(token)
+    }
+    return parse_number(p, mut allocator, token, start)
+}
+
+// The run of letters, digits and + - _ . : that starts at from, which holds any bool, number, date or time.
+fn word_at(text: Str, from: int) -> Str {
+    let mut end = from
+    while end < text.len() {
+        if not is_word(text.byte_at(end)) then break
+        set end += 1
+    }
+    return text.slice(from, end)
+}
+
+fn is_word(byte: u8) -> bool {
+    if byte == {
+        c'+', c'-', c'_', c'.', c':' => return true
+        else => return is_alnum(byte)
+    }
+}
+
+// ---- numbers
+
+// token as an integer in base 10, 16, 8 or 2, or as a float. start is where it is in the text.
+fn parse_number(p: *Parser, allocator: *mut mem::Allocator, token: Str, start: int) -> Content | TomlError {
+    if let base = prefixed_base(token) {
+        let end = digits_end(token, 2, base) orelse return p.bad(start, "expected a digit after the base")
+        if end != token.len() then return p.bad(start + end, "not a digit of this number")
+        let below = negated(token, 2, end, base) orelse return p.bad(start, "the integer does not fit in 64 bits")
+        if below == math::MIN_INT then return p.bad(start, "the integer does not fit in 64 bits")
+        return Content.Int(-below)
+    }
+    let negative = token.byte_at(0) == c'-'
+    let digits   = if negative or (token.byte_at(0) == c'+') then 1 else 0
+    let whole    = digits_end(token, digits, 10) orelse return p.bad(start, "not a value")
+    if (token.byte_at(digits) == c'0') and (whole > (digits + 1)) {
+        return p.bad(start, "a number takes no zero in front")
+    }
+    if whole == token.len() {
+        let below = negated(token, digits, whole, 10) orelse return p.bad(start, "the integer does not fit in 64 bits")
+        if negative then return Content.Int(below)
+        if below == math::MIN_INT then return p.bad(start, "the integer does not fit in 64 bits")
+        return Content.Int(-below)
+    }
+    if not float_shape(token, whole) then return p.bad(start + whole, "not a number")
+    let value = (float_of(mut allocator, token) orelse return) orelse return p.bad(start, "not a number")
+    return Content.Float(value)
+}
+
+// The base that a 0x, 0o or 0b in front of token names.
+fn prefixed_base(token: Str) -> ?int {
+    if (token.len() < 2) or (token.byte_at(0) != c'0') then return none
+    if token.byte_at(1) == {
+        c'x' => return some(16)
+        c'o' => return some(8)
+        c'b' => return some(2)
+        else => return none
+    }
+}
+
+// The end of the digits of base that start at from: one or more, with a _ only between two of them. none when
+// no digit is there.
+fn digits_end(token: Str, from: int, base: int) -> ?int {
+    let mut end = from
+    while end < token.len() {
+        if digit_of(token.byte_at(end), base) != none {
+            set end += 1
+        } else if (token.byte_at(end) == c'_') and
+            (end > from) and
+            ((end + 1) < token.len()) and
+            (digit_of(token.byte_at(end + 1), base) != none) {
+            set end += 2
+        } else {
+            break
+        }
+    }
+    if end == from then return none
+    return end
+}
+
+// What byte is worth as a digit of base, or none when it is not one.
+fn digit_of(byte: u8, base: int) -> ?int {
+    let digit = if byte == {
+        c'0'..=c'9' => int(byte - c'0')
+        c'a'..=c'f' => int(byte - c'a') + 10
+        c'A'..=c'F' => int(byte - c'A') + 10
+        else        => return none
+    }
+    if digit >= base then return none
+    return digit
+}
+
+// The digits of token in from..end, checked by digits_end, as the negative of their value: so the smallest int
+// fits. none when the value does not fit in an int.
+fn negated(token: Str, from: int, end: int, base: int) -> ?int {
+    let mut value = 0
+    for byte in token.slice(from, end).as_bytes() {
+        let digit = digit_of(byte, base) orelse continue
+        if value < ((math::MIN_INT + digit) / base) then return none
+        set value = (value * base) - digit
+    }
+    return value
+}
+
+// Whether token, from the end of its whole part on, is a fraction, an exponent or both, and nothing else.
+fn float_shape(token: Str, whole: int) -> bool {
+    let mut cursor = whole
+    if (cursor < token.len()) and (token.byte_at(cursor) == c'.') {
+        set cursor = digits_end(token, cursor + 1, 10) orelse return false
+    }
+    if (cursor < token.len()) and ((token.byte_at(cursor) == c'e') or (token.byte_at(cursor) == c'E')) {
+        set cursor += 1
+        if (cursor < token.len()) and ((token.byte_at(cursor) == c'+') or (token.byte_at(cursor) == c'-')) {
+            set cursor += 1
+        }
+        set cursor = digits_end(token, cursor, 10) orelse return false
+    }
+    return (cursor == token.len()) and (cursor > whole)
+}
+
+// The f64 nearest to token, a float that float_shape passed. One written with _ is read from a copy without
+// them, which goes back to allocator.
+fn float_of(allocator: *mut mem::Allocator, token: Str) -> ?f64 | MemoryFull {
+    if not token.contains_byte(c'_') then return token.parse_float()
+    let mut plain = Array[u8].try_with_cap(mut allocator, token.len()) orelse return MemoryFull
+    for byte in token.as_bytes() {
+        if byte != c'_' {
+            mut plain.push(mut allocator, byte)
+        }
+    }
+    let value = Str.from_bytes(plain).parse_float()
+    plain.free(mut allocator)
+    return value
+}
+
+// ---- dates and times
+
+// Whether token starts as a date, four digits and a -, or as a time, two digits and a :. No number does.
+fn looks_dated(token: Str) -> bool {
+    if (token.len() > 4) and (token.byte_at(4) == c'-') and (digits_value(token, 0, 4) != none) then return true
+    return (token.len() > 2) and (token.byte_at(2) == c':') and (digits_value(token, 0, 2) != none)
+}
+
+// Whether token is one of TOML's four: a date, a time, a date and a time, or those with an offset.
+fn valid_datetime(token: Str) -> bool {
+    if (token.len() > 2) and (token.byte_at(2) == c':') then return time_end(token, 0) == some(token.len())
+    let date = date_end(token, 0) orelse return false
+    if date == token.len() then return true
+    if token.byte_at(date) == {
+        c'T', c't', c' ' => {}
+        else             => return false
+    }
+    let time = time_end(token, date + 1) orelse return false
+    if time == token.len() then return true
+    return offset_end(token, time) == some(token.len())
+}
+
+// The end of the date YYYY-MM-DD at from, a real day of its month, or none.
+fn date_end(token: Str, from: int) -> ?int {
+    let year  = digits_value(token, from, 4)     orelse return
+    let month = digits_value(token, from + 5, 2) orelse return
+    let day   = digits_value(token, from + 8, 2) orelse return
+    if (token.byte_at(from + 4) != c'-') or (token.byte_at(from + 7) != c'-') then return none
+    if (month < 1) or (month > 12) or (day < 1) or (day > days_in(year, month)) then return none
+    return from + 10
+}
+
+fn days_in(year: int, month: int) -> int {
+    if month == {
+        4, 6, 9, 11 => return 30
+        2           => {
+            let leap = ((year % 4) == 0) and (((year % 100) != 0) or ((year % 400) == 0))
+            return if leap then 29 else 28
+        }
+        else => return 31
+    }
+}
+
+// The end of the time HH:MM:SS at from, with any fraction of its second, or none. Second 60 is a leap second.
+fn time_end(token: Str, from: int) -> ?int {
+    let hour   = digits_value(token, from, 2)     orelse return
+    let minute = digits_value(token, from + 3, 2) orelse return
+    let second = digits_value(token, from + 6, 2) orelse return
+    if (token.byte_at(from + 2) != c':') or (token.byte_at(from + 5) != c':') then return none
+    if (hour > 23) or (minute > 59) or (second > 60) then return none
+    let mut end = from + 8
+    if (end < token.len()) and (token.byte_at(end) == c'.') {
+        let fraction = end + 1
+        set end      = fraction
+        while (end < token.len()) and is_digit(token.byte_at(end)) { set end += 1 }
+        if end == fraction then return none
+    }
+    return end
+}
+
+// The end of the offset at from, Z or +HH:MM or -HH:MM, or none.
+fn offset_end(token: Str, from: int) -> ?int {
+    if token.byte_at(from) == {
+        c'Z', c'z' => return from + 1
+        c'+', c'-' => {}
+        else       => return none
+    }
+    let hour   = digits_value(token, from + 1, 2) orelse return
+    let minute = digits_value(token, from + 4, 2) orelse return
+    if (token.byte_at(from + 3) != c':') or (hour > 23) or (minute > 59) then return none
+    return from + 6
+}
+
+// The number that the count digits at from write, or none when they are not all there.
+fn digits_value(token: Str, from: int, count: int) -> ?int {
+    if (from + count) > token.len() then return none
+    let mut value = 0
+    for byte in token.slice(from, from + count).as_bytes() {
+        if not is_digit(byte) then return none
+        set value = (value * 10) + int(byte - c'0')
+    }
+    return value
+}
+
+// ---- strings
+
+// At an opening quote, " or ': a string of that kind, on one line or, with multiline, between three quotes.
+// A string with no escape is a slice of the text.
+fn read_string(p: *mut Parser, allocator: *mut mem::Allocator, quote: u8, multiline: bool) -> Str | TomlError {
+    let open  = p.pos
+    let start = body_start(p.text, open, multiline)
+    let mut cursor = start
+    loop {
+        if cursor >= p.text.len() then return p.bad(open, "unclosed string")
+        let byte = p.text.byte_at(cursor)
+        if byte == quote {
+            let quotes = Quotes.count(p.text, cursor, quote, multiline)
+            set cursor += quotes.kept
+            if quotes.closes {
+                set p.pos = cursor + (if multiline then 3 else 1)
+                return p.text.slice(start, cursor)
+            }
+        } else if (byte == c'\\') and (quote == c'"') {
+            break
+        } else {
+            set cursor = char_end(p, open, cursor, multiline) orelse return
+        }
+    }
+    return read_escaped(mut p, mut allocator, open, start, cursor, multiline)
+}
+
+// Where the text of the string that opens at open starts. A line end right after three quotes is not a part
+// of the string.
+fn body_start(text: Str, open: int, multiline: bool) -> int {
+    if not multiline then return open + 1
+    let rest = text.slice(open + 3, text.len())
+    if rest.starts_with("\n") then return open + 4
+    if rest.starts_with("\r\n") then return open + 5
+    return open + 3
+}
+
+// A multi-line string takes one quote or two as text anywhere, also right before the three that close it.
+fn Quotes.count(text: Str, from: int, quote: u8, multiline: bool) -> Quotes {
+    if not multiline then return Quotes(kept = 0, closes = true)
+    let mut run = 1
+    while (run < 5) and ((from + run) < text.len()) and (text.byte_at(from + run) == quote) { set run += 1 }
+    if run < 3 then return Quotes(kept = run, closes = false)
+    return Quotes(kept = run - 3, closes = true)
+}
+
+// The end of the character at cursor in the string that opens at open: a line end only in a multi-line string,
+// no other control character but tab, and whole UTF-8.
+fn char_end(p: *Parser, open: int, cursor: int, multiline: bool) -> int | BadToml {
+    let line_end = line_end_at(p.text, cursor)
+    if line_end == 0 then return text_char_end(p, cursor)
+    if not multiline then return p.bad(open, "unclosed string")
+    return cursor + line_end
+}
+
+// The length of the line end at offset, \n or \r\n, or 0 when none is there.
+fn line_end_at(text: Str, offset: int) -> int {
+    let rest = text.slice(min(offset, text.len()), text.len())
+    if rest.starts_with("\n") then return 1
+    if rest.starts_with("\r\n") then return 2
+    return 0
+}
+
+// The end of the character at cursor in a string or a comment.
+fn text_char_end(p: *Parser, cursor: int) -> int | BadToml {
+    let byte = p.text.byte_at(cursor)
+    if (byte == c'\t') or ((byte >= c' ') and (byte < 127)) then return cursor + 1
+    if byte < 128 then return p.bad(cursor, "control character")
+    let decoded = utf8::decode(p.text, cursor)
+    if decoded.size < 2 then return p.bad(cursor, "invalid UTF-8")
+    return cursor + decoded.size
+}
+
+// A basic string with an escape, whose first backslash is at from: its text is decoded into a buffer of its
+// own in allocator, which the Doc lists for free.
+fn read_escaped(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    open:      int,
+    start:     int,
+    from:      int,
+    multiline: bool,
+) -> Str | TomlError {
+    let room = closing_guess(p.text, from, multiline) - start
+    let mut out = Array[u8].try_with_cap(mut allocator, room) orelse return MemoryFull
+    for byte in p.text.slice(start, from).as_bytes() { mut out.push(mut allocator, byte) }
+    decode_rest(mut p, mut allocator, &mut out, open, from, multiline) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    let decoded = Str.from_bytes(out)
+    keep(&mut p.doc.decoded, mut allocator, decoded) orelse err {
+        out.free(mut allocator)
+        return err
+    }
+    return decoded
+}
+
+// About where the string with a backslash at from closes, to size the buffer for its text. Decoded text is no
+// longer than its source, and the buffer grows if this guess is short.
+fn closing_guess(text: Str, from: int, multiline: bool) -> int {
+    let mut cursor = from
+    while cursor < text.len() {
+        let byte = text.byte_at(cursor)
+        if (byte == c'"') and ((not multiline) or text.slice(cursor, text.len()).starts_with("\"\"\"")) then break
+        set cursor += if byte == c'\\' then 2 else 1
+    }
+    return min(cursor, text.len()) + 2
+}
+
+// Decodes the rest of a basic string into out, from its first backslash at from to its closing quotes, and
+// leaves the Parser after them.
+fn decode_rest(
+    p:         *mut Parser,
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[u8],
+    open:      int,
+    from:      int,
+    multiline: bool,
+) -> Nothing | TomlError {
+    let mut cursor = from
+    loop {
+        if cursor >= p.text.len() then return p.bad(open, "unclosed string")
+        let byte = p.text.byte_at(cursor)
+        if byte == c'"' {
+            let quotes = Quotes.count(p.text, cursor, c'"', multiline)
+            for _ in 0..quotes.kept { keep(mut out, mut allocator, c'"') orelse return }
+            set cursor += quotes.kept
+            if quotes.closes {
+                set p.pos = cursor + (if multiline then 3 else 1)
+                return
+            }
+        } else if byte == c'\\' {
+            set cursor = decode_escape(p, mut allocator, mut out, cursor, multiline) orelse return
+        } else {
+            let end = char_end(p, open, cursor, multiline) orelse return
+            for copied in p.text.slice(cursor, end).as_bytes() { keep(mut out, mut allocator, copied) orelse return }
+            set cursor = end
+        }
+    }
+}
+
+// At the backslash at offset: adds what the escape stands for to out, and gives the offset after it.
+fn decode_escape(
+    p:         *Parser,
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[u8],
+    offset:    int,
+    multiline: bool,
+) -> int | TomlError {
+    if (offset + 1) >= p.text.len() then return p.bad(offset, "unclosed string")
+    if p.text.byte_at(offset + 1) == {
+        c'b'  => keep(mut out, mut allocator, c'\x08') orelse return
+        c't'  => keep(mut out, mut allocator, c'\t')   orelse return
+        c'n'  => keep(mut out, mut allocator, c'\n')   orelse return
+        c'f'  => keep(mut out, mut allocator, c'\x0c') orelse return
+        c'r'  => keep(mut out, mut allocator, c'\r')   orelse return
+        c'"'  => keep(mut out, mut allocator, c'"')    orelse return
+        c'\\' => keep(mut out, mut allocator, c'\\')   orelse return
+        c'u'  => return decode_code_point(p, mut allocator, mut out, offset, 4)
+        c'U'  => return decode_code_point(p, mut allocator, mut out, offset, 8)
+        else  => {
+            if multiline then return trimmed_end(p, offset)
+            return p.bad(offset, "invalid escape")
+        }
+    }
+    return offset + 2
+}
+
+// The escape \uXXXX or \UXXXXXXXX at offset, with count hex digits: adds its code point to out as UTF-8.
+fn decode_code_point(
+    p:         *Parser,
+    allocator: *mut mem::Allocator,
+    out:       *mut Array[u8],
+    offset:    int,
+    count:     int,
+) -> int | TomlError {
+    let end = offset + 2 + count
+    if end > p.text.len() then return p.bad(offset, "an escape with too few hex digits")
+    let mut code = 0
+    for byte in p.text.slice(offset + 2, end).as_bytes() {
+        let digit = digit_of(byte, 16) orelse return p.bad(offset, "an escape with too few hex digits")
+        set code  = (code * 16) + digit
+    }
+    // Eight hex digits fit a u32, so the conversion cannot fail.
+    if not utf8::valid_cp(u32(code)) then return p.bad(offset, "an escape that is not a Unicode scalar value")
+    let mut bytes = [4]u8(fill = 0)
+    let size = utf8::encode_at(&mut bytes, 0, u32(code))
+    for place in 0..size { keep(mut out, mut allocator, bytes[place]) orelse return }
+    return end
+}
+
+// A backslash that ends a line of a multi-line string, at offset: it takes that line end and every space, tab
+// and line end after it. This gives the offset of what comes next.
+fn trimmed_end(p: *Parser, offset: int) -> int | BadToml {
+    let mut cursor = offset + 1
+    let mut lines  = 0
+    while cursor < p.text.len() {
+        let line_end = line_end_at(p.text, cursor)
+        if line_end > 0 {
+            set lines  += 1
+            set cursor += line_end
+        } else if (p.text.byte_at(cursor) == c' ') or (p.text.byte_at(cursor) == c'\t') {
+            set cursor += 1
+        } else {
+            break
+        }
+    }
+    if lines == 0 then return p.bad(offset, "invalid escape")
+    return cursor
+}
+
+// ---- space, comments and line ends
+
+// Steps over spaces, tabs, comments and line ends, to the next thing on any line.
+fn skip_blank(p: *mut Parser) -> Nothing | BadToml {
+    loop {
+        skip_space(mut p)
+        let byte = p.peek() orelse { return }
+        if byte == {
+            c'#'         => skip_comment(mut p) orelse return
+            c'\n', c'\r' => newline(mut p)      orelse return
+            else         => return
+        }
+    }
+}
+
+// After a header or a key and its value: only a comment may follow on the line.
+fn end_line(p: *mut Parser) -> Nothing | BadToml {
+    skip_space(mut p)
+    if p.sees(c'#') {
+        skip_comment(mut p) orelse return
+    }
+    if p.pos < p.text.len() {
+        newline(mut p) orelse return
+    }
+}
+
+fn newline(p: *mut Parser) -> Nothing | BadToml {
+    let line_end = line_end_at(p.text, p.pos)
+    if line_end == 0 then return p.bad(p.pos, "expected the end of the line")
+    set p.pos += line_end
+}
+
+// At a #: steps to the end of its line. A comment holds no control character but tab, and whole UTF-8.
+fn skip_comment(p: *mut Parser) -> Nothing | BadToml {
+    let mut cursor = p.pos + 1
+    while (cursor < p.text.len()) and (line_end_at(p.text, cursor) == 0) {
+        set cursor = text_char_end(p, cursor) orelse return
+    }
+    set p.pos = cursor
+}
+
+fn skip_space(p: *mut Parser) {
+    while p.sees(c' ') or p.sees(c'\t') { set p.pos += 1 }
+}
+
+fn peek(p: *Parser) -> ?u8 {
+    if p.pos < p.text.len() then return p.text.byte_at(p.pos)
+    return none
+}
+
+fn sees(p: *Parser, byte: u8) -> bool { return (p.pos < p.text.len()) and (p.text.byte_at(p.pos) == byte) }
+
+fn at_line_end(p: *Parser) -> bool { return p.sees(c'\n') or p.sees(c'\r') }
+
+fn rest(p: *Parser) -> Str { return p.text.slice(p.pos, p.text.len()) }
+
+// The BadToml for what is wrong at byte offset of the text, which it turns into a line and a column.
+fn bad(p: *Parser, offset: int, why: Str) -> BadToml {
+    let mut line       = 1
+    let mut line_start = 0
+    for place, byte in p.text.slice(0, min(offset, p.text.len())).as_bytes() {
+        if byte == c'\n' {
+            set line += 1
+            set line_start = place + 1
+        }
+    }
+    return BadToml(line = line, col = (offset - line_start) + 1, why = why)
+}
+
+// ---- building the Doc
+
+fn Node.holding(key: Str, content: Content) -> Node {
+    return Node(key = key, content = content, next = none, lower = none, higher = none, level = 1)
+}
+
+// A new empty table or array, as its number in Doc.containers.
+fn add_container(doc: *mut Doc, allocator: *mut mem::Allocator, origin: Origin) -> int | MemoryFull {
+    keep(
+        &mut doc.containers,
+        mut allocator,
+        Container(first = none, last = none, count = 0, index = none, start = 0, origin = origin),
+    ) orelse return
+    return doc.containers.len() - 1
+}
+
+// A new empty table under key in the table holder, as its number in Doc.containers.
+fn add_table(
+    doc:       *mut Doc,
+    allocator: *mut mem::Allocator,
+    holder:    int,
+    key:       Str,
+    origin:    Origin,
+) -> int | MemoryFull {
+    let made = add_container(mut doc, mut allocator, origin)             orelse return
+    add_member(mut doc, mut allocator, holder, key, Content.Table(made)) orelse return
+    return made
+}
+
+// Adds content under key to the table holder, which has no such key yet.
+fn add_member(
+    doc:       *mut Doc,
+    allocator: *mut mem::Allocator,
+    holder:    int,
+    key:       Str,
+    content:   Content,
+) -> Nothing | MemoryFull {
+    let id = append(mut doc, mut allocator, holder, Node.holding(key, content)) orelse return
+    set doc.containers[holder].index = some(tree_insert(&mut doc.nodes, doc.containers[holder].index, id))
+}
+
+// Adds content at the end of the array holder.
+fn add_element(doc: *mut Doc, allocator: *mut mem::Allocator, holder: int, content: Content) -> Nothing | MemoryFull {
+    let _ = append(mut doc, mut allocator, holder, Node.holding("", content)) orelse return
+}
+
+// Puts node at the end of the container holder, and gives its number in Doc.nodes.
+fn append(doc: *mut Doc, allocator: *mut mem::Allocator, holder: int, node: Node) -> int | MemoryFull {
+    keep(&mut doc.nodes, mut allocator, node) orelse return
+    let id = doc.nodes.len() - 1
+    if let last = doc.containers[holder].last {
+        set doc.nodes[last].next = some(id)
+    } else {
+        set doc.containers[holder].first = some(id)
+    }
+    set doc.containers[holder].last = some(id)
+    set doc.containers[holder].count += 1
+    return id
+}
+
+// Adds x at the end of a, which grows through allocator by doubling when it is full. An allocator with no room
+// is a MemoryFull, not a panic.
+fn keep[T](a: *mut Array[T], allocator: *mut mem::Allocator, x: T) -> Nothing | MemoryFull {
+    if a.len() == a.cap() {
+        let mut wider = Array[T].try_with_cap(mut allocator, max(16, a.cap() * 2)) orelse return MemoryFull
+        for moved in *a { mut wider.push(mut allocator, moved) }
+        // The elements have moved, not died: empty the old buffer before it goes back.
+        mut a.clear()
+        (*a).free(mut allocator)
+        set *a = wider
+    }
+    mut a.push(mut allocator, x)
+}
+
+// Puts node id into the AA tree under top, ordered by key, and gives the tree's new top. The key is not in
+// the tree yet. An AA tree stays balanced whatever the keys are, so it is at most 2 * log2(n + 1) nodes deep.
+fn tree_insert(mut nodes: []mut Node, top: ?int, id: int) -> int {
+    let above = top orelse return id
+    if nodes[id].key < nodes[above].key {
+        set nodes[above].lower = some(tree_insert(mut nodes, nodes[above].lower, id))
+    } else {
+        set nodes[above].higher = some(tree_insert(mut nodes, nodes[above].higher, id))
+    }
+    return split(mut nodes, skew(mut nodes, above))
+}
+
+// A lower child on its parent's level becomes the parent, which keeps the lower side one level down.
+fn skew(mut nodes: []mut Node, top: int) -> int {
+    let lower = nodes[top].lower orelse return top
+    if nodes[lower].level != nodes[top].level then return top
+    set nodes[top].lower    = nodes[lower].higher
+    set nodes[lower].higher = some(top)
+    return lower
+}
+
+// Two higher children in a row on one level: the middle one goes up a level and becomes the parent.
+fn split(mut nodes: []mut Node, top: int) -> int {
+    let higher = nodes[top].higher    orelse return top
+    let far    = nodes[higher].higher orelse return top
+    if nodes[far].level != nodes[top].level then return top
+    set nodes[top].higher   = nodes[higher].lower
+    set nodes[higher].lower = some(top)
+    set nodes[higher].level += 1
+    return higher
+}
+
+// Lists every container's nodes side by side in Doc.order, so at, items and members need no walk.
+fn index_order(doc: *mut Doc, allocator: *mut mem::Allocator) -> Nothing | MemoryFull {
+    let mut order = Array[int].try_with_cap(mut allocator, doc.nodes.len()) orelse return MemoryFull
+    for mut holder in &mut doc.containers {
+        set holder.start = order.len()
+        let mut cursor = holder.first
+        loop {
+            let id = cursor orelse break
+            mut order.push(mut allocator, id)
+            set cursor = doc.nodes[id].next
+        }
+    }
+    set doc.order = order
+}

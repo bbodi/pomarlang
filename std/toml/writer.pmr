@@ -1,0 +1,224 @@
+// The TOML writer: a line at a time into one buffer. What it writes is TOML whatever the keys and strings hold.
+import "std/utf8"
+
+// Writes a TOML document a line at a time: keys and values, comments, and the headers that start tables.
+// It keeps no allocator: each call takes the one its buffer grows through, the same every time.
+// The order of the calls is the order of the text, so write a table's own keys before the header of the next
+// table, and the root table's keys before the first header. A name written twice is not checked: it gives text
+// that Doc.parse refuses.
+// cost: one buffer in allocator, which grows by doubling
+pub struct Writer {
+    out: String,
+}
+
+// A Writer with an empty document. Call it as toml::Writer(mut allocator).
+// panics: the allocator has no room for the buffer
+// cost: a buffer of 256 bytes in allocator
+pub fn Writer(allocator: *mut mem::Allocator) -> Writer {
+    return Writer.with_fields(out = String.with_cap(mut allocator, 256))
+}
+
+// Writes text as a comment, each of its lines after a # of its own.
+// A control character that TOML allows in no comment is written as a space, and a byte that is not UTF-8 as U+FFFD.
+// panics: the allocator cannot grow the buffer
+pub fn comment(w: *mut Writer, allocator: *mut mem::Allocator, text: Str) {
+    for line in text.lines() {
+        mut w.out.push_str(mut allocator, if line.len() == 0 then "#" else "# ")
+        let mut cursor = 0
+        while cursor < line.len() {
+            let end = plain_end(line, cursor, quoted = false)
+            mut w.out.push_str(mut allocator, line.slice(cursor, end))
+            if end == line.len() then break
+            mut w.out.push_str(mut allocator, if line.byte_at(end) < 128 then " " else "\xef\xbf\xbd")
+            set cursor = end + 1
+        }
+        mut w.out.push_str(mut allocator, "\n")
+    }
+}
+
+// Starts the table name, as the header [name] after an empty line: the keys written next are its members.
+// name is a dotted path, so "server.http" is table http in table server. Each part is written bare when TOML
+// allows, in quotes otherwise. A key with a dot in its own name cannot be written here.
+// panics: the allocator cannot grow the buffer
+pub fn table(w: *mut Writer, allocator: *mut mem::Allocator, name: Str) {
+    put_header(mut w, mut allocator, "[", name, "]\n")
+}
+
+// Starts one more table at the end of the array of tables name, as the header [[name]] after an empty line.
+// name is a dotted path, as for table.
+// panics: the allocator cannot grow the buffer
+pub fn array_table(w: *mut Writer, allocator: *mut mem::Allocator, name: Str) {
+    put_header(mut w, mut allocator, "[[", name, "]]\n")
+}
+
+// Writes the line key = "value". The string is escaped, and a byte in it that is not UTF-8 becomes U+FFFD.
+// key is one name, dots included: it is written bare when TOML allows and in quotes otherwise.
+// panics: the allocator cannot grow the buffer
+pub fn kv_str(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, value: Str) {
+    put_key_equals(mut w, mut allocator, key)
+    put_quoted(mut w, mut allocator, value)
+    mut w.out.push_str(mut allocator, "\n")
+}
+
+// Writes the line key = value for an integer. key is one name, as for kv_str.
+// panics: the allocator cannot grow the buffer
+pub fn kv_int(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, value: int) {
+    put_key_equals(mut w, mut allocator, key)
+    put_number(mut w, mut allocator, value)
+    mut w.out.push_str(mut allocator, "\n")
+}
+
+// Writes the line key = value for a float, with the fewest digits that read back as the same f64. An infinity
+// is written inf or -inf and a NaN nan. key is one name, as for kv_str.
+// panics: the allocator cannot grow the buffer
+pub fn kv_f64(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, value: f64) {
+    put_key_equals(mut w, mut allocator, key)
+    if value != value {
+        mut w.out.push_str(mut allocator, "nan")
+    } else if (value - value) != 0.0 {
+        mut w.out.push_str(mut allocator, if value > 0.0 then "inf" else "-inf")
+    } else {
+        put_number(mut w, mut allocator, value)
+    }
+    mut w.out.push_str(mut allocator, "\n")
+}
+
+// Writes the line key = true or key = false. key is one name, as for kv_str.
+// panics: the allocator cannot grow the buffer
+pub fn kv_bool(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, value: bool) {
+    put_key_equals(mut w, mut allocator, key)
+    mut w.out.push_str(mut allocator, if value then "true\n" else "false\n")
+}
+
+// Writes the line key = ["a", "b"], an array of strings on one line, each escaped as kv_str does.
+// panics: the allocator cannot grow the buffer
+pub fn kv_str_array(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, values: []Str) {
+    put_key_equals(mut w, mut allocator, key)
+    mut w.out.push_str(mut allocator, "[")
+    for place, value in values {
+        if place > 0 {
+            mut w.out.push_str(mut allocator, ", ")
+        }
+        put_quoted(mut w, mut allocator, value)
+    }
+    mut w.out.push_str(mut allocator, "]\n")
+}
+
+// Writes the line key = [1, 2], an array of integers on one line.
+// panics: the allocator cannot grow the buffer
+pub fn kv_int_array(w: *mut Writer, allocator: *mut mem::Allocator, key: Str, values: []int) {
+    put_key_equals(mut w, mut allocator, key)
+    mut w.out.push_str(mut allocator, "[")
+    for place, value in values {
+        if place > 0 {
+            mut w.out.push_str(mut allocator, ", ")
+        }
+        put_number(mut w, mut allocator, value)
+    }
+    mut w.out.push_str(mut allocator, "]\n")
+}
+
+// The text written so far. It is the Writer's own buffer, so it is good until the next write.
+// cost: no allocation
+pub fn finish(w: *Writer) -> Str { return w.out.as_str() }
+
+// A header: an empty line when something is above it, then name between open and close.
+fn put_header(w: *mut Writer, allocator: *mut mem::Allocator, open: Str, name: Str, close: Str) {
+    if w.out.len() > 0 {
+        mut w.out.push_str(mut allocator, "\n")
+    }
+    mut w.out.push_str(mut allocator, open)
+    let mut first = true
+    for part in split_byte(name, c'.') {
+        if not first {
+            mut w.out.push_str(mut allocator, ".")
+        }
+        set first = false
+        put_key(mut w, mut allocator, part)
+    }
+    mut w.out.push_str(mut allocator, close)
+}
+
+fn put_key_equals(w: *mut Writer, allocator: *mut mem::Allocator, key: Str) {
+    put_key(mut w, mut allocator, key)
+    mut w.out.push_str(mut allocator, " = ")
+}
+
+// One key: bare when it is made of letters, digits, _ and -, in quotes otherwise, the empty key too.
+fn put_key(w: *mut Writer, allocator: *mut mem::Allocator, key: Str) {
+    if (key.len() > 0) and not key.as_bytes().contains_where({ byte => not is_bare(byte) }) {
+        mut w.out.push_str(mut allocator, key)
+    } else {
+        put_quoted(mut w, mut allocator, key)
+    }
+}
+
+// text as a basic string: in quotes, with " and \ and every control character escaped. Runs that need no
+// escape go out whole.
+fn put_quoted(w: *mut Writer, allocator: *mut mem::Allocator, text: Str) {
+    let hex = "0123456789ABCDEF"
+    mut w.out.push_str(mut allocator, "\"")
+    let mut cursor = 0
+    while cursor < text.len() {
+        let end = plain_end(text, cursor, quoted = true)
+        mut w.out.push_str(mut allocator, text.slice(cursor, end))
+        if end == text.len() then break
+        let byte = text.byte_at(end)
+        if byte == {
+            c'"'    => mut w.out.push_str(mut allocator, "\\\"")
+            c'\\'   => mut w.out.push_str(mut allocator, "\\\\")
+            c'\x08' => mut w.out.push_str(mut allocator, "\\b")
+            c'\t'   => mut w.out.push_str(mut allocator, "\\t")
+            c'\n'   => mut w.out.push_str(mut allocator, "\\n")
+            c'\x0c' => mut w.out.push_str(mut allocator, "\\f")
+            c'\r'   => mut w.out.push_str(mut allocator, "\\r")
+            else    => {
+                if byte >= 128 {
+                    mut w.out.push_str(mut allocator, "\xef\xbf\xbd")
+                } else {
+                    mut w.out.push_str(mut allocator, "\\u00")
+                    mut w.out.push_str(mut allocator, hex.slice(int(byte >> 4), int(byte >> 4) + 1))
+                    mut w.out.push_str(mut allocator, hex.slice(int(byte & 15), int(byte & 15) + 1))
+                }
+            }
+        }
+        set cursor = end + 1
+    }
+    mut w.out.push_str(mut allocator, "\"")
+}
+
+// The end of the bytes from `from` on that go into the text as they are.
+fn plain_end(text: Str, from: int, quoted: bool) -> int {
+    let mut end = from
+    loop {
+        let size = if end < text.len() then plain_size(text, end, quoted) else 0
+        if size == 0 then return end
+        set end += size
+    }
+}
+
+// The bytes that the character at offset takes when it goes into the text as it is, or 0 when it does not: a
+// control character, a byte that is not a part of whole UTF-8, and in a quoted string a ", a \ and a tab, which
+// the string escapes. A comment keeps those three.
+fn plain_size(text: Str, offset: int, quoted: bool) -> int {
+    let byte = text.byte_at(offset)
+    if byte >= 128 {
+        let decoded = utf8::decode(text, offset)
+        return if decoded.size < 2 then 0 else decoded.size
+    }
+    if byte == {
+        c'"', c'\\', c'\t' => return if quoted then 0 else 1
+        c'\x7f'            => return 0
+        else               => return if byte < c' ' then 0 else 1
+    }
+}
+
+// x as println writes it, at the end of the buffer. An f64 comes with a .0 or an exponent, which makes it a
+// TOML float.
+fn put_number[T](w: *mut Writer, allocator: *mut mem::Allocator, x: T) {
+    let mut out = string::Writer.Buffer(string::Buffer(value = w.out, allocator = allocator))
+    core::write(&mut out, x)
+    if out as string::Writer.Buffer {
+        set w.out = out.value.value
+    }
+}

@@ -71,7 +71,7 @@ fn mul(allocator: *mut mem::Allocator, left: []u32, right: []u32) -> Array[u32] 
         }
         set product[i + right.len()] = #cast(u32, carry)
     }
-    while (product.len() > 0) and (product[product.len() - 1] == 0) { mut product.pop() }   // drop leading zeros
+    while (product.len() > 0) and (product[product.len() - 1] == 0) { let _ = mut product.pop() }   // drop leading zeros
     return product
 }
 
@@ -86,7 +86,7 @@ fn div_small(limbs: *mut Array[u32], divisor: u32) -> u32 {
         set limbs[top] = #cast(u32, cur / divisor)
         set rem        = cur % divisor
     }
-    while (limbs.len() > 0) and (limbs[limbs.len() - 1] == 0) { mut limbs.pop() }
+    while (limbs.len() > 0) and (limbs[limbs.len() - 1] == 0) { let _ = mut limbs.pop() }
     return #cast(u32, rem)
 }
 
@@ -186,8 +186,8 @@ fn digits(allocator: *mut mem::Allocator, limbs: []u32) -> int { return format(m
     println("2^500 squared matches: ", limbs_equal(square, power))
     // 100! / (99 * 100) == 98!
     let mut quotient = dup(&mut number_memory, f100)
-    div_small(&mut quotient, 99)
-    div_small(&mut quotient, 100)
+    let _ = div_small(&mut quotient, 99)
+    let _ = div_small(&mut quotient, 100)
     let f98 = factorial(&mut number_memory, 98)
     println("100! / 9900 == 98!: ", limbs_equal(quotient, f98))
 }

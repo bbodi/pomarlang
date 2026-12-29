@@ -30,7 +30,7 @@ fn count_job(job: own CountJob) -> int {
 fn count_lines(allocator: *mut mem::Allocator, file: own os::File) -> int {
     let mut line_count = 0
     for line in os::lines(&mut file, mut allocator) { set line_count += 1 }
-    os::close(own file)
+    let _ = os::close(own file)
     return line_count
 }
 
@@ -46,7 +46,7 @@ fn count_lines(allocator: *mut mem::Allocator, file: own os::File) -> int {
         return
     }
     println("started?")
-    process::wait(own missing_child)
+    let _ = process::wait(own missing_child)
 }
 
 #alloc fn main() {
@@ -92,9 +92,9 @@ fn count_lines(allocator: *mut mem::Allocator, file: own os::File) -> int {
     let own child_stdin = process::take_stdin(&mut tr_child)
     let own from        = process::take_stdout(&mut tr_child)
     os::write(&mut child_stdin, "hello\nworld\n") orelse panic("write failed")
-    os::close(own child_stdin)
+    let _ = os::close(own child_stdin)
     for line in os::lines(&mut from, &mut memory) { println("tr: ", line) }
-    os::close(own from)
+    let _ = os::close(own from)
     println("tr ok ", process::wait(own tr_child).success())
 
     // a pipe read on another thread while this one waits
@@ -175,7 +175,7 @@ fn count_lines(allocator: *mut mem::Allocator, file: own os::File) -> int {
             set wrote = false
         }
     }
-    os::close(own gin)
+    let _ = os::close(own gin)
     println("write to ended child failed: ", not wrote, ", code ", process::wait(own g).code)
     let sigpipe_status = #alloc process::Status.run(
         &mut memory,

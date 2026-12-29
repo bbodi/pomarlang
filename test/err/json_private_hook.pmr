@@ -1,0 +1,9 @@
+// A json hook this module cannot see still means no default: it would show the private fields.
+import "std/json"
+import "lib/json_pairs"
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::KB, name = "json_private_hook")
+    let mut allocator = mut arena.allocator()
+    println(json::encode(&mut allocator, json_pairs::PairMap.of(1, 2)))   // error: PairMap[int, int] has no #impl(json::to_json)
+}

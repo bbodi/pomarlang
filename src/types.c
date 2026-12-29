@@ -65,6 +65,15 @@ TypeId type_slice(TypeId elem, u32 mut) {
 	if (types.v[t].decl == NONE) types.v[t].decl = slice_decl;
 	return t;
 }
+TypeId unchecked_slice_inner(TypeId t) {
+	if (t == NONE) return NONE;
+	Type *ty = &types.v[t];
+	if (ty->kind != TY_STRUCT || ty->decl == NONE || ty->count != 1 || ty->targs == NONE) return NONE;
+	Decl *d = &decls.v[ty->decl];
+	if (d->mod != prelude_array_mod || strcmp(str_of(d->name), "UncheckedSlice")) return NONE;
+	TypeId st = tfields.v[ty->fields].type;
+	return TK(st) == TY_SLICE ? st : NONE;
+}
 TypeId type_thread(TypeId result) {
 	TypeId t = intern_type(TY_THREAD, result, 0);
 	if (types.v[t].decl == NONE) types.v[t].decl = thread_decl;

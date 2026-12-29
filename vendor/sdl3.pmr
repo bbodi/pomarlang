@@ -3357,38 +3357,38 @@ fn quit_part(subsystem: u32) {
 // Sets the window title.
 // cost: allocates a NUL-terminated copy of title in allocator
 pub #alloc fn set_title(allocator: *mut mem::Allocator, w: *Window, title: Str) {
-    #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
+    let _ = #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
 }
 
 // The window's size in pixels.
 pub fn size(w: *Window) -> struct { w: int, h: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
-    #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
+    let _ = #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
     return struct(w = int(x), h = int(y))
 }
 
 // Starts a frame by clearing it to the color (r, g, b), which also becomes the draw color. Pair with end_frame.
 pub fn begin_frame(w: *Window, r: u8, g: u8, b: u8) {
-    #unsafe set_render_draw_color(w.ren, r, g, b, 255)
-    #unsafe render_clear(w.ren)
+    let _ = #unsafe set_render_draw_color(w.ren, r, g, b, 255)
+    let _ = #unsafe render_clear(w.ren)
 }
 
 // Shows the frame drawn since begin_frame.
-pub fn end_frame(w: *Window) { #unsafe render_present(w.ren) }
+pub fn end_frame(w: *Window) { let _ = #unsafe render_present(w.ren) }
 
 // Sets the draw color that fill_rect and line use.
-pub fn color(w: *Window, r: u8, g: u8, b: u8, a: u8) { #unsafe set_render_draw_color(w.ren, r, g, b, a) }
+pub fn color(w: *Window, r: u8, g: u8, b: u8, a: u8) { let _ = #unsafe set_render_draw_color(w.ren, r, g, b, a) }
 
 // Fills a rectangle in the draw color. Its top left corner is (x, y), and it is `width` wide and `h` high.
 pub fn fill_rect(w: *Window, x: f32, y: f32, width: f32, h: f32) {
     let rectangle = FRect(x = x, y = y, w = width, h = h)
-    #unsafe render_fill_rect(w.ren, &rectangle)
+    let _ = #unsafe render_fill_rect(w.ren, &rectangle)
 }
 
 // Draws a line from (x1, y1) to (x2, y2) in the draw color.
 pub fn line(w: *Window, x1: f32, y1: f32, x2: f32, y2: f32) {
-    #unsafe render_line(w.ren, x1, y1, x2, y2)
+    let _ = #unsafe render_line(w.ren, x1, y1, x2, y2)
 }
 
 // Sets the SDL hint `name` (a HINT_ constant) to `value`. Returns false if SDL refused it.
@@ -3436,7 +3436,7 @@ pub #alloc fn AudioOut.open_audio(allocator: *mut mem::Allocator, rate: int) -> 
 }
 
 // Starts playback, or resumes it after a pause.
-pub fn audio_resume(a: *AudioOut) { #unsafe resume_audio_stream_device(a.stream) }
+pub fn audio_resume(a: *AudioOut) { let _ = #unsafe resume_audio_stream_device(a.stream) }
 
 // Queues the samples for playback. Returns false if SDL refused them.
 pub fn audio_put(a: *AudioOut, samples: []f32) -> bool {
@@ -3486,11 +3486,11 @@ pub #alloc fn GlWindow.open(
     vsync:  bool = true,
 ) -> own GlWindow | OpenFailed {
     if not (#alloc #unsafe init_sub_system(INIT_VIDEO)) then return OpenFailed(reason = error_str(mut allocator))
-    #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 4)
-    #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 6)
-    #unsafe gl_set_attribute(GL_CONTEXT_PROFILE_MASK,  GL_CONTEXT_PROFILE_CORE)
-    #unsafe gl_set_attribute(GL_DOUBLEBUFFER,          1)
-    #unsafe gl_set_attribute(GL_DEPTH_SIZE,            24)
+    let _ = #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 4)
+    let _ = #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 6)
+    let _ = #unsafe gl_set_attribute(GL_CONTEXT_PROFILE_MASK, GL_CONTEXT_PROFILE_CORE)
+    let _ = #unsafe gl_set_attribute(GL_DOUBLEBUFFER, 1)
+    let _ = #unsafe gl_set_attribute(GL_DEPTH_SIZE, 24)
     let flags = WINDOW_OPENGL | (if hidden then WINDOW_HIDDEN else WINDOW_RESIZABLE)
     let name  = title.to_cstr(mut allocator)
     let win   = #alloc #unsafe create_window(
@@ -3502,11 +3502,11 @@ pub #alloc fn GlWindow.open(
     // Mesa gives its newest version for a 3.3 request, but NVIDIA on Windows gives just 3.3:
     // ask for 4.6 first, then 3.3 where the driver has less (macOS stops at 4.1)
     let ctx = (#alloc #unsafe gl_create_context(win)) orelse {
-        #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 3)
-        #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 3)
+        let _ = #unsafe gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 3)
+        let _ = #unsafe gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 3)
         (#alloc #unsafe gl_create_context(win)) orelse return OpenFailed.undo_gl(mut allocator, win)
     }
-    #unsafe gl_set_swap_interval(if vsync then 1 else 0)
+    let _ = #unsafe gl_set_swap_interval(if vsync then 1 else 0)
     return GlWindow(
         win        = win,
         ctx        = ctx,
@@ -3533,20 +3533,20 @@ fn OpenFailed.undo_gl(allocator: *mut mem::Allocator, win: ?*u8) -> OpenFailed {
 
 // Destroys the OpenGL context and the window, and shuts down SDL's video subsystem.
 pub fn close(w: own GlWindow) {
-    #unsafe gl_destroy_context(w.ctx)
+    let _ = #unsafe gl_destroy_context(w.ctx)
     #unsafe destroy_window(w.win)
     quit_part(INIT_VIDEO)
     #unsafe forget(own w)
 }
 
 // Shows what OpenGL drew this frame, by swapping the window's two buffers.
-pub fn swap(w: *GlWindow) { #unsafe gl_swap_window(w.win) }
+pub fn swap(w: *GlWindow) { let _ = #unsafe gl_swap_window(w.win) }
 
 // The window's current size in pixels. Pass it to gl::viewport after the window is resized.
 pub fn drawable_size(w: *GlWindow) -> struct { w: int, h: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
-    #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
+    let _ = #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
     return struct(w = int(x), h = int(y))
 }
 
@@ -3619,7 +3619,7 @@ pub fn set_relative_mouse(w: *mut GlWindow, enabled: bool) {
 pub fn mouse_position(_window: *GlWindow) -> struct { x: f32, y: f32 } {
     let mut x: f32 = 0.0
     let mut y: f32 = 0.0
-    #unsafe get_mouse_state(&mut x, &mut y)
+    let _ = #unsafe get_mouse_state(&mut x, &mut y)
     return struct(x = x, y = y)
 }
 
@@ -3629,5 +3629,5 @@ pub fn focused(w: *GlWindow) -> bool { return ((#unsafe get_window_flags(w.win))
 // Sets the window title.
 // cost: allocates a NUL-terminated copy of title in allocator
 pub #alloc fn set_title(w: *GlWindow, allocator: *mut mem::Allocator, title: Str) {
-    #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
+    let _ = #alloc #unsafe set_window_title(w.win, title.to_cstr(mut allocator).ptr())
 }

@@ -676,7 +676,7 @@ fn bad_request(allocator: *mut mem::Allocator, stream: *mut Stream, failure: Htt
     if failure as HttpError.{
         BadMessage => {
             let r = Response.text(mut allocator, 400, fmt(mut allocator, "bad request: ", failure.why, "\n"))
-            write_response(mut allocator, mut stream, &r, keep = false, head_only = false)
+            let _ = write_response(mut allocator, mut stream, &r, keep = false, head_only = false)
         }
         else => {}
     }
@@ -1006,7 +1006,7 @@ pub fn Exchange.next(
 // Sends resp as the answer to x's request, then closes the connection.
 // A client that has already left is not an error, because there is nobody to tell.
 pub fn respond(x: own Exchange, allocator: *mut mem::Allocator, resp: Response) {
-    write_response(mut allocator, &mut x.conn, &resp, keep = false, head_only = x.req.method == "HEAD")
+    let _ = write_response(mut allocator, &mut x.conn, &resp, keep = false, head_only = x.req.method == "HEAD")
     s_close(own x.conn)
 }
 
@@ -1074,8 +1074,8 @@ pub #alloc fn serve_on[S](
         accept_peer    = accept_peer,
         handler_memory = handler_memory,
     )
-    work(mut w)
-    for handle in consume(own threads) { thread::join(own handle) }
+    let _ = work(mut w)
+    for handle in consume(own threads) { let _ = thread::join(own handle) }
     panic("http::serve_on: the workers stopped")
 }
 

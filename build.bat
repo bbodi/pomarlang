@@ -6,6 +6,7 @@ cd /d "%~dp0"
 call "%~dp0vsenv.bat" || exit /b 1
 set "TG=%~1"
 if "%TG%"=="" set "TG=%TINYGEN%"
+if "%TG%"=="" if exist "%~dp0tinygen\include\tinygen.h" set "TG=%~dp0tinygen"
 if "%TG%"=="" set "TG=%~dp0..\tinygen"
 if not exist "%TG%\include\tinygen.h" echo build.bat: no tinygen at %TG%: pass its checkout, or set TINYGEN & exit /b 1
 if not exist build mkdir build
@@ -16,8 +17,8 @@ cl %CFLAGS% /c /I "%TG%\include" /Fo:build\tinygen.o "%TG%\src\tinygen.c" || exi
 echo == compiling the runtime rt\rt.c
 cl %CFLAGS% /c /Fo:build\rt.o rt\rt.c || exit /b 1
 set /p VERSION=<VERSION
-echo == compiling the compiler: 10 C files in one cl run (a few minutes at /O2)
-cl %CFLAGS% /DPOMAR_VERSION=\"%VERSION%\" /I "%TG%\include" /Fo:build\ /Fe:build\pomar.exe src\util.c src\lex.c src\parse.c src\types.c src\check.c src\load.c src\gen.c src\fmt.c src\apicmd.c src\main.c /link /STACK:67108864 build\tinygen.o || exit /b 1
+echo == compiling the compiler: 11 C files in one cl run (a few minutes at /O2)
+cl %CFLAGS% /DPOMAR_VERSION=\"%VERSION%\" /I "%TG%\include" /Fo:build\ /Fe:build\pomar.exe src\util.c src\lex.c src\parse.c src\types.c src\check.c src\load.c src\gen.c src\fmt.c src\apicmd.c src\auditcmd.c src\main.c /link /STACK:67108864 build\tinygen.o || exit /b 1
 echo == building the language server
 build\pomar.exe build tools\lsp\lsp.pmr -o build\pomar-lsp.tmp.exe --release || exit /b 1
 move /y build\pomar-lsp.tmp.exe build\pomar-lsp.exe >nul || exit /b 1

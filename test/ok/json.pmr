@@ -10,13 +10,19 @@ pub #impl(json::to_json) fn write_json(point: Point, w: *mut json::Writer) {
     })
 }
 
-pub #impl(json::from_json) fn read_point(
-    value:     *json::Value,
-    allocator: *mut mem::Allocator,
-) -> Point | json::Mismatch {
-    let x = json::read[int](value, mut allocator, "x") orelse return
-    let y = json::read[int](value, mut allocator, "y") orelse return
-    return Point(x = x, y = y)
+pub #impl(json::from_json) fn read_point(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Point | json::JsonError {
+    let mut x: ?int = none
+    let mut y: ?int = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == {
+            "x"  => set x = some(json::member[int](mut r, mut allocator, key) orelse return)
+            "y"  => set y = some(json::member[int](mut r, mut allocator, key) orelse return)
+            else => json::skip_value(mut r) orelse return
+        }
+    }
+    return Point(x = json::required(x, "x") orelse return, y = json::required(y, "y") orelse return)
 }
 
 struct User {
@@ -41,15 +47,56 @@ pub #impl(json::to_json) fn write_json(user: User, w: *mut json::Writer) {
     })
 }
 
-pub #impl(json::from_json) fn read_user(value: *json::Value, allocator: *mut mem::Allocator) -> User | json::Mismatch {
-    let name  = json::read[Str](value, mut allocator, "name")          orelse return
-    let age   = json::read[u8](value, mut allocator, "age")            orelse return
-    let email = json::read[?Str](value, mut allocator, "email")        orelse return
-    let tags  = json::read[Array[Str]](value, mut allocator, "tags")   orelse return
-    let path  = json::read[Array[Point]](value, mut allocator, "path") orelse return
-    let score = json::read[f64](value, mut allocator, "score")         orelse return
-    let admin = json::read[bool](value, mut allocator, "admin")        orelse return
-    return User(name = name, age = age, email = email, tags = tags, path = path, score = score, admin = admin)
+// Reads the members in the order of the text. Each array is read item by item.
+pub #impl(json::from_json) fn read_user(r: *mut json::Reader, allocator: *mut mem::Allocator) -> User | json::JsonError {
+    let mut name: ?Str          = none
+    let mut age: ?u8            = none
+    let mut email: ?Str         = none
+    let mut tags: ?Array[Str]   = none
+    let mut path: ?Array[Point] = none
+    let mut score: ?f64         = none
+    let mut admin: ?bool        = none
+    json::expect_object(mut r, mut allocator) orelse return
+    loop {
+        let key = (json::next_key(mut r, mut allocator) orelse return) orelse break
+        if key == {
+            "name"  => set name = some(json::member[Str](mut r, mut allocator, key) orelse return)
+            "age"   => set age = some(json::member[u8](mut r, mut allocator, key) orelse return)
+            "email" => set email = json::member[?Str](mut r, mut allocator, key) orelse return
+            "tags"  => set tags = some(read_tags(mut r, mut allocator) orelse return)
+            "path"  => set path = some(json::member[Array[Point]](mut r, mut allocator, key) orelse return)
+            "score" => set score = some(json::member[f64](mut r, mut allocator, key) orelse return)
+            "admin" => set admin = some(json::member[bool](mut r, mut allocator, key) orelse return)
+            else    => json::skip_value(mut r) orelse return
+        }
+    }
+    return User(
+        name  = json::required(name, "name") orelse return,
+        age   = json::required(age, "age") orelse return,
+        email = email,
+        tags  = json::required(tags, "tags") orelse return,
+        path  = json::required(path, "path") orelse return,
+        score = json::required(score, "score") orelse return,
+        admin = json::required(admin, "admin") orelse return,
+    )
+}
+
+// An array read by hand: expect_array, then next_item before each element.
+fn read_tags(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Array[Str] | json::JsonError {
+    json::expect_array(mut r, mut allocator) orelse return
+    let mut tags = Array[Str].with_cap(mut allocator, json::size_hint(r))
+    loop {
+        let more = json::next_item(mut r) orelse return
+        if not more then break
+        let tag = json::from_json[Str](mut r, mut allocator) orelse err {
+            if err as json::JsonError.{
+                BadJson  => return err
+                Mismatch => return json::Mismatch(path = fmt(mut allocator, "tags[", tags.len(), "]"), why = err.why)
+            }
+        }
+        mut tags.push(mut allocator, tag)
+    }
+    return tags
 }
 
 fn or_null(x: ?json::Value) -> json::Value { return x orelse json::Value.Null }
@@ -215,7 +262,27 @@ fn bad_user(allocator: *mut mem::Allocator, text: Str) {
         "{\"name\": \"x\", \"age\": 3, \"tags\": [], \"path\": [], \"score\": 1, \"admin\": false, \"extra\": 1}",
     )
     bad_user(&mut memory, "[]")
+    // the first thing wrong in the text is the error: the name before the comma, the comma when the name fits
     bad_user(&mut memory, "{\"name\": 1,}")
+    bad_user(&mut memory, "{\"name\": \"x\",}")
+    bad_user(&mut memory, "{\"name\": \"x\", \"age\": 3, \"skipped\": [1, {\"deep\": \"\\x\"}]}")
+
+    // the Reader by hand: peek, skip_value, size_hint, finish
+    let mut reader = json::Reader(" [ {\"a\": [1, 2]}, \"two\", 3.5, null ] ")
+    json::expect_array(&mut reader, &mut memory) orelse err { panic(err) }
+    print(json::size_hint(&reader), ":")
+    loop {
+        let more = json::next_item(&mut reader) orelse err { panic(err.why) }
+        if not more then break
+        print(" ", json::peek(&mut reader) orelse err { panic(err.why) })
+        json::skip_value(&mut reader) orelse err { panic(err.why) }
+    }
+    println("")
+    json::finish(&mut reader)          orelse err { panic(err.why) }
+    let wrapped = json::Value.parse(&mut memory, "{\"point\": {\"x\": 5, \"y\": 6}}") orelse err { panic(err.why) }
+    let inner   = wrapped.get("point") orelse json::Value.Null
+    let moved   = json::from_value[Point](&inner, &mut memory) orelse err { panic(err) }
+    println(moved.x, " ", moved.y)
 
     // strictness
     bad(&mut memory, "")

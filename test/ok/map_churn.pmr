@@ -25,8 +25,8 @@ fn check(table: *Map[int, int], first: int) -> bool {
     }
     let mut unsound = 0
     for round in 0..200000 {
-        mut fixed.remove(round)
-        mut grown.remove(round)
+        let _ = mut fixed.remove(round)
+        let _ = mut grown.remove(round)
         let key = round + LIVE
         if not mut fixed.try_put(key, key * 3) then panic("fixed is full")
         mut grown.put(&mut allocator, key, key * 3)
@@ -40,7 +40,7 @@ fn check(table: *Map[int, int], first: int) -> bool {
         let mut churned = Map[int, int].with_cap(&mut allocator, 100000)
         for key in 0..100000 { if not mut churned.try_put(key, key) then panic("big is full") }
         for round in 0..400000 {
-            mut churned.remove(round)
+            let _ = mut churned.remove(round)
             if not mut churned.try_put(round + 100000, round) then panic("big is full")
         }
         churned
@@ -56,7 +56,7 @@ fn check(table: *Map[int, int], first: int) -> bool {
         let row  = [40]int(fill = round)
         if not mut names.try_put(word, row) then panic("names is full")
         let gone = words[(round + 7) % words.len()]
-        mut names.remove(gone)
+        let _ = mut names.remove(gone)
         if has(&names, gone) {
             set wrong += 1
         }

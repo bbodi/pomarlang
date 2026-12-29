@@ -123,6 +123,8 @@ static int writable(u32 n) {
 	case N_INDEX: {
 		TypeId bt = node_type[NA(n)];
 		TypeId ub = TK(bt) == TY_PTR ? types.v[bt].a : bt;
+		TypeId st = unchecked_slice_inner(ub);
+		if (st != NONE) ub = st;
 		if (TK(ub) == TY_SLICE && types.v[ub].b != 1) return 0;   /* Slice[T]: read-only elements */
 		if (TK(bt) == TY_PTR) return types.v[bt].b != 0 && TK(ub) != TY_STR;
 		if (TK(bt) == TY_STR) return 0;
@@ -329,6 +331,9 @@ static int buffer_on_stack(u32 r, u32 tok) {
 	if (TK(cont) == TY_ARRAY) return 0;   /* even a pointer to a local Array header views its arena buffer */
 	return (TK(t) == TY_FIXED && place_on_stack(r)) || stack_source(r, tok);
 }
+static int unchecked_slice_accessor(const Decl *fn) {
+	return fn->mod == prelude_array_mod && (fn->name == intern_c("at") || fn->name == intern_c("at_mut"));
+}
 /* may this value hold the address of stack memory? */
 static int stack_source(u32 n, u32 tok) {
 	if (n == NONE) return 0;
@@ -350,6 +355,14 @@ static int stack_source(u32 n, u32 tok) {
 				if (recv != NONE) return stack_source(recv, tok);
 			} else if (bi == BI_THREAD_SPAWN && NB(n) != NONE && extra.v[NB(n)] >= 2) {
 				return stack_source(extra.v[NB(n) + 2], tok);
+			}
+		} else if (node_ref[n] != NONE && node_aux[n] != NONE && decls.v[node_ref[n]].mod == prelude_array_mod) {
+			/* UncheckedSlice and its accessors borrow the first argument's buffer just like slice. */
+			Decl *fn = &decls.v[node_ref[n]];
+			if (fn->kind == D_FN && (fn->name == intern_c("unchecked") || fn->name == intern_c("as_slice") ||
+					unchecked_slice_accessor(fn))) {
+				u32 recv = extra.v[node_aux[n]];
+				if (recv != NONE) return buffer_on_stack(recv, tok);
 			}
 		}
 		break;
@@ -830,6 +843,85 @@ static COLD int narrow_refused(u32 base, u32 tok) {
 	return 0;
 }
 
+static int is_user_type(TypeId t);
+
+/* ---- a container a for loop iterates keeps its shape while the body runs ----
+   The loop reads the container again at each step, so the body may write its elements (set xs[i] = v, set *p = v)
+   but not the container: no set of it, no &mut or mut of it, no set m[k] = v, which may insert. The same holds for a
+   place that contains it, s while s.items is iterated. An own move needs no rule here: the loop's state check
+   refuses one the loop could go on after. Not seen: a write through another pointer to the container, and one a
+   function makes that gets the struct around it as mut p. */
+enum { STEP_FIELD, STEP_INDEX, STEP_DEREF };
+typedef struct { u32 root, n; struct { u32 kind, v; } step[16]; } PlaceSteps;   /* v: the field's name or the index node */
+
+static int add_step(PlaceSteps *p, u32 kind, u32 v) {
+	if (p->n == 16) return 0;
+	p->step[p->n].kind = kind; p->step[p->n++].v = v;
+	return 1;
+}
+/* the binding a place starts from and the steps to it, pointers crossed included; 0 when a call is on the way */
+static int place_steps(u32 n, PlaceSteps *p) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL:
+		if (!is_place(n)) return 0;
+		p->root = node_ref[n]; p->n = 0;
+		return 1;
+	case N_DEREF: return place_steps(NA(n), p) && add_step(p, STEP_DEREF, 0);
+	case N_FIELDX: case N_INDEX: {
+		if (!place_steps(NA(n), p)) return 0;
+		TypeId base = node_type[NA(n)];
+		if (base != NONE && TK(base) == TY_PTR && !add_step(p, STEP_DEREF, 0)) return 0;
+		return NK(n) == N_FIELDX ? add_step(p, STEP_FIELD, TOKSTR(NT(n))) : add_step(p, STEP_INDEX, NB(n));
+	}
+	}
+	return 0;
+}
+
+/* set place = v; &mut place; mut p, a pointer passed on; either of the two given for a []mut T, which writes elements only */
+enum { CHANGE_SET, CHANGE_LEND, CHANGE_RELEND, CHANGE_ELEMENTS };
+static u32 lends_elements = NONE;   /* the argument being checked only gives access to elements: get_ptr's map, a []mut T */
+
+static COLD void source_changed(u32 place, u32 source, u32 tok) {
+	const char *changed = xstrdup(arg_text(place)), *iterated = xstrdup(arg_text(source));
+	TypeId t = node_type[source];
+	if (t != NONE && TK(t) == TY_PTR) t = types.v[t].a;
+	const char *fix = t != NONE && TK(t) == TY_MAP ? "collect the changes and make them after the loop" :
+		"collect the changes and make them after the loop, or loop over an index";
+	if (!strcmp(changed, iterated)) error_at(tok, "cannot change %s while for iterates it: %s", changed, fix);
+	else error_at(tok, "cannot change %s while for iterates %s: %s", changed, iterated, fix);
+	free((char *)changed); free((char *)iterated);
+}
+/* the body of a for changes place: refused when an enclosing for iterates it or something in it */
+static NOINLINE void check_source_change(u32 place, int how, u32 tok) {
+	PlaceSteps changed, source;
+	int known = 0;
+	for (u32 i = loops.n; i-- > 0;) {
+		if (loops.v[i].source == NONE || loops.v[i].leaving) continue;
+		if (!known && !place_steps(place, &changed)) return;
+		if (!known && how != CHANGE_SET && TK(node_type[place]) == TY_PTR && !add_step(&changed, STEP_DEREF, 0)) return;
+		known = 1;
+		u32 from = loops.v[i].source;
+		if (!place_steps(from, &source) || source.root != changed.root) continue;
+		if (TK(node_type[from]) == TY_PTR && !add_step(&source, STEP_DEREF, 0)) continue;
+		if (changed.n > source.n) continue;
+		u32 k = 0;
+		for (; k < changed.n && source.step[k].kind == changed.step[k].kind; k++) {
+			u32 a = source.step[k].v, b = changed.step[k].v;
+			if (source.step[k].kind == STEP_INDEX ? !same_place(a, b) : a != b) break;
+		}
+		if (k < changed.n) continue;
+		/* an element that holds what is iterated, grid[0] in grid, can still be replaced */
+		if (how == CHANGE_ELEMENTS && k == source.n) continue;
+		/* set p = q moves the pointer; the container it pointed at stays as it is */
+		if (how == CHANGE_SET) while (k < source.n && source.step[k].kind != STEP_DEREF) k++;
+		if (how == CHANGE_SET && k < source.n) continue;
+		/* f(mut app) while app.rows is iterated: every helper of a program takes its state so, and few change rows */
+		if (how == CHANGE_RELEND && k < source.n && is_user_type(node_type[place])) continue;
+		source_changed(place, from, tok);
+		return;
+	}
+}
+
 static void use_place(u32 n) {
 	if (suppress_use) return;
 	int ex; u32 p = place_path(n, &ex);
@@ -1126,7 +1218,11 @@ static TypeId check_index(u32 n) {
 	TypeId bt = check_expr(NA(n), NONE);
 	write_ctx = 0;
 	TypeId ub = TK(bt) == TY_PTR ? types.v[bt].a : bt;
-	if (is_user_type(bt)) return index_by_call(n, bt, w);
+	TypeId st = unchecked_slice_inner(ub);
+	if (st != NONE) {
+		if (w && types.v[st].b != 1) error_at(NT(n), "%s has read-only elements", type_str(ub));
+		ub = st;
+	} else if (is_user_type(bt)) return index_by_call(n, bt, w);
 	suppress_use = 0;
 	if (TK(ub) == TY_MAP) {
 		/* m[k]: the key is checked like put's */
@@ -1144,7 +1240,8 @@ static TypeId check_index(u32 n) {
 		NK(NB(n)) == N_UN && NX(NB(n)) == T_MINUS && NK(NA(NB(n))) == N_INT && nums.v[NA(NA(NB(n)))] != 0)
 		error_at(NT(NB(n)), "negative indexes do not count from the end: write xs[len(xs) - 1] for the last element");
 	int ro = (node_cfl[NA(n)] & C_RO) != 0;
-	if (TK(bt) == TY_PTR) { if (!types.v[bt].b) ro = 1; bt = types.v[bt].a; node_cfl[n] |= C_AUTODEREF; }
+	if (TK(bt) == TY_PTR) { if (!types.v[bt].b) ro = 1; node_cfl[n] |= C_AUTODEREF; }
+	bt = ub;
 	if (TK(bt) == TY_SLICE && types.v[bt].b != 1) ro = 1;   /* Slice[T]: its ptr is a *T */
 	TypeId et;
 	switch (TK(bt)) {
@@ -1255,7 +1352,9 @@ static COLD void mark_missing_ptr(u32 a, const char *fname, TypeId pointee, cons
 }
 /* mut x.f() on a value x: the receiver is &mut x. The node becomes that address; x is checked again under it */
 static COLD void recv_mut_addr(u32 a) {
-	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT | (NF(a) & F_UNSAFEFN); nodes.v[a].aux = 0;   /* #unsafe mut g.f() keeps its mark */
+	/* The receiver has already been resolved. Only a global needs the call's #unsafe on its address. */
+	int marked = (NF(a) & F_UNSAFEFN) && global_root(NA(a)) != NONE;
+	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT | (marked ? F_UNSAFEFN : 0); nodes.v[a].aux = 0;
 }
 /* was a written mut x.f(): its call's receiver carries the moved mark, so the *mut it gives may be passed on */
 static COLD int chain_marked(u32 a) {
@@ -1307,6 +1406,7 @@ static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 				if (TK(t) != TY_BAD) error_at(NT(a), "%s is not a *mut pointer, write &mut %s", type_str(t), arg_text(a));
 				return TYPE_BAD;
 			}
+			if (loops.n && a != lends_elements) check_source_change(NA(a), CHANGE_LEND, NT(a));
 			return types.v[t].a;
 		}
 		TypeId t = check_expr(a, NONE);

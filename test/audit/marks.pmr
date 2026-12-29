@@ -1,0 +1,21 @@
+// #unsafe on a global's address and on a mut receiver: the mark has no node of its own.
+struct Counter { hits: int }
+
+#unsafe let mut counter = Counter(hits = 0)
+
+#unsafe let mut table = [3]int(fill = 0)
+
+fn bump(c: *mut Counter) {
+    set c.hits = c.hits + 1
+}
+
+fn store(slot: *mut int, value: int) {
+    set *slot = value
+}
+
+fn main() {
+    #unsafe mut counter.bump()
+    store(#unsafe &mut table[1], 7)
+    #unsafe set table[0] = counter.hits
+    println(table[0] + table[1])
+}

@@ -46,7 +46,7 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
-	if (!strcmp(nm, "grow")) return BI_GROW;
+	if (!strcmp(nm, "ensure_cap")) return BI_ENSURE_CAP;
 	if (!strcmp(nm, "try_push")) return BI_TRY_PUSH;
 	if (!strcmp(nm, "try_push_str")) return BI_TRY_PUSH_STR;
 	if (!strcmp(nm, "try_insert_at")) return BI_TRY_INSERT_AT;
@@ -107,7 +107,9 @@ StrId decl_node_name(u32 n) {
    module that share a name are told apart by it. NONE for no parameter, a type parameter, an unnamed type */
 static COLD StrId fn_shared_type(u32 n) {
 	u32 rec = NA(n);
-	if (NK(n) != N_FN || NB(n) || NX(n) == FN_BUILTIN || NX(n) == FN_DECL || extra.v[rec + 1] == 0) return NONE;
+	if (NK(n) != N_FN || NB(n) || NX(n) == FN_DECL || extra.v[rec + 1] == 0) return NONE;
+	/* len has a named Slice receiver and an ordinary overload for UncheckedSlice. */
+	if (NX(n) == FN_BUILTIN && TOKSTR(NT(n)) != S_len) return NONE;
 	u32 tn = NA(extra.v[extra.v[rec]]);
 	while (NK(tn) == N_TY_PTR) tn = NA(tn);
 	if (NK(tn) == N_TY_NUM) return types.v[num_type_of_kw(NX(tn))].name;

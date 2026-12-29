@@ -149,22 +149,22 @@ fn png_pixels(allocator: *mut mem::Allocator, png: []u8, w: int, h: int) -> Arra
     // the same frame again: nothing is painted
     {
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, area, &image)
+        let _ = draw_image(&mut frame, &mut memory, area, &image)
         show(&mut frame)
     }
     assert(not output(&terminal).contains("1337"))
     // a cell over it written: painted again over it
     {
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, area, &image)
-        put(&mut frame, 2, 1, "x")
+        let _ = draw_image(&mut frame, &mut memory, area, &image)
+        let _ = put(&mut frame, 2, 1, "x")
         show(&mut frame)
     }
     assert(output(&terminal).contains("1337"))
     {
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, area, &image)
-        put(&mut frame, 2, 1, "x")
+        let _ = draw_image(&mut frame, &mut memory, area, &image)
+        let _ = put(&mut frame, 2, 1, "x")
         show(&mut frame)
     }
     assert(not output(&terminal).contains("1337"))
@@ -199,8 +199,8 @@ fn png_pixels(allocator: *mut mem::Allocator, png: []u8, w: int, h: int) -> Arra
 // whether a frame of image in 6 by 2 cells, with text at the top left, paints it
 fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *Image, text: Str) -> bool {
     let mut frame = Frame(mut allocator, mut terminal)
-    draw_image(&mut frame, mut allocator, Rect(x = 0, y = 0, w = 6, h = 2), image)
-    put(&mut frame, 0, 0, text)
+    let _ = draw_image(&mut frame, mut allocator, Rect(x = 0, y = 0, w = 6, h = 2), image)
+    let _ = put(&mut frame, 0, 0, text)
     show(&mut frame)
     return output(terminal).contains("1337")
 }
@@ -216,7 +216,7 @@ fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *
     let mut frame = Frame(&mut memory, &mut terminal)
     // 2 by 2 cells of a pixel each, the right column cut off
     clipped(&mut frame, Rect(x = 0, y = 0, w = 1, h = 2), {
-        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 2, h = 2), &image)
+        let _ = draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 2, h = 2), &image)
     })
     show(&mut frame)
     assert(output(&terminal).contains("width=1;height=2;"))
@@ -250,14 +250,14 @@ fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *
     assert(output(&terminal).contains("\x1b\\\x1b8"))
     {
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, area, &image)
+        let _ = draw_image(&mut frame, &mut memory, area, &image)
         show(&mut frame)
     }
     assert(not output(&terminal).contains("\x1bP"))
     // moved: painted at its new place
     {
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, Rect(x = 1, y = 0, w = 3, h = 2), &image)
+        let _ = draw_image(&mut frame, &mut memory, Rect(x = 1, y = 0, w = 3, h = 2), &image)
         show(&mut frame)
     }
     assert(output(&terminal).contains("\x1b[1;2H\x1bP"))
@@ -275,7 +275,7 @@ fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *
     let mut frame = Frame(&mut memory, &mut terminal)
     // 4 by 2 cells, 8 by 8 pixels; only the bottom row of cells shows
     clipped(&mut frame, Rect(x = 0, y = 1, w = 4, h = 3), {
-        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
+        let _ = draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
     })
     show(&mut frame)
     let body = between(&terminal, "\x1b[2;1H\x1bP0;1;0q\"1;1;8;4", "\x1b\\") orelse panic("no sixel")
@@ -299,7 +299,7 @@ fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *
     fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
     let pixels = rgba_of(&mut memory, [0xFF000080])
     let image  = Image(pixels, 1, 1)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     // half red over blue is purple, 128 0 127: levels 3 0 2 of the cube; the cell keeps its blue
     assert(output(&terminal).contains("#110;2;60;0;40@"))
@@ -315,8 +315,8 @@ fn paints_with(allocator: *mut mem::Allocator, terminal: *mut Terminal, image: *
     let pixels = four_colors(&mut memory)
     let image  = Image(pixels, 2, 2)
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 6, h = 2), &image)
-    overlay(&mut frame, Rect(x = 2, y = 0, w = 1, h = 1), { put(&mut frame, 2, 0, "!") })
+    let _ = draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 6, h = 2), &image)
+    overlay(&mut frame, Rect(x = 2, y = 0, w = 1, h = 1), { let _ = put(&mut frame, 2, 0, "!") })
     show(&mut frame)
     assert(not output(&terminal).contains("1337"))
     assert(dump(&terminal, &mut memory) == " ▀!▀▀\n ▀▀▀▀")

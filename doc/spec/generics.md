@@ -196,6 +196,6 @@ fn register[T](allocator: *mut mem::Allocator, r: *mut Registry, name: Str) {
 It is how a library keys data by type, as Rust's `TypeId` does: an ECS keeps a
 map from `#typeid(T)` to its component id, per world.
 
-When the first type parameter of a declared hook occurs only in its result, supply it at the call site. For example, `json::from_json[Point](v, mut allocator)` selects the implementation for `Point`.
+When the first type parameter of a declared hook occurs only in its result, supply it at the call site. For example, `json::from_json[Point](mut r, mut allocator)` selects the implementation for `Point`.
 
 A generic function may implement a declared hook. The checker matches its signature against the declaration using type and mutability placeholders. Each concrete call then instantiates the chosen implementation through the ordinary inference rules.

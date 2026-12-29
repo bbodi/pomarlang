@@ -1,0 +1,380 @@
+import "std/json"
+import "std/rand"
+
+// The hook that feeds a SecureMap key to the map's keyed hash. Numbers, bool and Str have one.
+// A key type of your own needs op::eq and this hook, which passes each part that op::eq compares to feed_key:
+// pub #impl(collections::feed_key) fn feed(key: Route, hasher: *mut collections::SipHasher) { ... }
+// A type with only op::hash does not compile as a key: that hash has no secret, so its collisions can be computed.
+pub #decl fn feed_key[K](key: K, hasher: *mut SipHasher)
+
+// Feeds the length and then the bytes, so that two texts in a row never read as two others.
+pub #impl(collections::feed_key) fn feed(key: Str, hasher: *mut SipHasher) {
+    mut hasher.write_u64(u64(key.len()))
+    mut hasher.write(key)
+}
+
+// Feeds the value as 8 bytes.
+pub #impl(collections::feed_key) fn feed(key: int, hasher: *mut SipHasher) { mut hasher.write_u64(#cast(u64, key)) }
+pub #impl(collections::feed_key) fn feed(key: i32, hasher: *mut SipHasher) { mut hasher.write_u64(#cast(u64, key)) }
+pub #impl(collections::feed_key) fn feed(key: i16, hasher: *mut SipHasher) { mut hasher.write_u64(#cast(u64, key)) }
+pub #impl(collections::feed_key) fn feed(key: i8, hasher: *mut SipHasher) { mut hasher.write_u64(#cast(u64, key)) }
+pub #impl(collections::feed_key) fn feed(key: u64, hasher: *mut SipHasher) { mut hasher.write_u64(key) }
+pub #impl(collections::feed_key) fn feed(key: u32, hasher: *mut SipHasher) { mut hasher.write_u64(key) }
+pub #impl(collections::feed_key) fn feed(key: u16, hasher: *mut SipHasher) { mut hasher.write_u64(key) }
+pub #impl(collections::feed_key) fn feed(key: u8, hasher: *mut SipHasher) { mut hasher.write_u64(key) }
+pub #impl(collections::feed_key) fn feed(key: bool, hasher: *mut SipHasher) { mut hasher.write_u64(if key then 1 else 0) }
+
+// SipHash-2-4 (Aumasson and Bernstein): a 64-bit hash under a secret key of 128 bits, seed0 and seed1.
+// Without the key nobody can find inputs that collide. Bytes may come in any number of writes.
+pub struct SipHasher {
+    v0:     u64,
+    v1:     u64,
+    v2:     u64,
+    v3:     u64,
+    tail:   u64,   // the bytes that do not fill a word yet, first byte lowest
+    length: int,   // all bytes so far
+}
+
+// A hasher for the key whose first 8 bytes are seed0 and last 8 bytes seed1, both little-endian.
+pub fn SipHasher.with_key(seed0: u64, seed1: u64) -> SipHasher {
+    return SipHasher(
+        v0     = seed0 ^ 0x736f6d6570736575,
+        v1     = seed1 ^ 0x646f72616e646f6d,
+        v2     = seed0 ^ 0x6c7967656e657261,
+        v3     = seed1 ^ 0x7465646279746573,
+        tail   = 0,
+        length = 0,
+    )
+}
+
+// Adds bytes to the input.
+pub fn write(hasher: *mut SipHasher, bytes: []u8) {
+    for byte in bytes {
+        let filled      = hasher.length % 8
+        set hasher.tail = hasher.tail | (u64(byte) << (filled * 8))
+        set hasher.length += 1
+        if filled == 7 {
+            compress(mut hasher, hasher.tail)
+            set hasher.tail = 0
+        }
+    }
+}
+
+// Adds the 8 bytes of word to the input, lowest byte first.
+pub fn write_u64(hasher: *mut SipHasher, word: u64) {
+    let filled = hasher.length % 8
+    set hasher.length += 8
+    if filled == 0 {
+        compress(mut hasher, word)
+        return
+    }
+    compress(mut hasher, hasher.tail | (word << (filled * 8)))
+    set hasher.tail = word >> (64 - filled * 8)
+}
+
+// The hash of the input so far. The hasher stays as it is, so more can be written after it.
+pub fn finish(hasher: *SipHasher) -> u64 {
+    let mut last = *hasher
+    compress(&mut last, last.tail | (u64(last.length % 256) << 56))
+    set last.v2 = last.v2 ^ 0xff
+    for _ in 0..4 { sip_round(&mut last) }
+    return last.v0 ^ last.v1 ^ last.v2 ^ last.v3
+}
+
+fn compress(hasher: *mut SipHasher, word: u64) {
+    set hasher.v3 = hasher.v3 ^ word
+    sip_round(mut hasher)
+    sip_round(mut hasher)
+    set hasher.v0 = hasher.v0 ^ word
+}
+
+fn sip_round(h: *mut SipHasher) {
+    set h.v0 = wrapping_add(h.v0, h.v1)
+    set h.v1 = rotate_left(h.v1, 13) ^ h.v0
+    set h.v0 = rotate_left(h.v0, 32)
+    set h.v2 = wrapping_add(h.v2, h.v3)
+    set h.v3 = rotate_left(h.v3, 16) ^ h.v2
+    set h.v0 = wrapping_add(h.v0, h.v3)
+    set h.v3 = rotate_left(h.v3, 21) ^ h.v0
+    set h.v2 = wrapping_add(h.v2, h.v1)
+    set h.v1 = rotate_left(h.v1, 17) ^ h.v2
+    set h.v2 = rotate_left(h.v2, 32)
+}
+
+fn rotate_left(word: u64, bits: int) -> u64 { return (word << bits) | (word >> (64 - bits)) }
+
+// A hash map for keys that come from outside, such as HTTP headers or JSON members. Each map hashes with SipHash-2-4
+// under its own secret, so nobody can choose keys that all collide and make it slow. Map is faster for trusted keys.
+// Keys are compared by == and hashed through feed_key. Float keys do not compile: 0.0 and -0.0 are equal but differ in bits.
+// It probes linearly, and remove closes the gap it leaves, so removed entries cost nothing afterwards.
+pub struct SecureMap[plain K, plain V] {
+    slots: Array[?SecureEntry[K, V]],   // a power of two long, or empty
+    count: int,
+    seed0: u64,
+    seed1: u64,
+}
+
+struct SecureEntry[K, V] { hash: u64, key: K, value: V }
+
+// An empty map with room for capacity entries, whose secret is fresh random bytes from the operating system.
+// panics: capacity is negative, or the OS gives no random bytes
+// cost: one OS call; one table in allocator
+pub fn SecureMap.with_cap[K, V](allocator: *mut mem::Allocator, capacity: int) -> SecureMap[K, V] {
+    let mut seed = [16]u8(fill = 0)
+    rand::os_bytes(&mut seed)
+    let mut seed0: u64 = 0
+    let mut seed1: u64 = 0
+    for i in 0..8 {
+        set seed0 = (seed0 << 8) | u64(seed[i])
+        set seed1 = (seed1 << 8) | u64(seed[i + 8])
+    }
+    return SecureMap[K, V].with_seed(mut allocator, capacity, seed0, seed1)
+}
+
+// An empty map with room for capacity entries that hashes with the secret seed0, seed1, so its order is the same on every run.
+// It is for tests: a secret that is written in a program protects nothing.
+// panics: capacity is negative
+// cost: one table in allocator
+pub fn SecureMap.with_seed[K, V](allocator: *mut mem::Allocator, capacity: int, seed0: u64, seed1: u64) -> SecureMap[K, V] {
+    assert(capacity >= 0, "SecureMap: capacity must not be negative")
+    let size = {
+        let mut size = if capacity == 0 then 0 else 8
+        while room_in(size) < capacity { set size *= 2 }
+        size
+    }
+    return SecureMap(slots = empty_slots[K, V](mut allocator, size), count = 0, seed0 = seed0, seed1 = seed1)
+}
+
+// The most entries a table of size slots takes: three quarters, so a probe always ends at an empty slot.
+fn room_in(size: int) -> int { return (size / 4) * 3 }
+
+fn empty_slots[K, V](allocator: *mut mem::Allocator, size: int) -> Array[?SecureEntry[K, V]] {
+    let mut slots = Array[?SecureEntry[K, V]].with_cap(mut allocator, size)
+    for _ in 0..size { mut slots.push(mut allocator, none) }
+    return slots
+}
+
+// The number of entries.
+pub fn len[K, V](map: *SecureMap[K, V]) -> int { return map.count }
+
+// Whether the map has no entries.
+pub fn is_empty[K, V](map: *SecureMap[K, V]) -> bool { return map.count == 0 }
+
+// Stores value under key, whether key is new or not. Use fetch_put to get the value it replaced.
+// A new key that finds the map full first grows it to twice its size.
+// cost: O(1) amortized; a new table in allocator when it grows
+pub fn put[K, V](map: *mut SecureMap[K, V], allocator: *mut mem::Allocator, key: K, value: V) {
+    let _ = mut map.fetch_put(mut allocator, key, value)
+}
+
+// Stores value under key and returns the value it replaced, or none if key was new.
+// A new key that finds the map full first grows it to twice its size.
+// cost: O(1) amortized; a new table in allocator when it grows
+pub fn fetch_put[K, V](map: *mut SecureMap[K, V], allocator: *mut mem::Allocator, key: K, value: V) -> ?V {
+    let hash = hash_of(map, key)
+    if let index = find_slot(map, hash, key) {
+        let mut entry = &mut map.slots[index] orelse return none
+        let old         = entry.value
+        set entry.value = value
+        return some(old)
+    }
+    if map.count == room_in(map.slots.len()) {
+        grow_slots(mut map, mut allocator)
+    }
+    place_entry(mut map, SecureEntry(hash = hash, key = key, value = value))
+    set map.count += 1
+    return none
+}
+
+fn hash_of[K, V](map: *SecureMap[K, V], key: K) -> u64 {
+    let mut hasher = SipHasher.with_key(map.seed0, map.seed1)
+    feed_key(key, &mut hasher)
+    return hasher.finish()
+}
+
+// The slot that holds key, whose hash is given, or none.
+fn find_slot[K, V](map: *SecureMap[K, V], hash: u64, key: K) -> ?int {
+    if map.count == 0 then return none
+    let mut index = home_slot(map, hash)
+    loop {
+        let entry = &map.slots[index] orelse return none
+        if (entry.hash == hash) and entry.key == key then return index
+        set index = next_slot(map, index)
+    }
+}
+
+// The slot where the probe for hash starts.
+fn home_slot[K, V](map: *SecureMap[K, V], hash: u64) -> int { return int(hash % u64(map.slots.len())) }
+
+fn next_slot[K, V](map: *SecureMap[K, V], index: int) -> int { return (index + 1) % map.slots.len() }
+
+fn grow_slots[K, V](map: *mut SecureMap[K, V], allocator: *mut mem::Allocator) {
+    let old       = map.slots
+    set map.slots = empty_slots[K, V](mut allocator, max(8, old.len() * 2))
+    for slot in &old {
+        let entry = slot orelse continue
+        place_entry(mut map, *entry)
+    }
+    old.free(mut allocator)
+}
+
+// Puts an entry whose key is not in the map in the first empty slot of its probe.
+fn place_entry[K, V](map: *mut SecureMap[K, V], entry: SecureEntry[K, V]) {
+    let mut index = home_slot(map, entry.hash)
+    while map.slots[index] != none { set index = next_slot(map, index) }
+    set map.slots[index] = entry
+}
+
+// A copy of the value under key, or none if key is not there.
+// cost: O(1)
+pub fn get[K, V](map: *SecureMap[K, V], key: K) -> ?V {
+    let index = find_slot(map, hash_of(map, key), key) orelse return none
+    let entry = &map.slots[index] orelse return none
+    return some(entry.value)
+}
+
+// A writable pointer to the value under key, or none if key is not there. It is good until the next put or remove.
+// cost: O(1)
+pub fn get_ptr[K, V](map: *mut SecureMap[K, V], key: K) -> ?*mut V {
+    let index = find_slot(map, hash_of(map, key), key) orelse return none
+    let mut entry = &mut map.slots[index]              orelse return none
+    return &mut entry.value
+}
+
+// Whether key is in the map.
+// cost: O(1)
+pub fn has[K, V](map: *SecureMap[K, V], key: K) -> bool { return find_slot(map, hash_of(map, key), key) != none }
+
+// Takes key out of the map and returns its value, or none if key was not there.
+// cost: O(1), no allocation
+pub fn remove[K, V](map: *mut SecureMap[K, V], key: K) -> ?V {
+    let index   = find_slot(map, hash_of(map, key), key) orelse return none
+    let removed = map.slots[index] orelse return none
+    close_gap(mut map, index)
+    set map.count -= 1
+    return some(removed.value)
+}
+
+// Empties the slot at start, and moves back each later entry of the run whose probe would now stop at the empty slot.
+fn close_gap[K, V](map: *mut SecureMap[K, V], start: int) {
+    let size = map.slots.len()
+    let mut gap   = start
+    let mut index = start
+    loop {
+        set index     = next_slot(map, index)
+        let entry     = &map.slots[index] orelse break
+        let from_home = (index + size - home_slot(map, entry.hash)) % size
+        let from_gap  = (index + size - gap) % size
+        if from_home >= from_gap {
+            set map.slots[gap] = map.slots[index]
+            set gap            = index
+        }
+    }
+    set map.slots[gap] = none
+}
+
+// Removes every entry. The table and the secret stay.
+// cost: O(slots)
+pub fn clear[K, V](map: *mut SecureMap[K, V]) {
+    for mut slot in &mut map.slots { set *slot = none }
+    set map.count = 0
+}
+
+// Gives the map's table back to allocator, which must be the one that grew it.
+pub fn free[K, V](map: SecureMap[K, V], allocator: *mut mem::Allocator) { map.slots.free(mut allocator) }
+
+// Calls body with each key and a copy of its value. The order depends on the secret, so it differs from map to map.
+// The loop must not put or remove.
+pub #impl(op::each) fn visit[K, V](map: *SecureMap[K, V], body: #block(key: K, value: V)) {
+    for slot in &map.slots {
+        let entry = slot orelse continue
+        body(entry.key, entry.value)
+    }
+}
+
+// Calls body with each key and a writable pointer to its value: for key, mut value in &mut map.
+// The loop must not put or remove.
+pub #impl(op::each_mut) fn visit_mut[K, V](map: *mut SecureMap[K, V], body: #block(key: K, value: *mut V)) {
+    for mut slot in &mut map.slots {
+        let mut entry = slot orelse continue
+        body(entry.key, &mut entry.value)
+    }
+}
+
+// Prints the entries as Map prints its own, in an order that depends on the secret: {"a": 1, "b": 2}.
+// After the first 16 it prints how many more there are.
+pub #impl(core::fmt) fn format[K, V](map: SecureMap[K, V], w: *mut string::Writer) { write_entries(&map, mut w) }
+
+// Writes the entries as a JSON object, in an order that depends on the secret.
+// panics: a second value at the top level, or a value inside an object with no key before it
+pub #impl(json::to_json) fn write_json[V](map: SecureMap[Str, V], w: *mut json::Writer) {
+    json::object(mut w, {
+        for key, value in map { json::field(mut w, key, value) }
+    })
+}
+
+// Reads a JSON object, each member into a V. Of a repeated key the last member stays.
+// The result is a Mismatch for another kind, or for a bad member, in which case its path names that member.
+// panics: the OS gives no random bytes
+// cost: one OS call for a fresh secret; one table in allocator
+pub #impl(json::from_json) fn read_secure_map[V](r: *mut json::Reader, allocator: *mut mem::Allocator) -> SecureMap[Str, V] | json::JsonError {
+    json::expect_object(mut r, mut allocator) orelse return
+    let mut map = SecureMap[Str, V].with_cap(mut allocator, json::size_hint(r))
+    loop {
+        let next = json::next_key(mut r, mut allocator) orelse err {
+            map.free(mut allocator)
+            return err
+        }
+        let key    = next orelse break
+        let member = json::member[V](mut r, mut allocator, key) orelse err {
+            map.free(mut allocator)
+            return err
+        }
+        mut map.put(mut allocator, key, member)
+    }
+    return map
+}
+
+// ---- shared by the maps of this module ----
+
+// A print of a map stops after this many entries, as the print of a Map does.
+let PRINTED_ENTRIES = 16
+
+// Prints what a loop over map visits, in the form of a printed Map.
+fn write_entries[M](map: *M, w: *mut string::Writer) {
+    string::put_str(mut w, "{")
+    let mut written = 0
+    for key, value in map {
+        if written == PRINTED_ENTRIES then break
+        if written > 0 {
+            string::put_str(mut w, ", ")
+        }
+        write_part(mut w, key)
+        string::put_str(mut w, ": ")
+        write_part(mut w, value)
+        set written += 1
+    }
+    if map.len() > PRINTED_ENTRIES {
+        string::put_str(mut w, ", ... ")
+        core::write(mut w, map.len() - PRINTED_ENTRIES)
+        string::put_str(mut w, " more")
+    }
+    string::put_str(mut w, "}")
+}
+
+#link("rt_w_quoted") extern fn rt_w_quoted(w: *mut u8, p: *u8, n: int)
+
+// Prints a key or a value. core::write leaves the quotes off a text, which a text inside a printed Map has.
+fn write_part[T](w: *mut string::Writer, part: T) {
+    if #typeid(T) == #typeid(Str) {
+        write_quoted(mut w, *#cast(*Str, &part))
+    } else if #typeid(T) == #typeid(String) {
+        write_quoted(mut w, #cast(*String, &part).as_str())
+    } else {
+        core::write(mut w, part)
+    }
+}
+
+fn write_quoted(w: *mut string::Writer, text: Str) {
+    #unsafe rt_w_quoted(mut #cast(*mut u8, w), text.ptr(), text.len())
+}

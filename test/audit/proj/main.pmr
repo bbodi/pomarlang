@@ -1,0 +1,18 @@
+// A project of several modules. Its own module net is not std's, and std/tls goes by another name.
+import "net"
+import "std/tls" as secure
+import "sub/util"
+
+pub fn roots(allocator: *mut mem::Allocator) -> secure::Roots | secure::TlsFailed {
+    return secure::Roots.system(mut allocator)
+}
+
+pub fn identity(allocator: *mut mem::Allocator, cert: Str, key: Str) -> secure::Identity | secure::TlsFailed {
+    return secure::Identity(mut allocator, cert, key)
+}
+
+fn main() {
+    let conn = net::Conn.dial("example.org")
+    println(conn.host)
+    println(util::answer())
+}

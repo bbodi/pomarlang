@@ -1,4 +1,5 @@
-// try_push, try_insert_at and try_put give only a bool: an own element or value they cannot keep would be lost
+// try_push, try_insert_at and try_put give only a bool: an own element or value they cannot keep would be lost.
+// put gives nothing, so an own value it replaced would be lost too; fetch_put gives that value, which must be consumed
 own struct Conn { fd: int }
 fn close(c: own Conn) { #unsafe forget(own c) }
 fn push_full(a: *mut Array[own Conn]) {
@@ -11,5 +12,13 @@ fn insert_full(a: *mut Array[own Conn]) {
 }
 fn put_over(m: *mut Map[int, own Conn]) {
     let own c = Conn(fd = 3)
-    let _ = mut m.try_put(1, own c)   // error: no try_put for Map[int, own Conn]: values are own
+    let _ = mut m.try_put(1, own c)   // error: no try_put for Map[int, own Conn]: values are own and a full Map or a replaced value would be lost, use fetch_put(mut m, mut allocator, k, v)
+}
+fn put_plain(memory: *mut mem::Allocator, m: *mut Map[int, own Conn]) {
+    let own c = Conn(fd = 4)
+    mut m.put(mut memory, 1, own c)   // error: no put for Map[int, own Conn]: values are own and a replaced value would be lost, use fetch_put(mut m, mut allocator, k, v)
+}
+fn fetch_dropped(memory: *mut mem::Allocator, m: *mut Map[int, own Conn]) {
+    let own c = Conn(fd = 5)
+    mut m.fetch_put(mut memory, 1, own c)   // error: result not consumed
 }

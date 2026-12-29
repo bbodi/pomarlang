@@ -486,6 +486,17 @@ tally "$tmp/recheck.out" test/same_process_recheck_twice.sh
 begin "test/watch.sh: check --watch"
 sh test/watch.sh > "$tmp/watch.out" 2>&1
 tally "$tmp/watch.out" test/watch.sh
+begin "test/audit.sh: pomar audit"
+sh test/audit.sh > "$tmp/audit.out" 2>&1
+tally "$tmp/audit.out" test/audit.sh
+begin "test/unchecked_slice.sh: UncheckedSlice"
+if sh test/unchecked_slice.sh; then
+	echo "1 passed, 0 failed"
+else
+	echo "FAIL test/unchecked_slice.sh"
+	echo "0 passed, 1 failed"
+fi > "$tmp/unchecked_slice.out" 2>&1
+tally "$tmp/unchecked_slice.out" test/unchecked_slice.sh
 # the library on broken code: cut and damaged versions of every file load and check without a crash
 begin "test/lib_fuzz.sh: broken code"
 sh test/lib_fuzz.sh > "$tmp/fuzz.out" 2>&1
@@ -498,6 +509,12 @@ tally "$tmp/bail.out" test/lib_bail.sh
 begin "test/driver_paths.sh: paths in the driver's commands"
 sh test/driver_paths.sh > "$tmp/paths.out" 2>&1
 tally "$tmp/paths.out" test/driver_paths.sh
+begin "test/check_fix.sh: pomar check --fix"
+sh test/check_fix.sh > "$tmp/check_fix.out" 2>&1
+tally "$tmp/check_fix.out" test/check_fix.sh
+begin "test/test_flags.sh: pomar test --failed and --slowest"
+sh test/test_flags.sh > "$tmp/test_flags.out" 2>&1
+tally "$tmp/test_flags.out" test/test_flags.sh
 begin "test/tmpdir.sh: TMPDIR handling and temp cleanup"
 sh test/tmpdir.sh > "$tmp/tmpdir.out" 2>&1
 tally "$tmp/tmpdir.out" test/tmpdir.sh

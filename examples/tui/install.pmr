@@ -88,13 +88,13 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) -> bool {
     for i in from..app.current {
         let y = area.y + (i - from)
         let x = tui::put(mut frame, area.x, y, "✓ ", style = theme::colored(theme::green()).bold())
-        tui::put(mut frame, x, y, PACKAGES[i], style = theme::colored(theme::text()))
+        let _ = tui::put(mut frame, x, y, PACKAGES[i], style = theme::colored(theme::text()))
     }
     let y = (area.y + area.h) - 2
     if done {
         let secs = app.finished - app.start
         let x    = tui::put(mut frame, area.x, y, "Done! ", style = theme::colored(theme::green()).bold())
-        tui::put(
+        let _ = tui::put(
             mut frame,
             x,
             y,
@@ -107,7 +107,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) -> bool {
         // the name types itself in
         let name  = PACKAGES[app.current]
         let typed = min(int(((now - app.began) * 60.0)), name.len())
-        tui::put(mut frame, x2, y, utf8::truncate(name, typed), style = theme::colored(theme::pink()).bold())
+        let _ = tui::put(mut frame, x2, y, utf8::truncate(name, typed), style = theme::colored(theme::pink()).bold())
     }
     let count = fmt(mut allocator, " ", app.current, "/", total)
     let pad   = str_width(count)
@@ -119,6 +119,6 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) -> bool {
         style        = theme::colored(theme::indigo()),
         gradient_end = theme::pink(),
     )
-    tui::put(mut frame, area.x + w, y + 1, count, style = theme::colored(theme::dim()))
+    let _ = tui::put(mut frame, area.x + w, y + 1, count, style = theme::colored(theme::dim()))
     return pressed(mut frame, Key.Q) or pressed(mut frame, Key.C, ctrl = true) or pressed(mut frame, Key.Esc)
 }

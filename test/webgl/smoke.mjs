@@ -63,5 +63,23 @@ const none = webgl({ ...h, canvas: null });
 try { none.pomar_glClear(0); fail('no canvas, yet glClear worked'); }
 catch (e) { if (!/no canvas/.test(e.message)) fail(`no canvas: ${e.message}`); }
 
+// has_context answers 0 where a GL call would throw, and recovers when a context appears or returns
+if (env.pmr_gl_has_context() !== 1) fail('has_context is not 1 on a live context');
+if (none.pmr_gl_has_context() !== 0) fail('has_context is not 0 without a canvas');
+const hasContext = (getContext) => webgl({ ...h, canvas: { getContext } }).pmr_gl_has_context();
+if (hasContext(() => null) !== 0) fail('has_context is not 0 without WebGL2');
+if (hasContext(() => ({ isContextLost: () => true })) !== 0) fail('has_context is not 0 on a lost context');
+try { if (hasContext(() => { throw new Error('transferred'); }) !== 0) fail('has_context is not 0 when getContext throws'); }
+catch (e) { fail(`has_context threw: ${e.message}`); }
+let ready = false, lost = false;
+const rec = webgl({ ...h, canvas: { getContext: () => ready ? { isContextLost: () => lost } : null } });
+if (rec.pmr_gl_has_context() !== 0) fail('has_context should be 0 before context is ready');
+ready = true;
+if (rec.pmr_gl_has_context() !== 1) fail('has_context should recover once getContext returns a context');
+lost = true;
+if (rec.pmr_gl_has_context() !== 0) fail('has_context should be 0 while context is lost');
+lost = false;
+if (rec.pmr_gl_has_context() !== 1) fail('has_context should recover once context is restored');
+
 if (failed) process.exit(1);
 console.log(`${want.length} calls ok`);

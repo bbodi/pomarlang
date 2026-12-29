@@ -49,15 +49,15 @@ fn grow_through_ptr(holder: *mut Holder, allocator: *mut mem::Allocator) {
 
     // 4. Map.put (with grow) and Map.try_put / set m[k] (with rehash) using own values/keys
     let mut table = Map[Str, Track].with_cap(&mut memory, 2)
-    let _ = mut table.put(&mut memory, "orig", Track(dir = "up", start = 7, end = 9))
-    let _ = mut table.put(&mut memory, "other", Track(dir = "down", start = 1, end = 3))
-    let _ = mut table.put(&mut memory, table["orig"].dir, table["orig"])
+    mut table.put(&mut memory, "orig", Track(dir = "up", start = 7, end = 9))
+    mut table.put(&mut memory, "other", Track(dir = "down", start = 1, end = 3))
+    mut table.put(&mut memory, table["orig"].dir, table["orig"])
     let copied = table["up"]
     println(copied.dir, " ", copied.start, " ", copied.end)
 
     // Trigger tombstones so the next try_put and set m[m[k]] rehash in place
     let mut rehash_map = Map[Str, Str].with_cap(&mut memory, 4)
-    let _ = mut rehash_map.put(&mut memory, "keep", "next_key")
+    mut rehash_map.put(&mut memory, "keep", "next_key")
     for round in 0..4 {
         let temp_key = fmt(&mut memory, "t${round}")
         let _ = mut rehash_map.try_put(temp_key, "val")

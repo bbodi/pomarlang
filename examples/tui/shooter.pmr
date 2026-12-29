@@ -313,7 +313,7 @@ fn tick(frame: *Frame, game: *mut Game, dt: f64, wants: bool) {
             Charging => false
         }
         if gone {
-            mut game.drones.swap_remove(i)
+            let _ = mut game.drones.swap_remove(i)
         }
     }
     let ready = if let fired = game.player.fired then (game.time - fired) > RELOAD else true
@@ -1051,18 +1051,18 @@ fn hud(allocator: *mut mem::Allocator, frame: *mut Frame, game: *Game, stage: Re
         hearts.as_str(),
         style = back.fg(if player.hearts <= 1 then FLAME else TEAL),
     )
-    tui::put(mut frame, next + 2, 0, fmt(mut allocator, "${player.downed} down"), style = back.fg(SAND))
+    let _ = tui::put(mut frame, next + 2, 0, fmt(mut allocator, "${player.downed} down"), style = back.fg(SAND))
     let pop = if let landed = player.landed and game.time >= landed {
         max(0.0, 1.0 - ((game.time - landed) / 0.3))
     } else {
         0.0
     }
     let score = if pop > 0.0 then fmt(mut allocator, "+100  ${player.score}") else fmt(mut allocator, "${player.score}")
-    tui::put(mut frame, area.w - str_width(score) - 1, 0, score, style = back.fg(tui::blend(FLAME, CORE, pop)).bold())
+    let _ = tui::put(mut frame, area.w - str_width(score) - 1, 0, score, style = back.fg(tui::blend(FLAME, CORE, pop)).bold())
     if area.h >= 3 {
         fill(mut frame, Rect(x = 0, y = area.h - 1, w = area.w, h = 1), back)
         let keys = ["w a s d", "move", "← →", "turn", "space", "fire", "r", "again", "q", "quit"]
-        help(
+        let _ = help(
             mut frame,
             Rect(x = 1, y = area.h - 1, w = area.w - 2, h = 1),
             keys,
@@ -1075,7 +1075,7 @@ fn hud(allocator: *mut mem::Allocator, frame: *mut Frame, game: *Game, stage: Re
         let word = fmt(mut allocator, "the vault is lost · ${player.score} · r to try again")
         let x    = stage.x + ((stage.w - str_width(word)) / 2)
         let y    = stage.y + (stage.h / 2)
-        tui::put(mut frame, max(x, 0), y, word, style = back.fg(CORE).bold())
+        let _ = tui::put(mut frame, max(x, 0), y, word, style = back.fg(CORE).bold())
     }
 }
 
@@ -1101,10 +1101,10 @@ fn warn_sides(frame: *mut Frame, game: *Game, stage: Rect) {
     let row  = stage.y + (stage.h / 2)
     let look = Style().fg(FLAME).bg(FOG).bold()
     if left {
-        tui::put(mut frame, stage.x, row, "◀", style = look)
+        let _ = tui::put(mut frame, stage.x, row, "◀", style = look)
     }
     if right {
-        tui::put(mut frame, stage.x + stage.w - 1, row, "▶", style = look)
+        let _ = tui::put(mut frame, stage.x + stage.w - 1, row, "▶", style = look)
     }
 }
 

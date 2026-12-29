@@ -44,7 +44,7 @@ static int builtin_effects(u32 bi, TypeId result) {
 	case BI_POP: case BI_CLEAR: case BI_SWAP_REMOVE: case BI_REMOVE_AT: case BI_DRAIN:
 	case BI_REPLACE: case BI_TAKE_VALUE: case BI_MEM_WRITE: case BI_MOVE_OUT:
 		return EF_WRITES_MEM | EF_MAY_TRAP;
-	case BI_PUSH: case BI_GROW: case BI_INSERT_AT: case BI_RESIZE: case BI_REMOVE: case BI_PUT:
+	case BI_PUSH: case BI_ENSURE_CAP: case BI_INSERT_AT: case BI_RESIZE: case BI_REMOVE: case BI_PUT: case BI_FETCH_PUT:
 	case BI_TRY_PUSH: case BI_TRY_INSERT_AT: case BI_TRY_RESIZE: case BI_TRY_PUT:
 	case BI_TRY_PUSH_STR: case BI_PUSH_STR: case BI_SORT: case BI_SORT_BY:
 	case BI_FREE: case BI_WITH_CAP: case BI_WITH_LEN: case BI_CLONE:
@@ -212,7 +212,11 @@ static int node_effects(EffectGraph *g, u32 n, Sig *sg) {
 		TypeId base = node_type[a];
 		if (base == NONE) return EF_UNKNOWN;
 		if (TK(base) == TY_PTR) base = types.v[base].a;
-		ef |= TK(base) == TY_MAP ? EF_UNKNOWN : EF_MAY_TRAP | EF_READS_INDIRECT;
+		if (TK(base) == TY_MAP) ef |= EF_UNKNOWN;
+		else {
+			ef |= EF_READS_INDIRECT;
+			if (!build_release || unchecked_slice_inner(base) == NONE) ef |= EF_MAY_TRAP;
+		}
 		vpush(g->nodes, a); vpush(g->nodes, b); break;
 	}
 	case N_CAST:

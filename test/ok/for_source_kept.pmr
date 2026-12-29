@@ -1,0 +1,189 @@
+// what the body of a for loop may still write while it iterates a container (test/err/for_source_changed.pmr)
+struct Bag   { items: Array[int], spare: Array[int], total: int }
+struct Point { x: int }
+struct Node  { values: Array[int], next: ?*mut Node }
+own struct Conn { fd: int }
+
+fn bump(mut cells: []mut int) { for mut cell in &mut cells { set *cell += 10 } }
+
+// what the body changes is not read again: the loop ends with it
+fn drop_first(items: *mut Array[Point], wanted: int) -> ?Point {
+    for index, item in items {
+        if item.x == wanted {
+            let _ = mut items.remove_at(index)
+            return some(item)
+        }
+    }
+    return none
+}
+fn drop_one(items: *mut Array[int], wanted: int) {
+    for index, item in items {
+        if item == wanted {
+            let _ = mut items.remove_at(index)
+            break
+        }
+    }
+}
+
+// a break beside the change leaves only the inner loop: both changes still end in a return
+fn drop_match(items: *mut Array[int], wanted: []int) -> int {
+    for index, item in items {
+        for want in wanted {
+            if want == item {
+                let _ = mut items.remove_at(index)
+                return item
+            }
+            if want > item then break
+        }
+        mut items.clear()
+        return -item
+    }
+    return 0
+}
+
+fn note(bag: *mut Bag, x: int) { set bag.total += x }
+fn close(conn: own Conn) -> int {
+    let fd = conn.fd
+    #unsafe forget(own conn)
+    return fd
+}
+fn close_all(conns: Array[own Conn]) { for conn in consume(own conns) { let _ = close(own conn) } }
+
+// an own array has to go before a return, also from inside the loop over it
+fn first_fd(conns: Array[own Conn]) -> int {
+    for conn in &conns {
+        let fd = conn.fd
+        close_all(own conns)
+        return fd
+    }
+    close_all(own conns)
+    return 0
+}
+
+fn in_struct(allocator: *mut mem::Allocator, bag: *mut Bag) {
+    for x in bag.items {
+        if x > 0 {
+            mut bag.spare.push(mut allocator, x)
+        }
+    }                                         // a sibling field
+    for x in bag.items { set bag.total += x }
+    for x in bag.items { note(mut bag, x) }   // the struct passed on through its pointer
+}
+
+fn writes(allocator: *mut mem::Allocator) {
+    let mut points = Array[Point].with_cap(mut allocator, 4)
+    mut points.push(mut allocator, Point(x = 5))
+    mut points.push(mut allocator, Point(x = 6))
+    for mut p in &mut points { set p.x += 1 }
+    for i, p in points { set points[i].x = p.x * 2 }
+    for i, p in points { set points[i] = Point(x = p.x + 1) }
+    println(points[0].x, " ", points[1].x)
+
+    let mut m = Map[int, int].with_cap(mut allocator, 4)
+    set m[1] = 10
+    set m[2] = 20
+    for _, mut v in &mut m { set *v += 1 }
+    for k in m { set m[k] += 1 }
+    for k in m {
+        if let mut v = mut m.get_ptr(k) {
+            set *v += 1
+        }
+    }
+    println(m[1], " ", m[2])
+
+    let mut bag = Bag(items = [], spare = [], total = 0)
+    mut bag.items.push(mut allocator, 3)
+    mut bag.items.push(mut allocator, 4)
+    in_struct(mut allocator, &mut bag)
+    for x in bag.items {
+        if x > 0 {
+            mut bag.spare.push(mut allocator, x)
+        }
+    }
+    println(bag.spare.len(), " ", bag.total)
+
+    let mut xs = Array[int].with_cap(mut allocator, 2)
+    mut xs.push(mut allocator, 1)
+    mut xs.push(mut allocator, 2)
+    for i in 0..xs.len() { mut xs.push(mut allocator, xs[i]) }
+    let mut at = 0
+    while at < xs.len() {
+        if xs[at] == 1 {
+            let _ = mut xs.remove_at(at)
+        } else {
+            set at += 1
+        }
+    }
+    for x in xs.iter().into_array(mut allocator) { mut xs.push(mut allocator, x) }   // a copy is iterated
+    for x in xs {
+        for y in points {
+            if x == y.x {
+                set xs[0] = 0
+            }
+        }
+    }
+    mut xs.push(mut allocator, 7)   // after the loops
+    println(xs.len())
+
+    // a []mut T writes elements, it cannot resize what it views
+    let mut fixed = [3]int[1, 2, 3]
+    for _ in fixed { bump(&mut fixed) }
+    println(fixed[0], " ", fixed[2])
+    for x in fixed {
+        if x == 32 {
+            mut fixed.reverse()
+        }
+    }
+    println(fixed[0], " ", fixed[2])
+    let mut order = Array[int].with_cap(mut allocator, 3)
+    mut order.push(mut allocator, 5)
+    mut order.push(mut allocator, 4)
+    mut order.push(mut allocator, 6)
+    for i, x in order {
+        if i == 0 and x == 5 {
+            mut order.sort_by({ left, right => left < right })
+        }
+    }
+    println(order[0], " ", order[2])
+    drop_one(&mut order, 5)
+    println(order.len(), " ", order[1])
+    let dropped = drop_first(&mut points, 15) orelse Point(x = 0)
+    println(dropped.x, " ", points.len())
+
+    let hit  = drop_match(&mut order, [4, 9])
+    let miss = drop_match(&mut order, [9, 6])
+    println(hit, " ", miss, " ", order.len())
+
+    let mut last = Node(values = [], next = none)
+    mut last.values.push(mut allocator, 9)
+    let mut node = Node(values = [], next = some(&mut last))
+    mut node.values.push(mut allocator, 8)
+    mut node.values.push(mut allocator, 1)
+    let mut cursor: *mut Node = &mut node
+    let mut sum               = 0
+    for v in cursor.values {
+        set sum += v
+        if let mut next = cursor.next {
+            set cursor = next
+        }   // the pointer moves, not what is iterated
+    }
+    println(sum)
+
+    let mut text: Str = "a b"
+    for part in text.split(" ") { set text = part }   // the split keeps its own view
+    println(text)
+
+    let own conns = Array[own Conn].with_cap(mut allocator, 2)
+    mut conns.push(mut allocator, Conn(fd = 7))
+    println(first_fd(own conns))
+    let own more = Array[own Conn].with_cap(mut allocator, 2)
+    mut more.push(mut allocator, Conn(fd = 8))
+    for conn in drain(&mut more) { println(close(own conn)) }
+    for conn in consume(own more) { println(close(own conn)) }
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::KB, name = "for_source_kept")
+    let mut allocator = mut arena.allocator()
+    writes(&mut allocator)
+}

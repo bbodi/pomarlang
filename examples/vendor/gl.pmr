@@ -68,11 +68,11 @@ void main() {
     let mut scene_memory_arena = #alloc mem::Arena.create(32 * mem::MB, name = "scene_memory")
     let mut scene_memory       = mut scene_memory_arena.allocator()
 
-    let args   = os::args()
-    let frames = if (args.len() > 1) and (args[0] == "--frames") {
-        args[1].parse_int() orelse panic("--frames wants a number")
+    let args             = os::args()
+    let max_frames: ?int = if (args.len() > 1) and (args[0] == "--frames") {
+        some(args[1].parse_int() orelse panic("--frames wants a number"))
     } else {
-        -1
+        none
     }
 
     let own win = #alloc sdl3::GlWindow.open(
@@ -151,7 +151,7 @@ void main() {
     while sdl3::poll(&mut win) {
         if sdl3::pressed(&win, sdl3::SCANCODE_ESCAPE) { break }
         // fixed time in --frames runs so two runs draw the same pictures
-        let elapsed = if frames > 0 then f32(drawn) / 60.0 else #cast(f32, os::now() - start)
+        let elapsed = if max_frames != none then f32(drawn) / 60.0 else #cast(f32, os::now() - start)
 
         #unsafe gl::use_program(plasma)
         #unsafe gl::uniform1f(plasma_t, elapsed)
@@ -176,7 +176,7 @@ void main() {
         sdl3::swap(&win)
 
         set drawn += 1
-        if (frames > 0) and (drawn >= frames) { break }
+        if let limit = max_frames and drawn >= limit { break }
     }
 
     #unsafe gl::delete_vertex_arrays(1, &vao)

@@ -50,7 +50,7 @@ fn plain(allocator: *mut mem::Allocator, listener: *net::Listener) -> int {
     let own conn = net::Conn.accept(mut allocator, listener) orelse err { panic("accept") }
     // the ClientHello first: closing with it unread would reset the connection on windows
     let mut buf = Array[u8].with_len(mut allocator, 4096)
-    net::read(&mut conn, mut allocator, &mut buf) orelse err { 0 }
+    let _ = net::read(&mut conn, mut allocator, &mut buf) orelse err { 0 }
     let _ = net::write(&mut conn, mut allocator, "HTTP/1.1 400 Bad Request\r\n\r\nthis is not TLS")
     net::close(own conn)
     return 0
@@ -170,7 +170,7 @@ fn show(what: Str, got: http::Response | http::HttpError) {
     } else failure {
         say("plain server", failure)
     }
-    thread::join(own worker)
+    let _ = thread::join(own worker)
     net::close(own listener)
 
     // identities and roots that are not right
@@ -245,6 +245,6 @@ fn show(what: Str, got: http::Response | http::HttpError) {
     let _ = os::remove_file(path)
 
     os::exit(0)
-    thread::join(own server)
+    let _ = thread::join(own server)
     net::close(own https_listener)
 }

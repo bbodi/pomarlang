@@ -19,7 +19,7 @@ fn main() {
 
 ## Status
 
-`v0.1.3` — early public release. The compiler, runtime, standard library, formatter, test runner,
+`v0.2.0` — early public release. The compiler, runtime, standard library, formatter, test runner,
 and language server (`pomar-lsp`) are working and used daily across native Linux/macOS/Windows,
 WebAssembly (`--target web`), and Android. Expect occasional breaking changes to `std/` APIs
 before `1.0`. Known rough edges are tracked openly (for example, `std/net` `getaddrinfo` and
@@ -37,8 +37,8 @@ pomar doctor   # checks toolchain & runs a hello build
 Or install a specific version or local archive:
 
 ```sh
-sh install.sh 0.1.3                          # downloads v0.1.3 from GitHub releases
-sh install.sh pomar-0.1.3-linux-x64.tar.gz   # into ~/.pomar/0.1.3, linked from ~/.local/bin
+sh install.sh 0.2.0                          # downloads v0.2.0 from GitHub releases
+sh install.sh pomar-0.2.0-linux-x64.tar.gz   # into ~/.pomar/0.2.0, linked from ~/.local/bin
 ```
 
 Programs link with the machine's C compiler, so `cc` must be installed:
@@ -83,8 +83,12 @@ pomar check file.pmr
 pomar check .                             # the whole project: every program, module and _test file under the folder,
                                           # skipping folders named testdata or starting with . or _
 pomar check . --watch                     # check again on every save; Ctrl-C ends it
+pomar check . --fix                       # rewrite what a warning has one safe answer for, then check
+pomar audit .                             # list externs, FFI directives, #unsafe, #alloc and known C heap calls (--json, --include-std)
 pomar test .                              # the tests: x_test.pmr beside x.pmr, fn test_name(); one process each, like go test
 pomar test file.pmr --run name -v         # one module, tests matching name, with their output
+pomar test . --failed                     # re-run only the tests that failed when this path was last tested
+pomar test . --slowest 5                  # after the summary, list the 5 slowest tests
 pomar test core cameras/cam.pmr           # several folders or files, one summary
 pomar check file.pmr --os windows         # the files for another OS: sys_windows.pmr instead of sys_linux.pmr
 pomar build file.pmr --release            # optimised, through the C compiler at -O2 (with LTO on Linux); overflow and conversion checks stay
@@ -112,7 +116,7 @@ with `panics:` and `cost:` lines last (`doc/guide.md`, *Doc comments and pomar a
 `pomar-lsp` is built alongside the compiler (`build/pomar-lsp`) and installed by `install.sh`.
 It provides hover, go-to-definition, references, rename, completion, signature help, formatting,
 inlay hints, quick fixes, test code lenses, and semantic tokens (no grammar needed).
-It speaks LSP over stdin and stdout and takes no arguments, so any editor with an LSP client can run it.
+It speaks LSP over stdin and stdout and needs no arguments (`--std`, `--version`, and `--help` are optional), so any editor with an LSP client can run it.
 
 **Neovim** (`0.11+`):
 
@@ -169,6 +173,7 @@ The semantic token colors then go in `settings.json`:
 - [tour/](tour/README.md): a 14-chapter runnable language tour, building one concept at a time.
 - [doc/guide.md](doc/guide.md): the language as implemented, as a cheat sheet; kept under 1,000 lines.
 - [doc/std.md](doc/std.md): the standard library and vendor bindings, module by module, with their idioms.
+- [doc/defaults.md](doc/defaults.md): the defaults and trust boundaries: hashing, memory, overflow, TLS, stack, wasm.
 - [doc/directives.md](doc/directives.md): every `#` directive, with where it may stand and an example.
 - [doc/spec/](doc/spec/): the design, chapter by chapter, with the reasons.
 - [doc/android.md](doc/android.md): building for Android phones and emulators.
@@ -227,8 +232,10 @@ On a generated 50,000-line program (`sh bench/run.sh`), on a 24-core Linux machi
 | **total, debug build** | **~48 ms** (~1.0M LOC/s) |
 | total, `--release` (C at -O2, parallel) | ~4.5 s |
 
-`-j n` caps the code generator threads and concurrent C compilers. On Linux with GCC it also caps
-parallel LTO jobs. The generated C is split into files of a few thousand nodes whatever `-j` says.
+`-j n` sets the code generator threads and concurrent C compilers (raising the shard count when `n`
+exceeds the node-based default of ~4,000 nodes per C file). On Linux with GCC `--release`, `-j 1`
+uses a single LTO partition (`-flto-partition=one`) rather than parallel LTO (`-flto=auto` / `-flto=n`),
+so its final binary differs from a default parallel build while remaining deterministic per `-j` value.
 
 ## License
 

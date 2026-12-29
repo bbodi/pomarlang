@@ -1,0 +1,388 @@
+import "std/heap"
+import "std/json"
+
+// The hash of the bytes 0, 1, 2, ... under the key 00 01 .. 0f, for inputs of 0 to 15 bytes: the start of the reference
+// implementation's vectors_sip64. The last one is the worked example of the SipHash paper, appendix A.
+let SIP_VECTORS: [16]u64 = [
+    0x726fdb47dd0e0e31, 0x74f839c593dc67fd, 0x0d6c8009d9a94f5a, 0x85676696d7fb7e2d,
+    0xcf2794e0277187b7, 0x18765564cd99a68d, 0xcbc9466e58fee3ce, 0xab0200f58b01d137,
+    0x93f5f5799a932462, 0x9e0082df0ba9e4b0, 0x7a5dbbc594ddb9f3, 0xf4b32f46226bada7,
+    0x751e8fbc860ee5fb, 0x14ea5627c0843d90, 0xf723ca908e7af2ee, 0xa129ca6149be45e5,
+]
+
+fn SipHasher.of_the_paper() -> SipHasher { return SipHasher.with_key(0x0706050403020100, 0x0f0e0d0c0b0a0908) }
+
+fn test_siphash_vectors() {
+    let mut input = [16]u8(fill = 0)
+    for i in 0..16 { set input[i] = u8(i) }
+    for length, expected in SIP_VECTORS {
+        let mut whole = SipHasher.of_the_paper()
+        mut whole.write(input.slice(0, length))
+        assert(whole.finish() == expected)
+        assert(whole.finish() == expected, "finish leaves the hasher as it is")
+        for cut in 0..=length {
+            let mut parts = SipHasher.of_the_paper()
+            mut parts.write(input.slice(0, cut))
+            mut parts.write(input.slice(cut, length))
+            assert(parts.finish() == expected)
+        }
+    }
+}
+
+// More of vectors_sip64, for inputs of one whole word and more: the lengths around the 16 and 64 byte marks.
+struct SipVector { length: int, hash: u64 }
+
+let LONG_SIP_VECTORS: [4]SipVector = [
+    SipVector(length = 16, hash = 0x3f2acc7f57c29bdb),
+    SipVector(length = 17, hash = 0x699ae9f52cbe4794),
+    SipVector(length = 63, hash = 0x958a324ceb064572),
+    SipVector(length = 64, hash = 0xacd2c40b8502cad8),
+]
+
+fn test_siphash_long_vectors() {
+    let mut input = [64]u8(fill = 0)
+    for i in 0..64 { set input[i] = u8(i) }
+    for vector in LONG_SIP_VECTORS {
+        for cut in 0..=vector.length {
+            let mut parts = SipHasher.of_the_paper()
+            mut parts.write(input.slice(0, cut))
+            mut parts.write(input.slice(cut, vector.length))
+            assert(parts.finish() == vector.hash)
+        }
+    }
+}
+
+fn test_siphash_words_are_their_bytes() {
+    for before in 0..9 {
+        let prefix = [9]u8(fill = 0xa5)
+        let mut words = SipHasher.of_the_paper()
+        let mut bytes = SipHasher.of_the_paper()
+        mut words.write(prefix.slice(0, before))
+        mut bytes.write(prefix.slice(0, before))
+        mut words.write_u64(0x8877665544332211)
+        mut bytes.write([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+        mut words.write([1, 2, 3])
+        mut bytes.write([1, 2, 3])
+        assert(words.finish() == bytes.finish())
+    }
+}
+
+fn hash_pair(first: Str, second: Str) -> u64 {
+    let mut hasher = SipHasher.of_the_paper()
+    feed_key(first, &mut hasher)
+    feed_key(second, &mut hasher)
+    return hasher.finish()
+}
+
+fn test_text_parts_do_not_run_together() {
+    assert(hash_pair("ab", "c") != hash_pair("a", "bc"))
+    assert(hash_pair("", "abc") != hash_pair("abc", ""))
+}
+
+// Every entry is reachable from its home slot with no gap on the way.
+fn check_slots[K, V](map: *SecureMap[K, V]) {
+    let mut seen = 0
+    for key, _ in map {
+        assert(map.has(key))
+        set seen += 1
+    }
+    assert(seen == map.len())
+}
+
+#alloc fn test_secure_map_text_keys() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SecureMap[Str, int].with_cap(&mut memory, 0)
+    assert(map.is_empty() and map.get("host") == none and not map.has("host"))
+    assert(mut map.remove("host") == none)
+    assert(mut map.get_ptr("host") == none)
+    assert(mut map.fetch_put(&mut memory, "host", 1) == none)
+    assert(mut map.fetch_put(&mut memory, "", 2) == none)
+    assert(mut map.fetch_put(&mut memory, "host", 3) == some(1))
+    assert(map.len() == 2)
+    let built = fmt(&mut memory, "ho", "st")
+    assert(map.get(built.as_str()) == some(3), "keys compare by their bytes")
+    let mut value = mut map.get_ptr("") orelse panic("the key is there")
+    set *value += 40
+    assert(map.get("") == some(42))
+    assert(mut map.remove("host") == some(3))
+    assert(map.get("host") == none and map.len() == 1)
+}
+
+#alloc fn test_secure_map_grows_and_empties() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "secure map")
+    let mut memory = mut store.allocator()
+    let mut map    = SecureMap[int, int].with_seed(&mut memory, 4, 1, 2)
+    for key in -250..250 { assert(mut map.fetch_put(&mut memory, key, key * 3) == none) }
+    assert(map.len() == 500)
+    check_slots(map)
+    for key in -250..250 { assert(map.get(key) == some(key * 3)) }
+    for key in -250..250 {
+        if (key % 3) != 0 {
+            assert(mut map.remove(key) == some(key * 3))
+        }
+    }
+    check_slots(map)
+    for key in -250..250 { assert(map.has(key) == ((key % 3) == 0)) }
+    for key in -250..250 { let _ = mut map.remove(key) }
+    assert(map.is_empty())
+    for slot in &map.slots { assert(*slot == none, "remove leaves nothing behind") }
+    map.free(&mut memory)
+    assert(store.usage().used == 0)
+}
+
+// a queue-like load would fill a table that marks removed entries: this one never grows
+#alloc fn test_secure_map_churn_keeps_its_table() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SecureMap[int, int].with_seed(&mut memory, 12, 3, 4)
+    let slots = map.slots.len()
+    for key in 0..2000 {
+        mut map.put(&mut memory, key, key)
+        if key >= 11 {
+            assert(mut map.remove(key - 11) == some(key - 11))
+        }
+        if (key % 100) == 0 {
+            check_slots(map)
+        }
+    }
+    assert(map.slots.len() == slots)
+}
+
+#alloc fn test_secure_map_keeps_the_room_it_was_given() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    for capacity in [1, 6, 7, 12, 13, 100] {
+        let mut map = SecureMap[int, int].with_seed(&mut memory, capacity, 5, 6)
+        let slots = map.slots.len()
+        for key in 0..capacity { mut map.put(&mut memory, key, key) }
+        for key in 0..capacity { mut map.put(&mut memory, key, -key) }
+        assert(map.slots.len() == slots)
+    }
+}
+
+fn order_of(map: *SecureMap[int, int]) -> [32]int {
+    let mut order = [32]int(fill = 0)
+    let mut place = 0
+    for key, _ in map {
+        set order[place] = key
+        set place += 1
+    }
+    return order
+}
+
+fn same_order(a: [32]int, b: [32]int) -> bool {
+    for i, key in a { if key != b[i] then return false }
+    return true
+}
+
+#alloc fn test_secure_map_order_follows_the_seed() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let mut one    = SecureMap[int, int].with_seed(&mut memory, 32, 1, 2)
+    let mut twin   = SecureMap[int, int].with_seed(&mut memory, 32, 1, 2)
+    let mut other  = SecureMap[int, int].with_seed(&mut memory, 32, 1, 3)
+    let mut random = SecureMap[int, int].with_cap(&mut memory, 32)
+    let mut fresh  = SecureMap[int, int].with_cap(&mut memory, 32)
+    for key in 0..32 {
+        mut one.put(&mut memory, key, 0)
+        mut twin.put(&mut memory, key, 0)
+        mut other.put(&mut memory, key, 0)
+        mut random.put(&mut memory, key, 0)
+        mut fresh.put(&mut memory, key, 0)
+    }
+    assert(same_order(order_of(one), order_of(twin)))
+    assert(not same_order(order_of(one), order_of(other)))
+    assert(not same_order(order_of(random), order_of(fresh)))
+    assert((random.seed0 != fresh.seed0) and random.seed1 != fresh.seed1)
+}
+
+struct Route { method: Str, path: Str }
+
+pub #impl(op::eq) fn equals(a: Route, b: Route) -> bool { return (a.method == b.method) and a.path == b.path }
+
+pub #impl(collections::feed_key) fn feed(key: Route, hasher: *mut SipHasher) {
+    feed_key(key.method, mut hasher)
+    feed_key(key.path, mut hasher)
+}
+
+#alloc fn test_secure_map_takes_a_struct_key() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SecureMap[Route, int].with_cap(&mut memory, 4)
+    mut map.put(&mut memory, Route(method = "GET", path = "/"), 1)
+    mut map.put(&mut memory, Route(method = "PUT", path = "/"), 2)
+    assert(map.get(Route(method = "GET", path = "/")) == some(1))
+    assert(map.get(Route(method = "GET/", path = "")) == none)
+}
+
+#alloc fn test_secure_map_takes_every_scalar_key() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    check_scalar(&mut memory, i8(-1), i8(1))
+    check_scalar(&mut memory, i16(-1), i16(1))
+    check_scalar(&mut memory, i32(-1), i32(1))
+    check_scalar(&mut memory, u8(255), u8(1))
+    check_scalar(&mut memory, u16(65535), u16(1))
+    check_scalar(&mut memory, u32(4294967295), u32(1))
+    check_scalar(&mut memory, ~u64(0), u64(1))
+    check_scalar(&mut memory, false, true)
+}
+
+fn check_scalar[K](allocator: *mut mem::Allocator, first: K, second: K) {
+    let mut map = SecureMap[K, int].with_cap(mut allocator, 2)
+    mut map.put(mut allocator, first, 1)
+    mut map.put(mut allocator, second, 2)
+    assert(map.get(first) == some(1) and map.get(second) == some(2))
+}
+
+#alloc fn test_secure_map_visits_clears_and_frees() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "secure map")
+    let mut memory = mut store.allocator()
+    let mut map    = SecureMap[int, int].with_cap(&mut memory, 50)
+    for key in 0..50 { mut map.put(&mut memory, key, 1) }
+    for key, mut value in &mut map { set *value += key }
+    let mut sum = 0
+    for _, value in map { set sum += value }
+    assert(sum == 50 + 49 * 25)
+    let used = store.usage().used
+    mut map.clear()
+    assert(map.is_empty() and map.get(3) == none)
+    for _, _ in map { panic("a cleared map has no entries") }
+    for key in 0..50 { mut map.put(&mut memory, key, 1) }
+    assert(store.usage().used == used, "clear keeps the table")
+    map.free(&mut memory)
+    assert(store.usage().used == 0)
+}
+
+struct Session { name: Str, headers: SecureMap[Str, int] }
+
+#alloc fn test_secure_map_prints_only_its_entries() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SecureMap[Str, int].with_cap(&mut memory, 4)
+    assert(fmt(&mut memory, "${map}") == "{}")
+    assert(json::encode(&mut memory, map) == "{}")
+    mut map.put(&mut memory, "gone", 7)
+    mut map.put(&mut memory, "a\"b", 1)
+    let _ = mut map.remove("gone")
+    let session = Session(name = "s", headers = map)
+    assert(fmt(&mut memory, "${map}") == "{\"a\\\"b\": 1}")
+    assert(fmt(&mut memory, "${session}") == "Session(name = \"s\", headers = {\"a\\\"b\": 1})")
+    assert(json::encode(&mut memory, map) == "{\"a\\\"b\":1}")
+    assert(json::encode(&mut memory, session) == "{\"name\":\"s\",\"headers\":{\"a\\\"b\":1}}")
+}
+
+// The same entries in a Map and in a SecureMap print the same, whatever the types.
+#alloc fn test_secure_map_prints_like_map() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    check_print(&mut memory, 3,     "text\n")
+    check_print(&mut memory, "key", some("text"))
+    check_print(&mut memory, true,  1.5)
+    check_print(&mut memory, "key", fmt(&mut memory, "built"))
+    let mut long = SecureMap[int, int].with_cap(&mut memory, 20)
+    for key in 0..16 { mut long.put(&mut memory, key, 0) }
+    assert(not fmt(&mut memory, "${long}").as_str().contains("more"))
+    for key in 16..20 { mut long.put(&mut memory, key, 0) }
+    assert(fmt(&mut memory, "${long}").as_str().ends_with(": 0, ... 4 more}"))
+}
+
+fn check_print[K, V](allocator: *mut mem::Allocator, key: K, value: V) {
+    let mut plain  = Map[K, V].with_cap(mut allocator, 1)
+    let mut secure = SecureMap[K, V].with_cap(mut allocator, 1)
+    mut plain.put(mut allocator, key, value)
+    mut secure.put(mut allocator, key, value)
+    assert(fmt(mut allocator, "${secure}") == fmt(mut allocator, "${plain}"))
+}
+
+#alloc fn test_secure_map_decodes_an_object() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let text = "{\"a\":1,\"b\":2,\"a\":3}"
+    let one  = json::decode[SecureMap[Str, int]](&mut memory, text) orelse panic("an object of ints")
+    let two  = json::decode[SecureMap[Str, int]](&mut memory, text) orelse panic("an object of ints")
+    assert(one.len() == 2 and one.get("a") == some(3) and one.get("b") == some(2))
+    assert(one.get("c") == none)
+    assert((one.seed0 != two.seed0) and one.seed1 != two.seed1)
+    let session = json::decode[Session](&mut memory, "{\"name\":\"s\",\"headers\":{\"x\":4}}") orelse panic("a session")
+    assert(session.name == "s" and session.headers.get("x") == some(4) and session.headers.len() == 1)
+    let empty = json::decode[SecureMap[Str, int]](&mut memory, "{}") orelse panic("an empty object")
+    assert(empty.is_empty() and empty.get("a") == none)
+}
+
+fn check_mismatch[T](allocator: *mut mem::Allocator, text: Str, path: Str, why: Str) {
+    let _ = json::decode[T](mut allocator, text) orelse err {
+        if err as json::Mismatch {
+            assert(err.path == path)
+            assert(err.why == why)
+            return
+        }
+        panic("the text is not JSON: ", text)
+    }
+    panic("decoded ", text)
+}
+
+#alloc fn test_secure_map_decode_names_what_is_wrong() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    for text in ["[]", "1", "null", "\"a\""] {
+        let _ = json::decode[SecureMap[Str, int]](&mut memory, text) orelse continue
+        panic("decoded ", text)
+    }
+    check_mismatch[SecureMap[Str, int]](&mut memory, "[]", "", "expected an object, found array")
+    check_mismatch[SecureMap[Str, int]](&mut memory, "{\"a\":1,\"b\":\"x\"}", "b", "expected an integer, found string")
+    check_mismatch[SecureMap[Str, Array[int]]](&mut memory, "{\"a\":[1,true]}", "a[1]", "expected an integer, found bool")
+    check_mismatch[SecureMap[Str, SecureMap[Str, int]]](&mut memory, "{\"a\":{\"b\":null}}", "a.b", "expected an integer, found null")
+    check_mismatch[Session](&mut memory, "{\"name\":\"s\",\"headers\":{\"x\":[]}}", "headers.x", "expected an integer, found array")
+}
+
+// a full table with chosen seeds would make every lookup of a missing key run forever
+#alloc fn test_secure_map_decode_takes_no_raw_fields() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    let crafted = "{\"slots\":[{\"hash\":1,\"key\":\"a\",\"value\":1}],\"count\":1,\"seed0\":0,\"seed1\":0}"
+    check_mismatch[SecureMap[Str, int]](&mut memory, crafted, "slots", "expected an integer, found array")
+    let numbers = json::decode[SecureMap[Str, int]](&mut memory, "{\"count\":9,\"seed0\":0,\"seed1\":0}") orelse panic("an object of ints")
+    assert(numbers.len() == 3 and numbers.get("count") == some(9) and numbers.get("a") == none)
+    assert(numbers.seed0 != 0 and numbers.seed1 != 0)
+}
+
+#alloc fn test_secure_map_decode_error_frees_the_table() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "secure map")
+    let mut tables = mut store.allocator()
+    let _ = json::decode[bool](&mut tables, "1") orelse false
+    let error_text = store.usage().used
+    check_mismatch[SecureMap[Str, bool]](&mut tables, "{\"a\":1,\"b\":[]}", "a", "expected a bool, found number")
+    assert(store.usage().used == error_text * 2, "only the text of the second error was added")
+}
+
+// Keys that always hash to the same slot, to exercise backward-shift deletion across table wrap-around.
+struct Collide { id: int }
+
+pub #impl(op::eq) fn equals(a: Collide, b: Collide) -> bool { return a.id == b.id }
+
+pub #impl(collections::feed_key) fn feed(_key: Collide, hasher: *mut SipHasher) { mut hasher.write_u64(0) }
+
+#alloc fn test_secure_map_backward_shift_across_wrap() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "secure map")
+    let mut memory = mut arena.allocator()
+    // Try several seeds so the shared home slot lands near the end of an 8-slot table and wraps across 7 -> 0.
+    let mut wrapped = false
+    for seed in 0..32 {
+        let mut map = SecureMap[Collide, int].with_seed(&mut memory, 6, u64(seed), 0)
+        for i in 0..6 { mut map.put(&mut memory, Collide(id = i), i * 10) }
+        let home = home_slot(&map, hash_of(&map, Collide(id = 0)))
+        if (home + 6) > map.slots.len() {
+            set wrapped = true
+        }
+        // Remove every other key from the colliding cluster, then verify the rest stay reachable.
+        for i in [1, 3, 0, 5] {
+            assert(mut map.remove(Collide(id = i)) == some(i * 10))
+            check_slots(&map)
+        }
+        assert(map.get(Collide(id = 2)) == some(20) and map.get(Collide(id = 4)) == some(40))
+        assert(map.len() == 2)
+    }
+    assert(wrapped, "none of the seeds wrapped the colliding run across the end of the table")
+}

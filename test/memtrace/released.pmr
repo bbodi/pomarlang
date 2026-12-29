@@ -1,0 +1,36 @@
+// free_all(release = true) on two heaps that reached past their first page: one stays empty, one grows back a
+// little. reach stays high, so the exit scan must not read the released pages: Windows has decommitted them, and
+// on Linux a read brings them back. It runs the scan itself, to count the pages after it.
+import "std/build"
+import "std/heap"
+
+#link("rt_memory_resident")  extern fn rt_memory_resident (i: int) -> int
+#link("rt_memory_count_all") extern fn rt_memory_count_all()       -> int
+#link("rt_memtrace_scan")    extern fn rt_memtrace_scan()
+
+// Windows commits 1 MB at a time: what grows back must end before this
+let BIG = 3 * mem::MB
+// one page, on every page size in use
+let ONE_PAGE = 64 * mem::KB
+
+#alloc fn main() {
+    let mut emptied = #alloc heap::Heap.create(4 * mem::MB, name = "emptied")
+    let emptied_range = (#unsafe rt_memory_count_all()) - 1
+    let mut a = mut emptied.allocator()
+    let _ = mem::alloc_bytes(&mut a, BIG)
+    mut emptied.free_all(release = true)
+
+    let mut kept = #alloc heap::Heap.create(4 * mem::MB, name = "kept")
+    let mut b    = mut kept.allocator()
+    let _ = mem::alloc_bytes(&mut b, BIG)
+    mut kept.free_all(release = true)
+    let mut held = mem::alloc_bytes(&mut b, 48)
+    // an edge from inside the heap that grew back
+    set *#cast(*mut int, held) = #cast(int, held)
+
+    println("reach kept: ", emptied.usage().reach >= BIG and kept.usage().reach >= BIG)
+    println("used: ", emptied.usage().used, " ", kept.usage().used > 0)
+    #unsafe rt_memtrace_scan()
+    // only Linux drops the pages at once and can count them
+    println("released pages stay released: ", (not build::LINUX) or (#unsafe rt_memory_resident(emptied_range)) <= ONE_PAGE)
+}

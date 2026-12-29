@@ -89,7 +89,7 @@ struct Probe { label: Str, key: tui::Key, ctrl: bool, alt: bool, shift: bool }
 
 fn names(allocator: *mut mem::Allocator) {
     let own terminal = tui::Terminal.headless(mut allocator, 10, 2, max_width = 80, max_height = 32)
-    tui::Frame(mut allocator, &mut terminal)
+    let _ = tui::Frame(mut allocator, &mut terminal)
     let probes = [
         Probe(label = "q",         key = tui::Key.Q,        ctrl = false, alt = false, shift = false),
         Probe(label = "Q",         key = tui::Key.Q,        ctrl = false, alt = false, shift = true),
@@ -133,18 +133,18 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut tui::Frame, app: *mut App) {
         tui::Size.Len(1),
         tui::Size.Len(1),
     ])
-    tui::tabs(mut frame, r[0], ["one", "two"], &mut app.tab)
+    let _ = tui::tabs(mut frame, r[0], ["one", "two"], &mut app.tab)
     let columns = tui::cols(mut allocator, r[1], [tui::Size.Fill(1), tui::Size.Fill(1)])
     let inner   = tui::block(mut frame, columns[0], title = "list", border = tui::Border.Rounded)
     if tui::list(mut frame, mut allocator, inner, ["alpha", "beta", "gamma", "delta"], &mut app.sel) {
         set app.entered = "list"
     }
-    tui::text(mut frame, columns[1], "wrap these words please", wrap = true, align = tui::Align.Right)
+    let _ = tui::text(mut frame, columns[1], "wrap these words please", wrap = true, align = tui::Align.Right)
     let b = tui::cols(mut allocator, r[2], [tui::Size.Len(6), tui::Size.Fill(1)])
     if tui::button(mut frame, b[0], "go") {
         set app.pressed += 1
     }
-    tui::checkbox(mut frame, b[1], "on", &mut app.enabled)
+    let _ = tui::checkbox(mut frame, b[1], "on", &mut app.enabled)
     if tui::input(mut frame, mut allocator, r[3], &mut app.name, hint = "name") {
         set app.entered = clone(mut allocator, app.name.as_str())
     }
@@ -243,7 +243,7 @@ fn drawing(allocator: *mut mem::Allocator) {
     let own terminal = tui::Terminal.headless(mut allocator, 16, 6, max_width = 80, max_height = 32)
     let mut frame    = tui::Frame(mut allocator, &mut terminal)
     let inner = tui::block(&mut frame, frame.area, title = "日本語 title", border = tui::Border.Double)
-    tui::put(&mut frame, inner.x, inner.y, "漢字かな mixed")
+    let _ = tui::put(&mut frame, inner.x, inner.y, "漢字かな mixed")
     tui::gauge(&mut frame, tui::Rect(x = inner.x, y = inner.y + 1, w = inner.w, h = 1), 0.55, label = "55%")
     tui::sparkline(&mut frame, tui::Rect(x = inner.x, y = inner.y + 2, w = 8, h = 2), [
         1.0,
@@ -275,18 +275,18 @@ fn drawing(allocator: *mut mem::Allocator) {
 fn diffing(allocator: *mut mem::Allocator) {
     let own terminal = tui::Terminal.headless(mut allocator, 8, 2, max_width = 80, max_height = 32)
     let mut frame    = tui::Frame(mut allocator, &mut terminal)
-    tui::put(&mut frame, 0, 0, "ab", style = tui::Style().fg(tui::RED).bold())
-    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    let _ = tui::put(&mut frame, 0, 0, "ab", style = tui::Style().fg(tui::RED).bold())
+    let _ = tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut frame)
     println(describe_input(mut allocator, tui::output(&terminal)))
     set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
-    tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
-    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    let _ = tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
+    let _ = tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut frame)
     println(describe_input(mut allocator, tui::output(&terminal)))
     set frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
-    tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
-    tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
+    let _ = tui::put(&mut frame, 0, 0, "ax", style = tui::Style().fg(tui::RED).bold())
+    let _ = tui::put(&mut frame, 0, 1, "c", style = tui::Style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut frame)
     println("same frame: [", describe_input(mut allocator, tui::output(&terminal)), "]")
     tui::close(own terminal)
@@ -304,12 +304,12 @@ struct Form {
 
 fn form(allocator: *mut mem::Allocator, frame: *mut tui::Frame, app: *mut Form) {
     let r = tui::rows(mut allocator, frame.area, [tui::Size.Len(1), tui::Size.Len(1), tui::Size.Fill(1)])
-    tui::select(mut frame, tui::Rect(x = 0, y = 0, w = 9, h = 1), ["red", "green", "blue", "violet"], &mut app.color)
+    let _ = tui::select(mut frame, tui::Rect(x = 0, y = 0, w = 9, h = 1), ["red", "green", "blue", "violet"], &mut app.color)
     if tui::button(mut frame, tui::Rect(x = 0, y = 1, w = 12, h = 1), "under") {
         set app.clicks += 1
     }
     let columns = tui::cols(mut allocator, r[2], [tui::Size.Len(8), tui::Size.Fill(1)], gap = 1)
-    tui::textarea(mut frame, mut allocator, columns[0], &mut app.note, hint = "a note")
+    let _ = tui::textarea(mut frame, mut allocator, columns[0], &mut app.note, hint = "a note")
     tui::pager(
         mut frame,
         mut allocator,
@@ -383,9 +383,9 @@ fn colors(allocator: *mut mem::Allocator) {
     for mode in [tui::Colors.Rgb, tui::Colors.Ansi256, tui::Colors.Ansi16, tui::Colors.Mono] {
         tui::use_colors(&mut terminal, mode)
         let mut frame = tui::Frame(mut allocator, &mut terminal, wait = some(0.0))
-        tui::put(&mut frame, 0, 0, "a", style = tui::Style().fg(tui::hex_rgb(0xEE6FF8)).bg(tui::hex_rgb(0x1F1F1F)))
-        tui::put(&mut frame, 1, 0, "b", style = tui::Style().fg(tui::color(208)).bold())
-        tui::put(&mut frame, 2, 0, "c", style = tui::Style().fg(tui::RED).bg(tui::hex_rgb(0x808080)))
+        let _ = tui::put(&mut frame, 0, 0, "a", style = tui::Style().fg(tui::hex_rgb(0xEE6FF8)).bg(tui::hex_rgb(0x1F1F1F)))
+        let _ = tui::put(&mut frame, 1, 0, "b", style = tui::Style().fg(tui::color(208)).bold())
+        let _ = tui::put(&mut frame, 2, 0, "c", style = tui::Style().fg(tui::RED).bg(tui::hex_rgb(0x808080)))
         tui::show(&mut frame)
         println(describe_input(mut allocator, tui::output(&terminal)))
     }

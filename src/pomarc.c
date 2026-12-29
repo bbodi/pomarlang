@@ -597,7 +597,9 @@ static u32 node_decl(u32 n) {
 	if (r < decls.n && !(node_cfl[n] & C_FNCALL) && named_decl(r)) return r;
 	if (NK(n) == N_CALL && NX(n) == CALL_FIELDS) {   /* Point.with_fields: the struct it builds */
 		TypeId t = NA(n) < nodes.n ? node_type[NA(n)] : TYPE_BAD;
-		return t != TYPE_BAD && t < types.n ? types.v[t].decl : NONE;
+		if (t != TYPE_BAD && t < types.n && types.v[t].decl != NONE) return types.v[t].decl;
+		u32 ref = NA(n);
+		return ref < nodes.n && NK(ref) == N_TYPEREF && NA(ref) < nodes.n ? node_decl(NA(ref)) : NONE;
 	}
 	if (call_of && call_of[n] != NONE) { u32 d = node_decl(call_of[n]); if (d != NONE) return d; }
 	if (NK(n) == N_TYPEREF && NA(n) < nodes.n) return node_decl(NA(n));
@@ -1037,12 +1039,12 @@ static u32 loop_variable_type(u32 ty, u32 i, u32 nv) {
  * Its type node, with the variant it is narrowed to in *variant; NONE for anything else. */
 static u32 written_type(u32 n, u32 *variant) {
 	static int depth;   /* let A = f(B) and let B = f(A) are wrong, and still get asked about */
-	while (n < nodes.n && (NK(n) == N_MARK || NK(n) == N_ADDR || NK(n) == N_DEREF || NK(n) == N_UNSAFE)) n = NA(n);
+	while (n < nodes.n && (NK(n) == N_MARK || NK(n) == N_ADDR || NK(n) == N_DEREF || NK(n) == N_UNSAFE || NK(n) == N_ALLOC)) n = NA(n);
 	if (n >= nodes.n || depth > 64) return NONE;
 	depth++;
 	u32 ty = NONE, callee = NONE, unused = NONE;
 	switch (NK(n)) {
-	case N_TYPEREF: ty = NA(n); break;
+	case N_TYPEREF: case N_CAST: ty = NA(n); break;
 	case N_IDENT: {
 		if (TOKSTR(NT(n)) != NA(n)) break;
 		u32 b = tok_local[NT(n)];

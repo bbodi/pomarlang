@@ -3642,6 +3642,7 @@ pub let TRANSFORM_FEEDBACK_STREAM_OVERFLOW: u32                         = 0x82ED
 #link("pomar_glPolygonOffsetClamp") pub extern fn polygon_offset_clamp(factor: f32, units: f32, clamp: f32)
 
 #link("pomar_gl_debug_output") extern fn debug_output_raw()
+#link("pomar_gl_has_context")  extern fn has_context_raw() -> i32
 
 // A shader failed to compile or link. log is the driver's info log, preceded by the stage that failed:
 // "vertex shader: ", "fragment shader: ", "compute shader: " or "link: ".
@@ -3883,6 +3884,9 @@ pub fn version_at_least(major: int, minor: int) -> bool {
     #unsafe get_integerv(MINOR_VERSION, &mut minor_version)
     return (int(major_version) > major) or ((int(major_version) == major) and (int(minor_version) >= minor))
 }
+
+// Whether an OpenGL library is loaded and a context is current on this thread. Safe without an OpenGL library.
+pub fn has_context() -> bool { return (#unsafe has_context_raw()) != 0 }
 
 // Makes the driver print its debug messages to stderr. It needs GL 4.3 or the KHR_debug extension,
 // and works best on a debug context.

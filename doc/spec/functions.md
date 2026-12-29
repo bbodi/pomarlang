@@ -223,8 +223,8 @@ pub #builtin fn slice(s: String, from: int, to: int) -> Str               // in 
 
 `a.slice(i, j)` is a bounds-checked dot-call that shares the buffer. On an `Array[T]`, a `Slice[T]` or a fixed array `[N]T` (or a pointer to one) it gives a `Slice[T]` (memory chapter, section 6). On a `Str` or a `String` it gives a `Str`. The checker rejects returning a view into a local fixed array or storing it beyond the function (memory chapter, section 6). A fixed array has no module, so it takes `x.slice(i, j)` from the compiler directly.
 
-The type arguments are written before the dot; `Array.with_cap(mut allocator, 8)` is an error. The constructors allocate in the
-supplied allocator, never grow automatically, and panic on a negative size.
+The type arguments are written before the dot; `Array.with_cap(mut allocator, 8)` is an error. The constructors allocate the
+initial capacity in the supplied allocator and panic on a negative size.
 
 ## 3a. Index and loop overloading
 
@@ -319,9 +319,9 @@ let c = (a + b) * 2.0              // op::mul(op::add(a, b), 2.0)
   function: a chain is written `xs.iter().find(...)`. A type with no
   `iterator::iter` is an error at the argument: `no #impl(iterator::iter) for *Map[Str, int]`.
 - `json::from_json` is selected by its successful return type instead of its first
-  parameter: `pub #impl(json::from_json) fn read_point(v: *json::Value, allocator: *mut mem::Allocator) -> Point | json::Mismatch`.
-  Call it as `json::from_json[Point](v, mut allocator)`, or use `json::decode[Point](mut allocator, text)` and
-  `json::from_value[Point](v, mut allocator)`. A generic hook returning `Box[T] | json::Mismatch`
+  parameter: `pub #impl(json::from_json) fn read_point(r: *mut json::Reader, allocator: *mut mem::Allocator) -> Point | json::JsonError`.
+  Call it as `json::from_json[Point](mut r, mut allocator)`, or use `json::decode[Point](mut allocator, text)` and
+  `json::from_value[Point](v, mut allocator)`. A generic hook returning `Box[T] | json::JsonError`
   infers `T` from the requested `Box[int]`. Plain structs get default JSON hooks
   when no custom hook exists; see `std/json` in the standard library reference.
 - A `String` can use a `Str` implementation, and an `Array[T]` or fixed array

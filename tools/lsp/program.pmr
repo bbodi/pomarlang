@@ -59,8 +59,8 @@ fn check_root(allocator: *mut mem::Allocator, server: *mut Server, answers: *mut
         }
     }
     pomarc::set_import_dir(dir orelse "")   // "": the root's own folder
-    pomarc::load(root_file)
-    pomarc::check()
+    let _ = pomarc::load(root_file)
+    let _ = pomarc::check()
     if pomarc::out_of_memory() {
         notify(mut allocator, mut answers, "window/showMessage", { mut w =>
             json::object(mut w, {
@@ -327,7 +327,7 @@ fn Root.project(allocator: *mut mem::Allocator, server: *mut Server, document: S
         if main_file == document then return alone
         configure(mut allocator, main_file)
         pomarc::set_import_dir("")
-        pomarc::load(main_file)
+        let _ = pomarc::load(main_file)
         mut server.root.clear()   // loaded, not checked: the next answer loads again
         if pomarc::File.find(document) != none then return Root(file = main_file, dir = none)
     }

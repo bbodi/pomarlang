@@ -1108,19 +1108,19 @@ fn compile_node(prog: *mut Array[Inst], nodes: []Node, start: int, slot: *mut in
                 return
             }
             Bol => {
-                emit(mut prog, if current.flag then Op.MBol else Op.Bol)
+                let _ = emit(mut prog, if current.flag then Op.MBol else Op.Bol)
                 return
             }
             Eol => {
-                emit(mut prog, if current.flag then Op.MEol else Op.Eol)
+                let _ = emit(mut prog, if current.flag then Op.MEol else Op.Eol)
                 return
             }
             Word => {
-                emit(mut prog, Op.Word)
+                let _ = emit(mut prog, Op.Word)
                 return
             }
             NWord => {
-                emit(mut prog, Op.NWord)
+                let _ = emit(mut prog, Op.NWord)
                 return
             }
             Par => {
@@ -1134,7 +1134,7 @@ fn compile_node(prog: *mut Array[Inst], nodes: []Node, start: int, slot: *mut in
             Pla => {
                 let split = emit(mut prog, Op.Pla)
                 compile_node(mut prog, nodes, current.x, mut slot)
-                emit(mut prog, Op.Match)
+                let _ = emit(mut prog, Op.Match)
                 set prog[split].x = split + 1
                 set prog[split].y = prog.len()
                 return
@@ -1142,13 +1142,13 @@ fn compile_node(prog: *mut Array[Inst], nodes: []Node, start: int, slot: *mut in
             Nla => {
                 let split = emit(mut prog, Op.Nla)
                 compile_node(mut prog, nodes, current.x, mut slot)
-                emit(mut prog, Op.Match)
+                let _ = emit(mut prog, Op.Match)
                 set prog[split].x = split + 1
                 set prog[split].y = prog.len()
                 return
             }
             Any => {
-                emit(mut prog, if current.flag then Op.AnyNL else Op.Any)
+                let _ = emit(mut prog, if current.flag then Op.AnyNL else Op.Any)
                 return
             }
             Char => {
@@ -1234,7 +1234,7 @@ fn Regex.from_parsed(allocator: *mut mem::Allocator, pattern: Str, parser: *Pars
         let mut prog = checked_array[Inst](mut allocator, size) orelse return
         let mut slot = parser.nsub * 2
         compile_node(&mut prog, parser.nodes, root, &mut slot)
-        emit(&mut prog, Op.Match)
+        let _ = emit(&mut prog, Op.Match)
         struct(code = prog, slots = slot)
     }
     // the literal every match starts with: the Char instructions before the first anything else
@@ -1856,8 +1856,5 @@ pub fn literal_prefix(regex: *Regex) -> Prefix { return Prefix(lit = regex.prefi
 
 // Explicit growth for parser and matcher work arrays.
 fn keep[T](allocator: *mut mem::Allocator, a: *mut Array[T], value: T) {
-    if a.len() == a.cap() {
-        mut a.grow(mut allocator, max(8, a.cap() * 2))
-    }
     mut a.push(mut allocator, value)
 }

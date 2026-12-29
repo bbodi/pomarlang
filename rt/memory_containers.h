@@ -16,15 +16,16 @@ RtMap *rt_map_new_in(RtAllocator *a, i64 cap, i64 ks, i64 vs, i64 kstr, const u8
 	m->used = (u64)(uintptr_t)rt_alloc_in(a, slots, 1, file, line); return m;
 }
 void rt_grow_in(RtAllocator *a, u8 *h, i64 cap, i64 es, i64 align, const char *file, i64 line) {
-	u64 ptr; i64 len, old; memcpy(&ptr, h, 8); memcpy(&len, h + 8, 8); memcpy(&old, h + 16, 8);
-	if (cap < old || cap < len) memory_fail("grow cannot shrink capacity", file, line);
-	if (cap == old) return;
+	u64 ptr; i64 old; memcpy(&ptr, h, 8); memcpy(&old, h + 16, 8);
+	if (cap < 0) memory_fail("ensure_cap: negative capacity", file, line);
+	if (cap <= old) return;
 	MEMORY_ENTER(0);
 	void *p = rt_resize_in(a, (void *)(uintptr_t)ptr, memory_bytes(old, es, file, line), memory_bytes(cap, es, file, line), align, file, line);
 	ptr = (u64)(uintptr_t)p; memcpy(h, &ptr, 8); memcpy(h + 16, &cap, 8); MEMORY_LEAVE();
 }
 void rt_map_grow_in(RtAllocator *a, RtMap *m, i64 cap, const char *file, i64 line) {
-	if (cap < m->cap) memory_fail("grow cannot shrink capacity", file, line); if (cap == m->cap) return;
+	if (cap < 0) memory_fail("ensure_cap: negative capacity", file, line);
+	if (cap <= m->cap) return;
 	memory_check_owner(a, m, file, line); MEMORY_ENTER("grew and moved");
 	RtMap *n = rt_map_new_in(a, cap, m->ksize, m->vsize, m->kstr, (const u8 *)(uintptr_t)m->ktab, file, line);
 	for (i64 i = 0; i < m->slots; i++) if (MUSED(m)[i] == 1) {   /* the keys differ: no compare, one hash each */

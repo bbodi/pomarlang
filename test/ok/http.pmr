@@ -242,13 +242,13 @@ fn show(what: Str, got: http::Response | http::HttpError) {
         listener = &canned_listener,
     ))
     show("chunked", http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", cport, "/chunked")))
-    thread::join(own chunked_server)
+    let _ = thread::join(own chunked_server)
     let own plain_server = #alloc thread::spawn(run_canned_job, Job(
         arena    = #alloc mem::Arena.create(1 * mem::MB),
         listener = &canned_listener,
     ))
     show("until close", http::Response.get(&mut memory, fmt(&mut memory, "http://127.0.0.1:", cport, "/plain")))
-    thread::join(own plain_server)
+    let _ = thread::join(own plain_server)
     net::close(own canned_listener)
 
     // one request per connection, in a loop of our own
@@ -287,6 +287,6 @@ fn show(what: Str, got: http::Response | http::HttpError) {
 
     // the server runs forever: end here
     os::exit(0)
-    thread::join(own server)
+    let _ = thread::join(own server)
     net::close(own listener)
 }

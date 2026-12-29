@@ -1,0 +1,197 @@
+// json::decode gives an Array exactly its size, whatever its length, and reads no text twice for a short one.
+// read_array holds the items in the stack, 16 a frame, and counts the rest of an array once 16 KB of them wait.
+// The lengths here are around each of those changes, with an item that fails at each place.
+import "std/json"
+import "std/heap"
+
+struct Eight { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int }
+
+// More than 1 KB, so 16 of them are more than read_array holds in the stack: these are counted from the start.
+struct Wide {
+    a: Eight,
+    b: Eight,
+    c: Eight,
+    d: Eight,
+    e: Eight,
+    f: Eight,
+    g: Eight,
+    h: Eight,
+    i: Eight,
+    j: Eight,
+    k: Eight,
+    l: Eight,
+    m: Eight,
+    n: Eight,
+    o: Eight,
+    p: Eight,
+    q: Eight,
+}
+
+struct Tree { value: int, children: Array[Tree] }
+
+#alloc fn main() {
+    let mut memory_arena = #alloc mem::Arena.create(8 * mem::MB, name = "memory")
+    let mut memory       = mut memory_arena.allocator()
+    let lengths = [0, 1, 2, 15, 16, 17, 31, 32, 33, 2031, 2032, 2033, 2047, 2048, 2049, 2063, 2064, 2065, 3000]
+    for count in lengths {
+        whole_numbers(&mut memory, count)
+        mut memory_arena.free_all()
+    }
+    for place in [0, 1, 15, 16, 17, 2031, 2032, 2033, 2047, 2048, 2049, 2999] {
+        bad_number(&mut memory, 3000, place)
+        mut memory_arena.free_all()
+    }
+    #alloc failed_decode_frees_the_array()
+    for count in [0, 1, 2, 15, 16, 17, 40] {
+        wide_items(&mut memory, count)
+        mut memory_arena.free_all()
+    }
+    nested_arrays(&mut memory)
+    deep_tree(&mut memory)
+    broken_arrays(&mut memory)
+    println("json array sizes ok")
+}
+
+// "[0,1,2,...]" with count numbers. The item at wrong, if any, is a string.
+fn numbers(allocator: *mut mem::Allocator, count: int, wrong: ?int) -> Str {
+    return json::build(mut allocator, 0, { mut w =>
+        json::array(mut w, {
+            for i in 0..count {
+                if some(i) == wrong {
+                    json::write(mut w, "x")
+                } else {
+                    json::write(mut w, i)
+                }
+            }
+        })
+    })
+}
+
+fn whole_numbers(allocator: *mut mem::Allocator, count: int) {
+    let got = json::decode[Array[int]](mut allocator, numbers(mut allocator, count, none)) orelse err { panic(err) }
+    assert(got.len() == count, "every item is there")
+    assert(got.cap() == count, "the Array is exactly its size")
+    for i, x in got { assert(x == i, "each item is in its place") }
+}
+
+fn bad_number(allocator: *mut mem::Allocator, count: int, place: int) {
+    let text = numbers(mut allocator, count, some(place))
+    if let _ = json::decode[Array[int]](mut allocator, text) {
+        panic("decoded a string as an integer")
+    } else failure {
+        if failure as json::JsonError.{
+            BadJson  => panic(failure)
+            Mismatch => {
+                assert(failure.path == fmt(mut allocator, "[", place, "]"), "the path names the item")
+                assert(failure.why == "expected an integer, found string")
+            }
+        }
+    }
+}
+
+// An array that fails after its Array was made gives the Array back: only the text of the error stays.
+#alloc fn failed_decode_frees_the_array() {
+    let mut texts_arena = #alloc mem::Arena.create(mem::MB, name = "texts")
+    let mut texts       = mut texts_arena.allocator()
+    let mut store       = #alloc heap::Heap.create(mem::MB, name = "arrays")
+    let mut arrays      = mut store.allocator()
+    let text = numbers(&mut texts, 3000, some(2999))
+    let _ = json::decode[Array[int]](&mut arrays, text) orelse []
+    assert(store.usage().used < 1024, "the 24 KB of the Array went back")
+}
+
+fn wide_items(allocator: *mut mem::Allocator, count: int) {
+    let mut items = Array[Wide].with_cap(mut allocator, count)
+    for i in 0..count {
+        let part = Eight(a = i, b = 1, c = 2, d = 3, e = 4, f = 5, g = 6, h = 7)
+        mut items.push(mut allocator, Wide(
+            a = part,
+            b = part,
+            c = part,
+            d = part,
+            e = part,
+            f = part,
+            g = part,
+            h = part,
+            i = part,
+            j = part,
+            k = part,
+            l = part,
+            m = part,
+            n = part,
+            o = part,
+            p = part,
+            q = Eight(a = 9, b = 9, c = 9, d = 9, e = 9, f = 9, g = 9, h = i),
+        ))
+    }
+    let text = json::encode(mut allocator, items)
+    let got  = json::decode[Array[Wide]](mut allocator, text) orelse err { panic(err) }
+    assert(got.len() == count and got.cap() == count)
+    assert(json::encode(mut allocator, got) == text)
+}
+
+// Arrays in arrays in arrays, of every length from 0 to 35: each one is exactly its size.
+fn nested_arrays(allocator: *mut mem::Allocator) {
+    let mut outer = Array[Array[Array[int]]].with_cap(mut allocator, 36)
+    for count in 0..36 {
+        let mut middle = Array[Array[int]].with_cap(mut allocator, count)
+        for i in 0..count {
+            let mut inner = Array[int].with_cap(mut allocator, i)
+            for j in 0..i { mut inner.push(mut allocator, j) }
+            mut middle.push(mut allocator, inner)
+        }
+        mut outer.push(mut allocator, middle)
+    }
+    let text = json::encode_indent(mut allocator, outer, 1)
+    let got  = json::decode[Array[Array[Array[int]]]](mut allocator, text) orelse err { panic(err) }
+    assert(got.cap() == 36)
+    for count, middle in got {
+        assert(middle.len() == count and middle.cap() == count)
+        for i, inner in middle {
+            assert(inner.len() == i and inner.cap() == i)
+        }
+    }
+    assert(json::encode_indent(mut allocator, got, 1) == text)
+}
+
+// 20 levels, 17 children at each: past 16 levels read_array neither holds the items nor counts them.
+fn deep_tree(allocator: *mut mem::Allocator) {
+    let mut tree = Tree(value = 0, children = [])
+    for level in 1..20 {
+        let mut children = Array[Tree].with_cap(mut allocator, 17)
+        for i in 0..16 { mut children.push(mut allocator, Tree(value = (level * 100) + i, children = [])) }
+        mut children.push(mut allocator, tree)
+        set tree = Tree(value = level, children = children)
+    }
+    let text = json::encode(mut allocator, tree)
+    let got  = json::decode[Tree](mut allocator, text) orelse err { panic(err) }
+    assert(json::encode(mut allocator, got) == text)
+}
+
+fn broken_arrays(allocator: *mut mem::Allocator) {
+    let whole = numbers(mut allocator, 40, none)
+    // cut after the item at 16, which the second frame holds
+    syntax(mut allocator, whole.slice(0, 43), 43, "unclosed array")
+    syntax(mut allocator, "[1,2,]", 5, "expected a value")
+    syntax(mut allocator, "[1 2]",  3, "expected , or ] in an array")
+    syntax(mut allocator, "[,1]",   1, "expected a value")
+    syntax(mut allocator, "[1]]",   3, "unexpected text after the value")
+    let spaced = json::decode[Array[int]](mut allocator, " [ 1 , 2\n,\t3 ] ") orelse err { panic(err) }
+    assert(spaced.len() == 3 and spaced.cap() == 3 and spaced[2] == 3)
+    let empty = json::decode[Array[int]](mut allocator, " [ ] ") orelse err { panic(err) }
+    assert(empty.len() == 0)
+}
+
+fn syntax(allocator: *mut mem::Allocator, text: Str, at: int, why: Str) {
+    if let _ = json::decode[Array[int]](mut allocator, text) {
+        panic("decoded ", text)
+    } else failure {
+        if failure as json::JsonError.{
+            BadJson => {
+                assert(failure.at == at, text)
+                assert(failure.why == why, text)
+            }
+            Mismatch => panic(failure)
+        }
+    }
+}

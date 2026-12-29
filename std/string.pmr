@@ -70,7 +70,7 @@ pub fn chars_indexed(string: String, body: #block(offset: int, codepoint: u32)) 
 pub #builtin fn clear(string: *mut String)
 
 // Sets len to new_len. New bytes are zero. If new_len is beyond cap, the String first grows through allocator,
-// to new_len or twice its capacity, whichever is more.
+// to new_len, twice its capacity or 16 bytes, whichever is most.
 // panics: new_len is negative
 pub #builtin fn resize(string: *mut String, allocator: *mut mem::Allocator, new_len: int)
 
@@ -212,9 +212,11 @@ pub struct Hex { value: u64 }
 pub fn Hex.from[T](value: T) -> Hex { return Hex(value = #cast(u64, value)) }
 pub #impl(core::fmt) fn format(x: Hex, w: *mut Writer) { #unsafe rt_w_hex(mut #cast(*mut u8, w), x.value) }
 
-// Raises the capacity to cap, allocating through allocator, so that later pushes need not grow the String.
+// Makes the capacity at least cap, allocating through allocator, so that later pushes need not grow the String.
+// It does nothing when cap <= cap(string).
+// panics: cap is negative
 // cost: one replacement buffer in allocator when cap is larger than the current capacity
-pub #builtin fn grow(string: *mut String, allocator: *mut mem::Allocator, cap: int)
+pub #builtin fn ensure_cap(string: *mut String, allocator: *mut mem::Allocator, cap: int)
 
 // Gives string's buffer back to allocator. string must have been allocated by it.
 pub fn free(string: String, allocator: *mut mem::Allocator, loc: SourceCodeLocation = #caller_location) {

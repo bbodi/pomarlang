@@ -25,8 +25,8 @@ struct Tagged { label: hooks::Label }
     json::write(mut w, label == hooks::Label.Last)
 }
 
-#impl(json::from_json) fn read_label(v: *json::Value, allocator: *mut mem::Allocator) -> hooks::Label | json::Mismatch {
-    let last = json::from_json[bool](v, mut allocator) orelse return
+#impl(json::from_json) fn read_label(r: *mut json::Reader, allocator: *mut mem::Allocator) -> hooks::Label | json::JsonError {
+    let last = json::from_json[bool](mut r, mut allocator) orelse return
     return if last then hooks::Label.Last else hooks::Label.First
 }
 

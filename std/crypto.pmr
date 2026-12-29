@@ -1,0 +1,364 @@
+// Hashing, message authentication and a stream cipher in pure pomar: SHA-256 (FIPS 180-4), HMAC-SHA256
+// (RFC 2104), ChaCha20 (RFC 8439) and a comparison that does not stop at the first difference.
+// Nothing here allocates, but the _hex functions, which write their text in the allocator they take.
+//
+// What this module does not do. ChaCha20 alone gives no integrity: authenticate the ciphertext, with
+// hmac_sha256 over it or otherwise. A key and nonce pair must never encrypt two messages. Keys and nonces
+// come from rand::os_bytes, never from a seeded generator. The functions do not wipe their own locals: copies
+// of key material (pads, keystream blocks, hash state) stay in dead stack memory until something overwrites it.
+// The code branches on no secret byte and indexes no table with one, but the compiler is free to compile it
+// as it likes, so the timing is as good as that, not proven.
+
+import "std/bin"
+import "std/enc"
+import "std/math"
+
+let BLOCK_SIZE = 64
+
+// The first 32 bits of the fractional parts of the square roots of the first 8 primes (FIPS 180-4, 5.3.3).
+let INITIAL_STATE: [8]u32 = [
+    0x6a09e667,
+    0xbb67ae85,
+    0x3c6ef372,
+    0xa54ff53a,
+    0x510e527f,
+    0x9b05688c,
+    0x1f83d9ab,
+    0x5be0cd19,
+]
+
+// The first 32 bits of the fractional parts of the cube roots of the first 64 primes (FIPS 180-4, 4.2.2).
+let ROUND_CONSTANTS: [64]u32 = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+// "expand 32-byte k" as four little endian words: the first row of a ChaCha20 state (RFC 8439, 2.3).
+let CHACHA_CONSTANTS: [4]u32 = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+// The number of blocks one key and nonce pair gives: the block counter is 32 bits (RFC 8439, 2.3).
+let CHACHA_BLOCK_COUNT = 0x1_0000_0000
+
+// A SHA-256 hash in progress: feed it bytes with update, read the digest with finish.
+// A plain value: a copy is an independent hash of the same bytes so far.
+pub struct Sha256 {
+    state:    [8]u32,
+    block:    [64]u8,   // the bytes not yet hashed, block[0..buffered]
+    total:    u64,      // every byte taken so far
+    buffered: int,
+}
+
+// An HMAC-SHA256 in progress: feed it the message with update, read the MAC with finish.
+// A plain value: a copy is an independent MAC of the same bytes so far.
+// It holds two hash states derived from the key, not the key. They are as secret as the key: whoever has
+// them can compute MACs under it.
+pub struct HmacSha256 {
+    inner: Sha256,   // has taken key ^ ipad and the message so far
+    outer: Sha256,   // has taken key ^ opad
+}
+
+// A SHA-256 that has taken no bytes.
+// cost: no allocation
+pub fn Sha256.new() -> Sha256 {
+    return Sha256(state = INITIAL_STATE, block = [64]u8(fill = 0), total = 0, buffered = 0)
+}
+
+// Hashes data after the bytes taken so far. How the bytes are split over calls does not matter.
+// The length counts modulo 2^64 bytes; FIPS 180-4 defines no digest past 2^61 - 1 bytes.
+// cost: O(n), no allocation
+pub fn update(h: *mut Sha256, data: []u8) {
+    set h.total = wrapping_add(h.total, u64(data.len()))
+    let mut offset = 0
+    if h.buffered > 0 {
+        let take = min(BLOCK_SIZE - h.buffered, data.len())
+        for i in 0..take {
+            set h.block[h.buffered + i] = data[i]
+        }
+        set h.buffered += take
+        if h.buffered < BLOCK_SIZE then return
+        compress(&mut h.state, h.block, 0)
+        set h.buffered = 0
+        set offset     = take
+    }
+    while (data.len() - offset) >= BLOCK_SIZE {
+        compress(&mut h.state, data, offset)
+        set offset += BLOCK_SIZE
+    }
+    for i in offset..data.len() {
+        set h.block[i - offset] = data[i]
+    }
+    set h.buffered = data.len() - offset
+}
+
+// The digest of the bytes taken so far.
+// The padding goes into a copy, so h is as it was: update may follow, and a later finish covers every byte.
+// cost: one or two blocks, no allocation
+pub fn finish(h: *Sha256) -> [32]u8 {
+    let mut state = h.state
+    // The bytes left over, 0x80, zeros, and the length in bits in the last 8 bytes: one block, or two when
+    // the length does not fit after 56 or more bytes.
+    let mut tail = [128]u8(fill = 0)
+    for i in 0..h.buffered {
+        set tail[i] = h.block[i]
+    }
+    set tail[h.buffered] = 0x80
+    let tail_len         = if h.buffered < 56 then BLOCK_SIZE else 2 * BLOCK_SIZE
+    bin::put_u64be(&mut tail, tail_len - 8, h.total << 3)
+    compress(&mut state, tail, 0)
+    if tail_len > BLOCK_SIZE {
+        compress(&mut state, tail, BLOCK_SIZE)
+    }
+    let mut digest = [32]u8(fill = 0)
+    for i, word in state {
+        bin::put_u32be(&mut digest, i * 4, word)
+    }
+    return digest
+}
+
+// The digest of the bytes taken so far as 64 lowercase hex digits. Like finish, it leaves h as it was.
+// cost: one or two blocks, one string of 64 bytes in allocator
+pub fn finish_hex(h: *Sha256, allocator: *mut mem::Allocator) -> Str {
+    return enc::hex_encode(h.finish(), mut allocator)
+}
+
+// The SHA-256 digest of data.
+// cost: O(n), no allocation
+pub fn sha256(data: []u8) -> [32]u8 {
+    let mut hash = Sha256.new()
+    mut hash.update(data)
+    return hash.finish()
+}
+
+// The SHA-256 digest of data as 64 lowercase hex digits.
+// cost: O(n), one string of 64 bytes in allocator
+pub fn sha256_hex(allocator: *mut mem::Allocator, data: []u8) -> Str {
+    return enc::hex_encode(sha256(data), mut allocator)
+}
+
+// An HMAC-SHA256 under key that has taken no message bytes.
+// A key of any length is taken, the empty one too; one longer than 64 bytes is replaced by its SHA-256
+// digest (RFC 2104), so such a key and its digest give the same MACs. Use 32 random bytes.
+// cost: two blocks, three for a key longer than 64 bytes; no allocation
+pub fn HmacSha256.new(key: []u8) -> HmacSha256 {
+    let mut inner_pad = [64]u8(fill = 0x36)
+    let mut outer_pad = [64]u8(fill = 0x5c)
+    if key.len() > BLOCK_SIZE {
+        for i, byte in sha256(key) {
+            set inner_pad[i] = byte ^ 0x36
+            set outer_pad[i] = byte ^ 0x5c
+        }
+    } else {
+        for i, byte in key {
+            set inner_pad[i] = byte ^ 0x36
+            set outer_pad[i] = byte ^ 0x5c
+        }
+    }
+    let mut inner = Sha256.new()
+    let mut outer = Sha256.new()
+    mut inner.update(inner_pad)
+    mut outer.update(outer_pad)
+    return HmacSha256(inner = inner, outer = outer)
+}
+
+// Takes data as the next bytes of the message. How the bytes are split over calls does not matter.
+// cost: O(n), no allocation
+pub fn update(h: *mut HmacSha256, data: []u8) {
+    mut h.inner.update(data)
+}
+
+// The MAC of the message taken so far. It leaves h as it was: update may follow.
+// Compare it with a received MAC through ct_eq, never ==.
+// cost: two to four blocks, no allocation
+pub fn finish(h: *HmacSha256) -> [32]u8 {
+    let mut outer = h.outer
+    mut outer.update(h.inner.finish())
+    return outer.finish()
+}
+
+// The MAC of the message taken so far as 64 lowercase hex digits. Like finish, it leaves h as it was.
+// cost: two to four blocks, one string of 64 bytes in allocator
+pub fn finish_hex(h: *HmacSha256, allocator: *mut mem::Allocator) -> Str {
+    return enc::hex_encode(h.finish(), mut allocator)
+}
+
+// The HMAC-SHA256 of data under key.
+// cost: O(n), no allocation
+pub fn hmac_sha256(key: []u8, data: []u8) -> [32]u8 {
+    let mut mac = HmacSha256.new(key)
+    mut mac.update(data)
+    return mac.finish()
+}
+
+// The HMAC-SHA256 of data under key as 64 lowercase hex digits.
+// cost: O(n), one string of 64 bytes in allocator
+pub fn hmac_sha256_hex(allocator: *mut mem::Allocator, key: []u8, data: []u8) -> Str {
+    return enc::hex_encode(hmac_sha256(key, data), mut allocator)
+}
+
+// Whether expected_mac is the HMAC-SHA256 of data under key, compared with ct_eq.
+// expected_mac is the whole MAC, 32 bytes: any other length is false, a truncated MAC too.
+// cost: O(n), no allocation
+pub fn hmac_sha256_verify(key: []u8, data: []u8, expected_mac: []u8) -> bool {
+    return ct_eq(hmac_sha256(key, data), expected_mac)
+}
+
+// The ChaCha20 keystream block of key, nonce and block counter (RFC 8439, 2.3).
+// cost: 20 rounds, no allocation
+pub fn chacha20_block(key: *[32]u8, nonce: *[12]u8, counter: u32) -> [64]u8 {
+    let mut state = chacha_state(key, nonce)
+    set state[12] = counter
+    return chacha_keystream(state)
+}
+
+// Encrypts or decrypts data in place: XORs it with the keystream of key and nonce that starts at block
+// counter (RFC 8439, 2.4). The same call undoes itself. Block n of data uses counter + n, so a message may
+// be done in pieces of whole blocks, each piece from the counter after the last.
+// The counter is RFC 8439's 32 bits and never wraps: a wrap would reuse keystream. The check comes first,
+// so a call that panics has written nothing.
+// panics: data needs more 64-byte blocks than are left from counter to 0xFFFFFFFF, that one included
+// cost: O(n), no allocation
+pub fn chacha20_xor(key: *[32]u8, nonce: *[12]u8, counter: u32, mut data: []mut u8) {
+    // A panic and not an assert: a failed assert prints the values in its condition, and data is the plaintext.
+    if not chacha_counter_has_room(counter, data.len()) {
+        panic("crypto::chacha20_xor: the 32-bit block counter would wrap")
+    }
+    let mut state         = chacha_state(key, nonce)
+    let mut offset        = 0
+    let mut block_counter = int(counter)
+    while offset < data.len() {
+        set state[12] = u32(block_counter)
+        let keystream = chacha_keystream(state)
+        let end       = min(offset + BLOCK_SIZE, data.len())
+        for i in offset..end {
+            set data[i] = data[i] ^ keystream[i - offset]
+        }
+        set offset = end
+        set block_counter += 1
+    }
+}
+
+// Whether a and b hold the same bytes, in time that depends on their length and not on their bytes.
+// Every byte is read and the differences are ORed together: there is no early exit, so the time does not
+// say where two secrets first differ. The lengths are not hidden: different lengths give false at once.
+// Compare a MAC, a token or a password hash with this, never with ==.
+// cost: O(n), no allocation
+pub fn ct_eq(a: []u8, b: []u8) -> bool {
+    if a.len() != b.len() then return false
+    let mut difference: u8 = 0
+    for i, byte in a {
+        set difference = difference | (byte ^ b[i])
+    }
+    return difference == 0
+}
+
+// Whether a and b are the same text, compared with ct_eq: byte by byte, and the lengths are not hidden.
+// cost: O(n), no allocation
+pub fn ct_eq_str(a: Str, b: Str) -> bool { return ct_eq(a.as_bytes(), b.as_bytes()) }
+
+// Writes a zero to every byte of data, for a key or a plaintext that is no longer needed.
+// Best effort: these are plain stores with no volatile barrier, so an optimizing build may drop them when
+// nothing reads data afterwards, and copies elsewhere (another buffer, a register, swap) are not reached.
+// cost: O(n), no allocation
+pub fn wipe(mut data: []mut u8) {
+    mut data.fill(0)
+}
+
+// The compression function of FIPS 180-4, 6.2.2: mixes the 64 bytes of data at offset into state.
+fn compress(state: *mut [8]u32, data: []u8, offset: int) {
+    let mut schedule = [64]u32(fill = 0)
+    for i in 0..16 {
+        set schedule[i] = bin::u32be(data, offset + (i * 4))
+    }
+    for i in 16..64 {
+        let w15         = schedule[i - 15]
+        let w2          = schedule[i - 2]
+        let small0      = math::rotr32(w15, 7) ^ math::rotr32(w15, 18) ^ (w15 >> 3)
+        let small1      = math::rotr32(w2, 17) ^ math::rotr32(w2, 19) ^ (w2 >> 10)
+        set schedule[i] = wrapping_add(wrapping_add(schedule[i - 16], small0), wrapping_add(schedule[i - 7], small1))
+    }
+    // FIPS's working variables a to h are work[0] to work[7].
+    let mut work = *state
+    for i in 0..64 {
+        let big1     = math::rotr32(work[4], 6) ^ math::rotr32(work[4], 11) ^ math::rotr32(work[4], 25)
+        let choice   = (work[4] & work[5]) ^ (~work[4] & work[6])
+        let big0     = math::rotr32(work[0], 2) ^ math::rotr32(work[0], 13) ^ math::rotr32(work[0], 22)
+        let majority = (work[0] & work[1]) ^ (work[0] & work[2]) ^ (work[1] & work[2])
+        let temp1    = wrapping_add(
+            wrapping_add(wrapping_add(work[7], big1), wrapping_add(choice, ROUND_CONSTANTS[i])),
+            schedule[i],
+        )
+        let temp2   = wrapping_add(big0, majority)
+        set work[7] = work[6]
+        set work[6] = work[5]
+        set work[5] = work[4]
+        set work[4] = wrapping_add(work[3], temp1)
+        set work[3] = work[2]
+        set work[2] = work[1]
+        set work[1] = work[0]
+        set work[0] = wrapping_add(temp1, temp2)
+    }
+    for i, word in work {
+        set state[i] = wrapping_add(state[i], word)
+    }
+}
+
+// The ChaCha20 state of RFC 8439, 2.3 with a block counter of 0: the constants, the key as 8 little endian
+// words, the counter in word 12 and the nonce as 3 little endian words.
+fn chacha_state(key: *[32]u8, nonce: *[12]u8) -> [16]u32 {
+    let mut state = [16]u32(fill = 0)
+    for i, word in CHACHA_CONSTANTS {
+        set state[i] = word
+    }
+    for i in 0..8 {
+        set state[4 + i] = bin::u32le(key, i * 4)
+    }
+    for i in 0..3 {
+        set state[13 + i] = bin::u32le(nonce, i * 4)
+    }
+    return state
+}
+
+// The block function of RFC 8439, 2.3: 10 column rounds and 10 diagonal rounds over a copy of initial,
+// then initial added word by word, as little endian bytes.
+fn chacha_keystream(initial: [16]u32) -> [64]u8 {
+    let mut state = initial
+    for _ in 0..10 {
+        quarter_round(&mut state, 0, 4,  8, 12)
+        quarter_round(&mut state, 1, 5,  9, 13)
+        quarter_round(&mut state, 2, 6, 10, 14)
+        quarter_round(&mut state, 3, 7, 11, 15)
+        quarter_round(&mut state, 0, 5, 10, 15)
+        quarter_round(&mut state, 1, 6, 11, 12)
+        quarter_round(&mut state, 2, 7,  8, 13)
+        quarter_round(&mut state, 3, 4,  9, 14)
+    }
+    let mut block = [64]u8(fill = 0)
+    for i, word in state {
+        bin::put_u32le(&mut block, i * 4, wrapping_add(word, initial[i]))
+    }
+    return block
+}
+
+// The quarter round of RFC 8439, 2.1 on the words of state at a, b, c and d.
+fn quarter_round(state: *mut [16]u32, a: int, b: int, c: int, d: int) {
+    set state[a] = wrapping_add(state[a], state[b])
+    set state[d] = math::rotl32(state[d] ^ state[a], 16)
+    set state[c] = wrapping_add(state[c], state[d])
+    set state[b] = math::rotl32(state[b] ^ state[c], 12)
+    set state[a] = wrapping_add(state[a], state[b])
+    set state[d] = math::rotl32(state[d] ^ state[a], 8)
+    set state[c] = wrapping_add(state[c], state[d])
+    set state[b] = math::rotl32(state[b] ^ state[c], 7)
+}
+
+// Whether byte_count bytes need no more blocks than counter..=0xFFFFFFFF has.
+fn chacha_counter_has_room(counter: u32, byte_count: int) -> bool {
+    let blocks = (byte_count / BLOCK_SIZE) + (if (byte_count % BLOCK_SIZE) != 0 then 1 else 0)
+    return blocks <= (CHACHA_BLOCK_COUNT - int(counter))
+}

@@ -162,11 +162,19 @@ starts with `if` is the statement form. Written with `then`, with or without
 or a call that never returns, like `panic` or a `-> Never` function). Any other
 arm goes in a block, or the `if` becomes a value.
 
-An expression statement must have an effect: a call, control flow (`orelse`
-with a block, exit or call, `if`, block expression), or `#dump`. Effectless
-expressions (such as `- b`, `& x`, `* p`, `a == b`, `a + b`, or a bare value)
-are errors; use `let _ = expr` to discard one explicitly, and break long binary
-expressions after the operator rather than before it.
+An expression statement must give no value: its type is `Nothing` or `Never`, or
+it is a `#dump`. Any other value left unused is an error, that of a call
+(`xs.pop()`, `f(x)`, `maybe() orelse 0`) as well as that of an operator (`- b`,
+`a == b`) or a bare name. Bind it, or write `let _ = expr` to discard it. `let _`
+takes no own value: that one must be consumed. So a long binary expression cannot
+be split by accident: break it after the operator, not before it.
+
+```
+let left = if ready {
+    total(10)      // error: unused value of type int; if continuing onto the next line, put - at the end of this line
+        - used
+} else { 0 }
+```
 
 ## 6. Expressions
 

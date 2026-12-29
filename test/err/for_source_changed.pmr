@@ -1,0 +1,113 @@
+// a for loop reads its container again at each step, so the body may not change it, nor a place that holds it.
+// The elements stay writable (test/ok/for_source_kept.pmr).
+struct Bag { items: Array[int], spare: Array[int] }
+struct Deep { bag: *mut Bag }
+
+fn reset_values(values: *mut Array[int]) { set *values = [] }
+fn refill(bag: *mut Bag) { set bag.items = [] }
+
+pub fn array_changes(allocator: *mut mem::Allocator) {
+    let mut numbers = Array[int].with_cap(mut allocator, 4)
+    for x in numbers { mut numbers.push(mut allocator, x) }   // error: cannot change numbers while for iterates it: collect the changes and make them after the loop, or loop over an index
+    for i, x in numbers { if x == 1 { let _ = mut numbers.remove_at(i) } }   // error: cannot change numbers while for iterates it
+    for x in numbers { if x == 2 { mut numbers.clear() } }   // error: cannot change numbers while for iterates it
+    for x in numbers { if x == 3 { set numbers = [] } }   // error: cannot change numbers while for iterates it
+    for x in numbers { if x == 4 { reset_values(&mut numbers) } }   // error: cannot change numbers while for iterates it
+    for x in &numbers { if *x == 5 { let _ = mut numbers.pop() } }   // error: cannot change numbers while for iterates it
+    for mut slot in &mut numbers { mut numbers.push(mut allocator, *slot) }   // error: cannot change numbers while for iterates it
+    for x in numbers { for y in numbers { if x == y { mut numbers.clear() } } }   // error: cannot change numbers while for iterates it
+    let other = Array[int].with_cap(mut allocator, 4)
+    for x in numbers { for y in other { if x == y { mut numbers.clear() } } }   // error: cannot change numbers while for iterates it
+    for x in numbers.iter().skip(1) { mut numbers.push(mut allocator, x) }   // error: cannot change numbers while for iterates it
+}
+
+pub fn map_changes(allocator: *mut mem::Allocator) {
+    let mut m = Map[int, int].with_cap(mut allocator, 4)
+    for k, v in m { mut m.put(mut allocator, k + 1, v) }   // error: cannot change m while for iterates it: collect the changes and make them after the loop
+    for k, v in m { set m[k + 1] = v }   // error: cannot change m while for iterates it
+    for k in m { let _ = mut m.remove(k) }   // error: cannot change m while for iterates it
+    for k, mut v in &mut m { set m[k] = *v }   // error: cannot change m while for iterates it
+    for k in m.keys() { let _ = mut m.remove(k) }   // error: cannot change m while for iterates it
+    for v in m.values() { set m[v] = v }   // error: cannot change m while for iterates it
+}
+
+pub fn through_places(allocator: *mut mem::Allocator, items: *mut Array[int], bag: *mut Bag, deep: *mut Deep) {
+    for x in items { mut items.push(mut allocator, x) }   // error: cannot change items while for iterates it
+    for x in *items { reset_values(mut items) }   // error: cannot change items while for iterates *items
+    for x in *items { set *items = [] }   // error: cannot change *items while for iterates it
+    for x in bag.items { mut bag.items.push(mut allocator, x) }   // error: cannot change bag.items while for iterates it
+    for x in bag.items { if x == 1 { set *bag = Bag(items = [], spare = []) } }   // error: cannot change *bag while for iterates bag.items
+    for x in deep.bag.items { mut deep.bag.items.push(mut allocator, x) }   // error: cannot change deep.bag.items while for iterates it
+    let mut state = Bag(items = [], spare = [])
+    for x in state.items { if x == 1 { set state = Bag(items = [], spare = []) } }   // error: cannot change state while for iterates state.items
+    for x in state.items { if x == 1 { refill(&mut state) } }   // error: cannot change state while for iterates state.items
+    for x in state.items { if x == 1 { mut state.refill() } }   // error: cannot change state while for iterates state.items
+}
+
+pub fn text_and_rows(allocator: *mut mem::Allocator) {
+    let mut text = String.with_cap(mut allocator, 8)
+    for b in text.as_bytes() { mut text.push(mut allocator, b) }   // error: cannot change text while for iterates it
+    for c in text.chars() { if c == 65 { mut text.clear() } }   // error: cannot change text while for iterates it
+    let mut grid = Array[Array[int]].with_cap(mut allocator, 2)
+    for x in grid[0] { mut grid[0].push(mut allocator, x) }   // error: cannot change grid[0] while for iterates it
+    for x in grid[0] { if x == 1 { mut grid.clear() } }   // error: cannot change grid while for iterates grid[0]
+    let mut fixed = [2]int[1, 2]
+    for x in fixed { if x == 1 { set fixed = [3, 4] } }   // error: cannot change fixed while for iterates it
+    let mut view: []int = [1, 2]
+    for x in view { if x == 1 { set view = [3] } }   // error: cannot change view while for iterates it
+}
+
+// a []mut T can replace the element that holds what is iterated, and a jump after the change must leave the loop
+pub fn still_refused(rows: *mut Array[Array[int]], nums: *mut Array[int], tail: *mut Array[int], kept: *mut Array[int]) {
+    for x in rows[0] { if x == 1 { mut rows.reverse() } }   // error: cannot change rows while for iterates rows[0]
+    for _ in nums {
+        let _ = mut nums.pop() orelse continue   // error: cannot change nums while for iterates it
+        return
+    }
+    for x in tail {
+        for y in rows[0] {
+            if x == y {
+                mut tail.clear()   // error: cannot change tail while for iterates it
+                break
+            }
+        }
+    }
+    for x in kept {
+        if x == 1 { mut kept.clear() }   // error: cannot change kept while for iterates it
+    }
+}
+
+// a break in the statement before the return skips it, so the outer loop goes on
+pub fn break_skips_return(allocator: *mut mem::Allocator, scores: *mut Array[int], readings: *mut Array[int], flags: Array[int], maybe: ?int) {
+    for mut slot in mut scores {
+        for flag in flags {
+            if flag > 0 {
+                mut scores.push(mut allocator, 9)   // error: cannot change scores while for iterates it
+                if flag > 1 then break
+            }
+            return
+        }
+        set *slot = 77
+    }
+    for reading in readings {
+        for flag in flags {
+            if flag > 0 {
+                mut readings.push(mut allocator, reading)   // error: cannot change readings while for iterates it
+                let extra = maybe orelse break
+                println(extra)
+            }
+            return
+        }
+    }
+}
+
+own struct Conn { fd: int }
+fn close_all(conns: Array[own Conn]) { for conn in consume(own conns) { #unsafe forget(own conn) } }
+// an own move has one error, the loop's own: it could go on after the move
+pub fn own_moved(conns: Array[own Conn]) {
+    for _ in &conns { close_all(own conns) }   // error: body consumes outer path conns
+    close_all(own conns)
+}
+// no error: cannot change conns
+
+fn main() {}

@@ -6,8 +6,8 @@ import "std/os"
     let own pipe   = os::Pipe() orelse panic("cannot create pipe")
     let mut data   = Collect(bytes = Array[u8].with_len(&mut memory, 32), filled = 0, open = true)
     let result = collect(&mut memory, &mut data, &mut pipe.write)
-    os::close(own pipe.read)
-    os::close(own pipe.write)
+    let _ = os::close(own pipe.read)
+    let _ = os::close(own pipe.write)
     if let _ = result {
         panic("read failure reported as EOF")
     } else err {

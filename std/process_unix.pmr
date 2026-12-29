@@ -167,13 +167,13 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
     }
     for i in 0..3 {
         if pipes.theirs[i] >= 0 {
-            #unsafe c_close(i32(pipes.theirs[i]))
+            let _ = #unsafe c_close(i32(pipes.theirs[i]))
         }
     }
     if spawned.failed != 0 {
         for i in 0..3 {
             if pipes.mine[i] >= 0 {
-                #unsafe c_close(i32(pipes.mine[i]))
+                let _ = #unsafe c_close(i32(pipes.mine[i]))
             }
         }
         if spawned.failed == ENOENT then return NoProgram(program = cmd.program)
@@ -209,7 +209,7 @@ fn Status.reap(pid: int, handle: int, block: bool) -> ?Status {
 // SIGTERM or SIGKILL to the child, or to its group when it leads one (its id is the pid)
 fn stop(pid: int, handle: int, group: int, hard: bool) {
     let target = if group != 0 then 0 - pid else pid
-    #unsafe c_kill(i32(target), if hard then SIGKILL else SIGTERM)
+    let _ = #unsafe c_kill(i32(target), if hard then SIGKILL else SIGTERM)
 }
 
 fn release(handle: int, group: int) {}

@@ -10,7 +10,7 @@ ALIGN := -falign-functions=64 -falign-loops=32 $(shell $(CC) -falign-jumps=32 -W
 # to apply and no GOT indirection on globals, ~100K instructions off every run and ~5% off a big check
 NOPIE := $(shell [ "$$(uname -s)" = Linux ] && echo 'int main(void){return 0;}' | $(CC) -fno-pie -no-pie -x c - -o /dev/null 2>/dev/null && echo -fno-pie -no-pie)
 CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -D_DEFAULT_SOURCE $(ALIGN)
-SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/load.c src/gen.c src/fmt.c src/apicmd.c src/main.c
+SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/load.c src/gen.c src/fmt.c src/apicmd.c src/auditcmd.c src/main.c
 # check.c and gen.c are in parts, which they include: not compiled alone, but a change to one is a change to them
 PARTS = src/check/*.c src/gen/*.c
 # the runtime is one translation unit, rt/rt.c, which includes the others
@@ -44,10 +44,10 @@ build/pomar: $(SRC) src/*.h $(PARTS) build/tinygen.o VERSION
 
 # the compiler under AddressSanitizer: ASAN_OPTIONS=detect_leaks=0 POMAR=build/pomar_asan test/run.sh (it never frees, by design)
 # -Wno-format-truncation: at -O1 with the sanitizers GCC guesses a path could fill its whole buffer; the -O2 build has no such warning
-build/pomar_asan: $(SRC) src/*.h $(PARTS) build/tinygen.o
+build/pomar_asan: $(SRC) src/*.h $(PARTS) build/tinygen.o VERSION
 	@mkdir -p build
 	@echo "== compiling the compiler under AddressSanitizer"
-	$(CC) $(CFLAGS) -O1 -Wno-format-truncation -fsanitize=address,undefined -fno-omit-frame-pointer -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
+	$(CC) $(CFLAGS) -O1 -Wno-format-truncation -fsanitize=address,undefined -fno-omit-frame-pointer -DPOMAR_VERSION='"$(VERSION)"' -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
 
 # the compiler for the Tracy profiler (github.com/wolfpld/tracy): make tracy TRACY=<a Tracy checkout>. Every zone of
 # --time-trace goes to Tracy too. Start tracy-capture -o file.tracy or the Tracy window, then run build/pomar_tracy:

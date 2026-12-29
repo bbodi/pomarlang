@@ -28,7 +28,7 @@ struct Tm {
 
 fn wall_nanos() -> int {
     let mut timespec = Timespec(sec = 0, nsec = 0)
-    #unsafe c_clock_gettime(0, &mut timespec)   // CLOCK_REALTIME is 0 on both
+    let _ = #unsafe c_clock_gettime(0, &mut timespec)   // CLOCK_REALTIME is 0 on both
     return (timespec.sec * 1000000000) + timespec.nsec
 }
 
@@ -52,6 +52,6 @@ fn zone_offset() -> int {
         gmtoff = 0,
         zone   = 0,
     )
-    #unsafe c_localtime_r(&seconds, &mut broken_down)
+    let _ = #unsafe c_localtime_r(&seconds, &mut broken_down)
     return broken_down.gmtoff
 }

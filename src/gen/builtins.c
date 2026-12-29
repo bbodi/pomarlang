@@ -456,7 +456,7 @@ static GenValue gen_sort(u32 call, u32 *A, u32 na, u32 tok) {
 /* ---- gen_builtin: one case per builtin ---- */
 
 /* Panics with "Array full" when need elements don't fit the capacity of the Array or String whose header address is
-   in hl. Nothing grows here: push grows itself, the others grow by an explicit grow(…, allocator, cap). */
+   in hl. Nothing grows here: push grows itself, the others grow by an explicit ensure_cap(…, allocator, cap). */
 static void make_room(tyg_local hl, tyg_val need, TypeId et, u32 tok) {
 	tyg_val h = tyg_load(proc, TYG_PTR, tyg_at_local(hl, 0));
 	check_or_panic(tyg_cmp(proc, TYG_ULE, need, hdr_field(h, 16)), tok, "Array full");
@@ -539,7 +539,7 @@ static GenValue gen_builtin(u32 n, int bi) {
 	TypeId rt = node_type[n];
 	u32 tok = NT(n);
 	switch (bi) {
-	case BI_GROW: {
+	case BI_ENSURE_CAP: {
 		tyg_val h = container_ptr(A[0]), allocator = gen_ptr_arg(A[1]), cap = gen_value(A[2]).val;
 		TypeId ct = vtype(A[0]); if (TK(ct) == TY_PTR) ct = types.v[ct].a;
 		if (TK(ct) == TY_MAP) rtcall("rt_map_grow_in", 'v', "pplpl", allocator, map_word(h, 0), cap, str_ptr(file_str(tok)), int_const(line_of(tok)));
@@ -796,24 +796,24 @@ static GenValue gen_builtin(u32 n, int bi) {
 		tyg_store(proc, addr_off(r, 8), nlen);
 		return gv_mem(r);
 	}
-	case BI_PUT: case BI_TRY_PUT: case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
+	case BI_PUT: case BI_FETCH_PUT: case BI_TRY_PUT: case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
 		tyg_val h = container_ptr(A[0]);
 		tyg_local ml = tyg_local_new(proc, 8, 8); tyg_store(proc, tyg_at_local(ml, 0), tyg_load(proc, TYG_PTR, tyg_at_val(h, 0)));
 		TypeId ct = vtype(A[0]); if (TK(ct) == TY_PTR) ct = types.v[ct].a;
 		TypeId kt = types.v[ct].a, vt = types.v[ct].b;
-		/* put(m, allocator, k, v) grows a full Map */
-		int grows = bi == BI_PUT;
+		/* put and fetch_put(m, allocator, k, v) grow a full Map */
+		int grows = bi == BI_PUT || bi == BI_FETCH_PUT, stores = grows || bi == BI_TRY_PUT;
 		tyg_local al = -1;
 		if (grows) { al = tyg_local_new(proc, 8, 8); tyg_store(proc, tyg_at_local(al, 0), gen_ptr_arg(A[1])); }
 		u32 k_arg = A[grows ? 2 : 1];
 		GenValue kg = gen_value(k_arg);
-		if ((bi == BI_PUT || bi == BI_TRY_PUT) && kg.mem && !arg_is_immutable_or_fresh(k_arg)) kg = hold(kg, kt);
+		if (stores && kg.mem && !arg_is_immutable_or_fresh(k_arg)) kg = hold(kg, kt);
 		tyg_addr k = to_mem(kg, kt);
 		if (bi == BI_HAS) {
 			tyg_val slot = rtcall("rt_map_find", 'l', "pp", tyg_load(proc, TYG_PTR, tyg_at_local(ml, 0)), tyg_addr_of(proc, k));
 			return gv_val(tyg_cmp(proc, TYG_SGE, slot, int_const(0)));
 		}
-		if (bi == BI_PUT || bi == BI_TRY_PUT) {
+		if (stores) {
 			u32 v_arg = A[grows ? 3 : 2];
 			GenValue v = gen_value(v_arg);
 			if (v.mem && v.addr.kind == TYG_ADDR_VAL && !arg_is_immutable_or_fresh(v_arg)) v = hold(v, vt);
@@ -824,7 +824,8 @@ static GenValue gen_builtin(u32 n, int bi) {
 					str_ptr(file_str(tok)), int_const(line_of(tok))) :
 				rtcall("rt_map_try_insert", 'l', "ppp", mp, kp0, fp);
 			tyg_local sl = tyg_local_new(proc, 8, 8); tyg_store(proc, tyg_at_local(sl, 0), slot);
-			tyg_addr r = temp(rt); tyg_zero(proc, r, tsize(rt));
+			tyg_addr r = {0};
+			if (bi != BI_PUT) { r = temp(rt); tyg_zero(proc, r, tsize(rt)); }
 			tyg_block full = -1;
 			if (bi == BI_TRY_PUT) {
 				/* full: false, and nothing changed */
@@ -843,6 +844,10 @@ static GenValue gen_builtin(u32 n, int bi) {
 				tyg_store(proc, r, tyg_iconst(proc, TYG_I8, 1));
 				tyg_jump(proc, full); tyg_block_set(proc, full);
 				return gv_val(tyg_load(proc, TYG_I8, r));
+			}
+			if (bi == BI_PUT) {
+				if (tsize(vt)) tyg_copy(proc, tyg_at_val(tyg_load(proc, TYG_PTR, tyg_at_local(vpl, 0)), 0), vm, tsize(vt));
+				return gv_val(0);
 			}
 			tyg_block old = tyg_block_new(proc), wr = tyg_block_new(proc);
 			tyg_branch(proc, tyg_cmp(proc, TYG_EQ, tyg_load(proc, TYG_I64, tyg_at_local(fresh, 0)), int_const(0)), old, wr);

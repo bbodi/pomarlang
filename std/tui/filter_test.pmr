@@ -34,20 +34,20 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
     // nothing new: no change
     assert(not mut filter.update(&mut memory, lines, "get"))
     // a capital makes it exact, and it narrows what matched
-    mut filter.update(&mut memory, lines, "GET")
+    let _ = mut filter.update(&mut memory, lines, "GET")
     assert(matched(&mut memory, &filter) == "0 4")
-    mut filter.update(&mut memory, lines, "GET /api")
+    let _ = mut filter.update(&mut memory, lines, "GET /api")
     assert(matched(&mut memory, &filter) == "0")
     // a shorter query starts over, and finds the lines narrowing dropped
-    mut filter.update(&mut memory, lines, "/api")
+    let _ = mut filter.update(&mut memory, lines, "/api")
     assert(matched(&mut memory, &filter) == "0 1 3")
     // an edit that does not hold the old query starts over too
-    mut filter.update(&mut memory, lines, "users")
+    let _ = mut filter.update(&mut memory, lines, "users")
     assert(matched(&mut memory, &filter) == "0 3")
     // the empty query matches everything
-    mut filter.update(&mut memory, lines, "")
+    let _ = mut filter.update(&mut memory, lines, "")
     assert(filter.done and (filter.count == 5) and (filter.at(4) == 4))
-    mut filter.update(&mut memory, lines, "zzz")
+    let _ = mut filter.update(&mut memory, lines, "zzz")
     assert(filter.done and (filter.count == 0))
 }
 
@@ -65,16 +65,16 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
     assert((filter.scanned == 1024) and (filter.count == 103) and not filter.done)
     let mut calls = 1
     while not filter.done {
-        mut filter.update(&mut memory, lines, "warn", budget_ms = 0.0)
+        let _ = mut filter.update(&mut memory, lines, "warn", budget_ms = 0.0)
         set calls += 1
     }
     assert((calls == 5) and (filter.count == 500) and (filter.at(0) == 3) and (filter.at(499) == 4993))
     // narrowing is sliced the same way: 500 matches fit one batch
-    mut filter.update(&mut memory, lines, "warn: s", budget_ms = 0.0)
+    let _ = mut filter.update(&mut memory, lines, "warn: s", budget_ms = 0.0)
     assert(filter.done and (filter.count == 500))
     // a time budget does it all at once
     let mut other = Filter(&mut memory)
-    mut other.update(&mut memory, lines, "ok", budget_ms = 1000.0)
+    let _ = mut other.update(&mut memory, lines, "ok", budget_ms = 1000.0)
     assert(other.done and (other.count == 4500))
 }
 
@@ -87,12 +87,12 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
         lines
     }
     let mut filter = Filter(&mut memory)
-    mut filter.update(&mut memory, lines, "a", budget_ms = 0.0)
+    let _ = mut filter.update(&mut memory, lines, "a", budget_ms = 0.0)
     assert((filter.scanned == 1024) and (filter.count == 1024))
     // typing on: the 1024 found are narrowed first, then the rest is scanned for the new query
-    mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0)
+    let _ = mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0)
     assert((filter.count == 512) and (filter.scanned == 1024) and not filter.done)
-    while not filter.done { mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0) }
+    while not filter.done { let _ = mut filter.update(&mut memory, lines, "ab", budget_ms = 0.0) }
     assert((filter.count == 1500) and (filter.at(1) == 2) and (filter.at(1499) == 2998))
 }
 
@@ -103,7 +103,7 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
     mut lines.push(&mut memory, "boot ok")
     mut lines.push(&mut memory, "disk error")
     let mut filter = Filter(&mut memory)
-    mut filter.update(&mut memory, lines, "error")
+    let _ = mut filter.update(&mut memory, lines, "error")
     assert(filter.done and (filter.count == 1) and (filter.scanned == 2))
     mut lines.push(&mut memory, "net ok")
     mut lines.push(&mut memory, "net error")
@@ -111,12 +111,12 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
     assert(matched(&mut memory, &filter) == "1 3")
     // fewer lines than were scanned: other lines, so it starts over
     mut lines.resize(&mut memory, 1)
-    mut filter.update(&mut memory, lines, "error")
+    let _ = mut filter.update(&mut memory, lines, "error")
     assert(filter.done and (filter.count == 0))
     // reset after lines changed in place
     set lines[0] = "error at boot"
     mut filter.reset()
-    mut filter.update(&mut memory, lines, "error")
+    let _ = mut filter.update(&mut memory, lines, "error")
     assert(filter.count == 1)
 }
 
@@ -146,7 +146,7 @@ fn matched(allocator: *mut mem::Allocator, filter: *Filter) -> Str {
     assert(mut filter.update(&mut memory, lines, "", budget_ms = 0.0))
     assert(filter.done and (filter.count == 5000) and (filter.at(4999) == 4999))
     assert(filter.matches.len() == 0)
-    mut filter.update(&mut memory, lines, "line", budget_ms = 0.0)
+    let _ = mut filter.update(&mut memory, lines, "line", budget_ms = 0.0)
     // after a reset too: one call with no time to spare could scan only one batch of 1024
     mut filter.reset()
     assert(mut filter.update(&mut memory, lines, "", budget_ms = 0.0))

@@ -13,9 +13,9 @@ fn middle(a: *mut mem::Allocator, depth: int, size: int) -> *mut u8 {
 fn arena_cycles(frame: *mut mem::Arena) {
     let mut a = mut frame.allocator()
     for cycle in 0..3 {
-        for i in 0..4 { middle(&mut a, 3, 100 + i) }
+        for i in 0..4 { let _ = middle(&mut a, 3, 100 + i) }
         let own scope = mut frame.temp_begin()
-        middle(&mut a, 2, 256)
+        let _ = middle(&mut a, 2, 256)
         if cycle == 1 {
             mem::temp_keep(own scope)
         } else {
@@ -47,7 +47,7 @@ fn heap_items(items: *mut heap::Heap) {
     let mut last = middle(&mut h, 0, 64)
     set last = mem::resize_bytes(&mut h, mut last, 64, 256)
     mem::free_bytes(&mut h, mut last)
-    middle(&mut h, 0, 128)
+    let _ = middle(&mut h, 0, 128)
     mut items.free_all()
 }
 

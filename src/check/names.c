@@ -59,7 +59,7 @@ void sema_tables_grow(void) {
 const char *bi_names[] = {
 	"", "push", "pop", "len", "cap", "clear", "get", "swap_remove", "slice",
 	"last", "consume", "drain", "resize", "insert_at", "remove_at",
-	"put", "has", "remove", "get_ptr",
+	"put", "fetch_put", "has", "remove", "get_ptr",
 	"equal", "starts_with", "ends_with", "index_of", "push_str", "as_str", "write", "parse_int", "parse_float",
 	"trim", "#str_as_bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "clone", "forget",
@@ -74,7 +74,7 @@ const char *bi_names[] = {
 	"mem::at", "mem::write",
 	"#thread_spawn", "#thread_join", "#thread_detach", "#chan_make", "#chan_send", "#chan_recv", "#chan_try_recv", "#chan_close", "#chan_len", "#chan_each",
 	"#build_flag",
-	"grow", "try_push", "try_push_str", "try_insert_at", "try_resize", "try_put",
+	"ensure_cap", "try_push", "try_push_str", "try_insert_at", "try_resize", "try_put",
 	"#free",
 	"#dump", "#debugger",
 };

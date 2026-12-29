@@ -1,0 +1,80 @@
+struct Mat4 { elements: [16]f32 }
+
+fn test_unchecked_matrix_fields() {
+    let a = Mat4(elements = [
+         1,  2,  3,  4,
+         5,  6,  7,  8,
+         9, 10, 11, 12,
+        13, 14, 15, 16,
+    ])
+    let b = Mat4(elements = [
+        0, 0, 0, 1,
+        0, 0, 1, 0,
+        0, 1, 0, 0,
+        1, 0, 0, 0,
+    ])
+    let product = multiply(a, b)
+    for row in 0..4 {
+        for col in 0..4 {
+            assert(product.elements[row * 4 + col] == a.elements[row * 4 + 3 - col])
+        }
+    }
+}
+
+fn multiply(a: Mat4, b: Mat4) -> Mat4 {
+    let mut product = Mat4(elements = [16]f32(fill = 0))
+    let left  = #unsafe a.elements.unchecked()
+    let right = #unsafe b.elements.unchecked()
+    let mut out = #unsafe mut product.elements.unchecked()
+    for row in 0..4 {
+        for col in 0..4 {
+            let mut sum: f32 = 0
+            for k in 0..4 { set sum += left[row * 4 + k] * right[k * 4 + col] }
+            set out[row * 4 + col] = sum
+        }
+    }
+    return product
+}
+
+#alloc fn test_unchecked_array() {
+    let mut arena  = #alloc mem::Arena.create(4096, name = "unchecked")
+    let mut memory = mut arena.allocator()
+    let mut values = Array.from(&mut memory, [3, 5, 7])
+    let src: UncheckedSlice[int, ro] = #unsafe values.unchecked()
+    let mut dst: UncheckedSlice[int, mut] = #unsafe mut values.unchecked()
+    assert(src.len() == 3 and len(dst) == 3)
+    assert(array::len(src) == array::len(values))
+    set dst[0] = src[1] + src[2]
+    assert(dst[0] == 12 and values[0] == 12)
+    let mut last = mut dst.at_mut(2)
+    set *last = 4
+    assert(*at(src, 2) == 4)
+    let mut checked: []mut int = mut dst.as_slice()
+    set checked[1] = 9
+    assert(src.as_slice()[1] == 9)
+}
+
+fn test_unchecked_slices() {
+    let values = [5]int[0, 3, 6, 12, 9]
+    let mut dst = [4]int(fill = 0)
+    blur(values.slice(1, 5), mut dst.slice(1, 3))
+    assert(dst.equal([0, 7, 9, 0]))
+}
+
+fn blur(src: []int, mut dst: []mut int) {
+    let input = #unsafe src.unchecked()
+    let mut out = #unsafe mut dst.unchecked()
+    for i in 0..out.len() { set out[i] = (input[i] + input[i + 1] + input[i + 2]) / 3 }
+}
+
+#alloc fn test_unchecked_bytes() {
+    let mut arena  = #alloc mem::Arena.create(4096, name = "bytes")
+    let mut memory = mut arena.allocator()
+    let text = "abc"
+    let bytes: UncheckedSlice[u8, ro] = #unsafe text.unchecked()
+    let mut buffer = fmt(&mut memory, "xyz")
+    let mut dst    = #unsafe mut buffer.unchecked()
+    set dst[1] = bytes[2]
+    let result = #unsafe buffer.unchecked()
+    assert(result[1] == c'c' and buffer == "xcz")
+}

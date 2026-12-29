@@ -1,4 +1,5 @@
-// Effectless expression statements are errors, including split lines starting with -, & or *.
+// An expression statement whose value is dropped is an error, a call as well as an operator, and so is a split line
+// that starts with -, & or *.
 struct Point { x: int, y: int }
 struct Vec2 { x: int, y: int }
 struct Made { value: int }
@@ -17,74 +18,94 @@ fn maybe(ok: bool) -> ?int { return if ok then some(1) else none }
 
 fn split_return(a: int, b: int) -> int {
     return a
-        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+        - b   // error: unused value of type int; if continuing the previous line, put - at the end of that line
 }             // no error: missing return at the end of split_return
 
 fn bare_return(b: int) {
     return
-    - b   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    - b   // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
 }
 
 fn missing_ret_vec(v: Vec2) -> Vec2 {
     -v   // error: missing return at the end of missing_ret_vec: the last expression is not returned, write return -v
-}        // no error: expr_stmt_no_effect.pmr:29:5: error: this expression has no effect
+}        // no error: expr_stmt_no_effect.pmr:30:5: error: unused value
 
 fn Point.missing_ret_struct() -> Point {
     Point(x = 1, y = 2)   // error: missing return at the end of Point.missing_ret_struct: the last expression is not returned, write return Point(x = 1, y = 2)
-}                         // no error: expr_stmt_no_effect.pmr:33:5: error: this expression has no effect
+}                         // no error: expr_stmt_no_effect.pmr:34:5: error: unused value
+
+fn missing_ret_call(x: int) -> int {
+    helper(x)   // error: missing return at the end of missing_ret_call: the last expression is not returned, write return helper(x)
+}               // no error: expr_stmt_no_effect.pmr:38:5: error: unused value
 
 fn main() {
     let a = 10
     let b = 3
     let diff = a
-        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+        - b   // error: unused value of type int; if continuing the previous line, put - at the end of that line
     let both = true
-        & false   // error: this expression has no effect; if continuing the previous line, put & at the end of that line
+        & false   // error: unused value of type *bool; if continuing the previous line, put & at the end of that line
     let mask = a
-        & 0xff   // error: this expression has no effect; if continuing the previous line, put & at the end of that line
+        & 0xff   // error: unused value of type *int; if continuing the previous line, put & at the end of that line
     let p = &b
     let prod = a
-        * p   // error: this expression has no effect; if continuing the previous line, put * at the end of that line
+        * p   // error: unused value of type int; if continuing the previous line, put * at the end of that line
     let chain = a
-        - b + 1   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+        - b + 1   // error: unused value of type int; if continuing the previous line, put - at the end of that line
     let call_rhs = a
-        - helper(b)   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+        - helper(b)   // error: unused value of type int; if continuing the previous line, put - at the end of that line
 
     let mut cur = 0
     set cur = a
-        - b   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
+        - b   // error: unused value of type int; if continuing the previous line, put - at the end of that line
 
-    // Block expression: non-tail value is dropped.
+    // Block expression: the value before the last one is dropped, and - b would be the block's value.
     let block_diff = {
-        a   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+        a   // error: unused value of type int; if continuing onto the next line, put - at the end of this line, or write let _ = ... to discard it
             - b
     }
 
-    // Overloaded operators still have no statement effect.
+    // Overloaded operators are no different.
     let u = Vec2(x = 1, y = 2)
     let v = Vec2(x = 3, y = 4)
     let w = u
-        - v   // error: this expression has no effect; if continuing the previous line, put - at the end of that line
-    u + v     // error: this expression has no effect; remove it, or write let _ = ... to discard it
+        - v   // error: unused value of type Vec2; if continuing the previous line, put - at the end of that line
+    u + v     // error: unused value of type Vec2; bind it, remove it, or write let _ = ... to discard it
 
     // Same-line semicolon, parenthesized unary, and &mut do not get the line-continuation hint.
-    let same = a; - b   // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    let same = a; - b   // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
     let grouped = a
-        (- b)           // error: this expression has no effect; remove it, or write let _ = ... to discard it
+        (- b)           // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
     let mut cell = 1
-    &mut cell           // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    &mut cell           // error: unused value of type *mut int; bind it, remove it, or write let _ = ... to discard it
 
-    // Other effectless statements.
-    a == b               // error: this expression has no effect; remove it, or write let _ = ... to discard it
-    a + b                // error: this expression has no effect; remove it, or write let _ = ... to discard it
-    Point(x = 1, y = 2)  // error: this expression has no effect; remove it, or write let _ = ... to discard it
-    Shape.Circle(3.0)    // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    // Other dropped values.
+    a == b               // error: unused value of type bool; bind it, remove it, or write let _ = ... to discard it
+    a + b                // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    Point(x = 1, y = 2)  // error: unused value of type Point; bind it, remove it, or write let _ = ... to discard it
+    Shape.Circle(3.0)    // error: unused value of type Shape.Circle; bind it, remove it, or write let _ = ... to discard it
     let opt = maybe(true)
-    opt orelse 0         // error: this expression has no effect; remove it, or write let _ = ... to discard it
+    opt orelse 0         // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
 
-    // Allowed: calls, user constructors, orelse control flow, #dump, and explicit let _.
-    helper(a)
-    Made(1)
+    1                    // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    1.0                  // error: unused value of type f64; bind it, remove it, or write let _ = ... to discard it
+    none                 // error: unused value of type none; bind it, remove it, or write let _ = ... to discard it
+    helper(b)            // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    Made(1)              // error: unused value of type Made; bind it, remove it, or write let _ = ... to discard it
+    maybe(true) orelse 0       // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    opt orelse return          // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    if a == {
+        10   => helper(1)      // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+        else => { helper(2) }  // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+    }
+    if a > b { helper(3) }     // error: unused value of type int; bind it, remove it, or write let _ = ... to discard it
+
+    // Allowed: calls that give nothing, #dump, and explicit let _.
+    println(a)
+    let _ = helper(a)
+    let _ = Made(1)
+    let _ = maybe(true) orelse 0
+    let _ = opt orelse return
     let _ = a + b
     let _ = -b
     let _ = &false
@@ -93,7 +114,6 @@ fn main() {
     #dump &a
     #dump *p
     #dump a + b
-    maybe(true) orelse 0
-    opt orelse return
+    #dump helper(a)
     println(diff, both, mask, prod, chain, call_rhs, cur, block_diff, w.x, same, grouped, cell)
 }

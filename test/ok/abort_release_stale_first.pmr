@@ -1,0 +1,13 @@
+// A pointer kept past free_all(release = true) traps: this one points in the first page, which stays.
+struct Holder { kept: *u8 }
+
+#alloc fn main() {
+    let mut frame_arena = #alloc mem::Arena.create(1 * mem::MB, name = "frame")
+    let mut frame       = mut frame_arena.allocator()
+    let bytes  = mem::alloc_bytes(&mut frame, 512 * mem::KB)
+    let holder = Holder(kept = #unsafe mem::at(bytes, 0))
+    let kept   = holder.kept
+    println("before ", *kept)
+    mut frame_arena.free_all(release = true)
+    println("stale ", *kept)
+}

@@ -1,7 +1,9 @@
 // Constants and helpers that Go's math package and game code need, beyond what the prelude has.
 // The prelude already has sqrt, sin, cos, tan, asin, acos, atan, atan2, exp, log, log2, pow, hypot, floor,
 // ceil, round, fmod, min, max, abs and clamp.
-// Floats are f64 unless a function is generic. Integer functions panic on overflow, as `+` does.
+// Floats are f64 unless a function is generic. Integer functions panic on overflow, as `+` does, except the
+// saturating_ ones, which stop at the limit of their type. The rotations, byte swaps and bit reversals work on
+// unsigned integers of a fixed width and never panic.
 //
 // Euler's number e is called EULER, because `E` would be a type name (one capital letter).
 
@@ -203,3 +205,120 @@ pub fn mod_euclid(a: int, b: int) -> int {
     if remainder < 0 then return if b > 0 then remainder + b else remainder - b
     return remainder
 }
+
+// Returns value with its bits rotated left by bits places: the bits pushed out at the top come back in at the bottom.
+// Only bits modulo 32 counts, so 32 is no rotation and a negative count rotates right.
+pub fn rotl32(value: u32, bits: int) -> u32 {
+    let count = bits & 31
+    return (value << count) | (value >> ((32 - count) & 31))
+}
+
+// Returns value with its bits rotated right by bits places: the bits pushed out at the bottom come back in at the top.
+// Only bits modulo 32 counts, so 32 is no rotation and a negative count rotates left.
+pub fn rotr32(value: u32, bits: int) -> u32 {
+    let count = bits & 31
+    return (value >> count) | (value << ((32 - count) & 31))
+}
+
+// Returns value with its bits rotated left by bits places: the bits pushed out at the top come back in at the bottom.
+// Only bits modulo 64 counts, so 64 is no rotation and a negative count rotates right.
+pub fn rotl64(value: u64, bits: int) -> u64 {
+    let count = bits & 63
+    return (value << count) | (value >> ((64 - count) & 63))
+}
+
+// Returns value with its bits rotated right by bits places: the bits pushed out at the bottom come back in at the top.
+// Only bits modulo 64 counts, so 64 is no rotation and a negative count rotates left.
+pub fn rotr64(value: u64, bits: int) -> u64 {
+    let count = bits & 63
+    return (value >> count) | (value << ((64 - count) & 63))
+}
+
+// Returns value with its two bytes in the opposite order: 0x1234 gives 0x3412.
+pub fn bswap16(value: u16) -> u16 { return (value << 8) | (value >> 8) }
+
+// Returns value with its four bytes in the opposite order, little endian to big endian and back: 0x12345678
+// gives 0x78563412.
+pub fn bswap32(value: u32) -> u32 {
+    let pairs = ((value & 0x00FF00FF) << 8) | ((value >> 8) & 0x00FF00FF)
+    return (pairs << 16) | (pairs >> 16)
+}
+
+// Returns value with its eight bytes in the opposite order, little endian to big endian and back.
+pub fn bswap64(value: u64) -> u64 {
+    let pairs = ((value & 0x00FF00FF00FF00FF) << 8) | ((value >> 8) & 0x00FF00FF00FF00FF)
+    let quads = ((pairs & 0x0000FFFF0000FFFF) << 16) | ((pairs >> 16) & 0x0000FFFF0000FFFF)
+    return (quads << 32) | (quads >> 32)
+}
+
+// Returns value with its 32 bits in the opposite order: bit 0 becomes bit 31, so 1 gives 0x80000000.
+pub fn reverse_bits32(value: u32) -> u32 {
+    let ones    = ((value & 0x55555555) << 1) | ((value >> 1) & 0x55555555)
+    let twos    = ((ones & 0x33333333) << 2) | ((ones >> 2) & 0x33333333)
+    let nibbles = ((twos & 0x0F0F0F0F) << 4) | ((twos >> 4) & 0x0F0F0F0F)
+    return bswap32(nibbles)
+}
+
+// Returns value with its 64 bits in the opposite order: bit 0 becomes bit 63.
+pub fn reverse_bits64(value: u64) -> u64 {
+    let ones    = ((value & 0x5555555555555555) << 1) | ((value >> 1) & 0x5555555555555555)
+    let twos    = ((ones & 0x3333333333333333) << 2) | ((ones >> 2) & 0x3333333333333333)
+    let nibbles = ((twos & 0x0F0F0F0F0F0F0F0F) << 4) | ((twos >> 4) & 0x0F0F0F0F0F0F0F0F)
+    return bswap64(nibbles)
+}
+
+// Returns a + b, or MAX_INT when the sum is past it and MIN_INT when the sum is below it.
+pub fn saturating_add_int(a: int, b: int) -> int {
+    if (b > 0) and (a > (MAX_INT - b)) then return MAX_INT
+    if (b < 0) and (a < (MIN_INT - b)) then return MIN_INT
+    return a + b
+}
+
+// Returns a - b, or MAX_INT when the difference is past it and MIN_INT when the difference is below it.
+pub fn saturating_sub_int(a: int, b: int) -> int {
+    if (b < 0) and (a > (MAX_INT + b)) then return MAX_INT
+    if (b > 0) and (a < (MIN_INT + b)) then return MIN_INT
+    return a - b
+}
+
+// Returns a * b, or MAX_INT when the product is past it and MIN_INT when the product is below it.
+// So MIN_INT * -1 is MAX_INT.
+pub fn saturating_mul_int(a: int, b: int) -> int {
+    if (a == 0) or (b == 0) then return 0
+    // Each limit is divided by an operand of the sign that keeps the division from overflowing.
+    if (a > 0) and (b > 0) then return if a > (MAX_INT / b) then MAX_INT else a * b
+    if (a < 0) and (b < 0) then return if a < (MAX_INT / b) then MAX_INT else a * b
+    if a > 0 then return if b < (MIN_INT / a) then MIN_INT else a * b
+    return if a < (MIN_INT / b) then MIN_INT else a * b
+}
+
+// Returns a + b, or MAX_U64 when the sum is past it.
+pub fn saturating_add_u64(a: u64, b: u64) -> u64 { return if b > (MAX_U64 - a) then MAX_U64 else a + b }
+
+// Returns a - b, or 0 when b is larger than a.
+pub fn saturating_sub_u64(a: u64, b: u64) -> u64 { return if b > a then 0 else a - b }
+
+// Returns a * b, or MAX_U64 when the product is past it.
+pub fn saturating_mul_u64(a: u64, b: u64) -> u64 {
+    if a == 0 then return 0
+    return if b > (MAX_U64 / a) then MAX_U64 else a * b
+}
+
+// Returns a + b, or MAX_U32 when the sum is past it.
+pub fn saturating_add_u32(a: u32, b: u32) -> u32 { return if b > (MAX_U32 - a) then MAX_U32 else a + b }
+
+// Returns a - b, or 0 when b is larger than a.
+pub fn saturating_sub_u32(a: u32, b: u32) -> u32 { return if b > a then 0 else a - b }
+
+// Returns a * b, or MAX_U32 when the product is past it.
+pub fn saturating_mul_u32(a: u32, b: u32) -> u32 { return u32(min(u64(a) * u64(b), MAX_U32)) }
+
+// Returns a + b, or MAX_I32 when the sum is past it and MIN_I32 when the sum is below it.
+pub fn saturating_add_i32(a: i32, b: i32) -> i32 { return i32(clamp(int(a) + int(b), MIN_I32, MAX_I32)) }
+
+// Returns a - b, or MAX_I32 when the difference is past it and MIN_I32 when the difference is below it.
+pub fn saturating_sub_i32(a: i32, b: i32) -> i32 { return i32(clamp(int(a) - int(b), MIN_I32, MAX_I32)) }
+
+// Returns a * b, or MAX_I32 when the product is past it and MIN_I32 when the product is below it.
+// So MIN_I32 * -1 is MAX_I32.
+pub fn saturating_mul_i32(a: i32, b: i32) -> i32 { return i32(clamp(int(a) * int(b), MIN_I32, MAX_I32)) }

@@ -131,7 +131,7 @@ let PATH_SEP: u8 = c';'   // ';'
 fn wide_z(allocator: *mut mem::Allocator, text: Str, extra: int) -> Array[u8] {
     let mut b = Array[u8].with_len(mut allocator, (2 * text.len()) + extra)
     if text.len() > 0 {
-        #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
+        let _ = #unsafe win_to_utf16(CP_UTF8, 0, text.ptr(), i32(text.len()), &mut b[0], i32(text.len()))
     }
     return b
 }
@@ -141,7 +141,7 @@ fn narrow(allocator: *mut mem::Allocator, wide: *u16, count: int) -> Str {
     if count == 0 then return ""
     let need = #unsafe win_to_utf8(CP_UTF8, 0, wide, i32(count), none, 0, 0, 0)
     let mut b = Array[u8].with_len(mut allocator, int(need))
-    #unsafe win_to_utf8(CP_UTF8, 0, wide, i32(count), &mut b[0], need, 0, 0)
+    let _ = #unsafe win_to_utf8(CP_UTF8, 0, wide, i32(count), &mut b[0], need, 0, 0)
     return Str.from_bytes(b)
 }
 
@@ -237,7 +237,7 @@ fn env_block(allocator: *mut mem::Allocator, cmd: *Cmd) -> Array[u8] {
                     mut entries.push(mut allocator, entry)
                 }
             }
-            #unsafe win_free_env(base)
+            let _ = #unsafe win_free_env(base)
         } else {
             set entries = Array[Str].with_cap(mut allocator, cmd.env.len())
         }
@@ -327,7 +327,7 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
                     // stdin: the child reads r; stdout and stderr: the child writes w
                     let child_end = if i == 0 then r else w
                     let my_end    = if i == 0 then w else r
-                    #unsafe win_set_handle_info(my_end, HANDLE_FLAG_INHERIT, 0)
+                    let _ = #unsafe win_set_handle_info(my_end, HANDLE_FLAG_INHERIT, 0)
                     set theirs[i] = child_end
                     set mine[i]   = my_end
                 }
@@ -355,7 +355,7 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
                 struct(handles = handles, count = listed_count)
             }
             let mut size: uint = 0
-            #unsafe win_init_attributes(none, 1, 0, &mut size)
+            let _ = #unsafe win_init_attributes(none, 1, 0, &mut size)
             let mut attributes = Array[u8].with_len(mut allocator, int(size) + 1)
             let listed = {
                 let mut listed = handle_list.count > 0
@@ -429,13 +429,13 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
     }
     for i in 0..3 {
         if pipes.theirs[i] != 0 {
-            #unsafe win_close(pipes.theirs[i])
+            let _ = #unsafe win_close(pipes.theirs[i])
         }
     }
     if spawned.failed != 0 {
         for i in 0..3 {
             if pipes.mine[i] != -1 {
-                #unsafe win_close(pipes.mine[i])
+                let _ = #unsafe win_close(pipes.mine[i])
             }
         }
         if (spawned.failed == ERROR_FILE_NOT_FOUND) or (spawned.failed == ERROR_PATH_NOT_FOUND) {
@@ -452,14 +452,14 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
                 if (#unsafe win_assign_job(job, spawned.info.process)) != 0 {
                     set joined = job
                 } else {
-                    #unsafe win_close(job)
+                    let _ = #unsafe win_close(job)
                 }
             }
-            #unsafe win_resume(spawned.info.thread)
+            let _ = #unsafe win_resume(spawned.info.thread)
         }
         joined
     }
-    #unsafe win_close(spawned.info.thread)
+    let _ = #unsafe win_close(spawned.info.thread)
     let mut fds = [3]int(fill = -1)
     for i in 0..3 {
         if pipes.mine[i] != -1 {
@@ -473,23 +473,23 @@ fn Started.start(allocator: *mut mem::Allocator, cmd: *Cmd) -> Started | SpawnEr
 fn Status.reap(pid: int, handle: int, block: bool) -> ?Status {
     if (#unsafe win_wait(handle, if block then INFINITE else 0)) != WAIT_OBJECT_0 then return none
     let mut code: u32 = 0
-    #unsafe win_exit_code(handle, &mut code)
+    let _ = #unsafe win_exit_code(handle, &mut code)
     return some(Status(code = int(#bitcast(i32, code)), signal = 0))
 }
 
 // windows has no gentle request: hard or not, the process, or its job, ends now
 fn stop(pid: int, handle: int, group: int, hard: bool) {
     if group != 0 {
-        #unsafe win_terminate_job(group, 1)
+        let _ = #unsafe win_terminate_job(group, 1)
     } else {
-        #unsafe win_terminate(handle, 1)
+        let _ = #unsafe win_terminate(handle, 1)
     }
 }
 
 fn release(handle: int, group: int) {
-    #unsafe win_close(handle)
+    let _ = #unsafe win_close(handle)
     if group != 0 {
-        #unsafe win_close(group)
+        let _ = #unsafe win_close(group)
     }
 }
 

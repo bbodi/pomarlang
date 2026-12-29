@@ -66,7 +66,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     let mut frame    = Frame(&mut memory, &mut terminal)
     let pixels = rgba(&mut memory, [0x000000FF, 0xFEFEFEFF, 0x000000FF, 0xFEFEFEFF])
     let image  = Image(pixels, 4, 1)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "▀")
     assert(terminal.front[0].fg == rgb(127, 127, 127))
@@ -100,12 +100,12 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     assert((terminal.front[1].fg == id_color(id)) and (terminal.front[1].underline_color == id_color(1)))
     // the next frame sends nothing: the image is there, and the cells are the same
     let mut again = Frame(&mut memory, &mut terminal)
-    draw_image(&mut again, &mut memory, Rect(x = 1, y = 0, w = 4, h = 2), &image)
+    let _ = draw_image(&mut again, &mut memory, Rect(x = 1, y = 0, w = 4, h = 2), &image)
     show(&mut again)
     assert(output(&terminal) == "")
     // a new size places it again, without sending the pixels
     let mut smaller = Frame(&mut memory, &mut terminal)
-    draw_image(&mut smaller, &mut memory, Rect(x = 0, y = 0, w = 2, h = 1), &image)
+    let _ = draw_image(&mut smaller, &mut memory, Rect(x = 0, y = 0, w = 2, h = 1), &image)
     show(&mut smaller)
     assert(output(&terminal).starts_with(fmt(&mut memory, "\x1b[?2026h\x1b_Ga=p,U=1,q=2,i=${id},p=2,c=2,r=1\x1b\\")))
     assert(not output(&terminal).contains("a=T"))
@@ -120,7 +120,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     let image  = Image(pixels, 64, 64)
     let mut frame = Frame(&mut memory, &mut terminal)
     clipped(&mut frame, Rect(x = 0, y = 0, w = 8, h = 1), {
-        draw_image(&mut frame, &mut memory, frame.area, &image)
+        let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     })
     show(&mut frame)
     // 16384 bytes are 21848 of Base64: five full chunks and a last one
@@ -144,7 +144,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     let pixels = rgba(&mut memory, [0xFF0000FF, 0xFF0000FF])
     let image  = Image(pixels, 1, 2)
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "▀")
     close(own terminal)
@@ -159,7 +159,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     let mut frame = Frame(&mut memory, &mut terminal)
     // the clip hides columns 0 and 1: column 2 names its row and column, column 3 goes on from it
     clipped(&mut frame, Rect(x = 2, y = 0, w = 4, h = 1), {
-        draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
+        let _ = draw_image(&mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &image)
     })
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "  \U0010EEEE̅̎\U0010EEEE")
@@ -174,7 +174,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
     let pixels = rgba(&mut memory, [0xFF000080, 0xFF000080])
     let image  = Image(pixels, 1, 2)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     // half red over blue is purple, in both halves
     assert(dump(&terminal, &mut memory) == "▀")
@@ -190,7 +190,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     fill(&mut frame, frame.area, Style().bg(rgb(0, 0, 255)))
     let pixels = rgba(&mut memory, [0xFF000000, 0xFF000000])
     let image  = Image(pixels, 1, 2)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     assert((terminal.front[0].code_point == c' ') and (terminal.front[0].bg == rgb(0, 0, 255)))
     close(own terminal)
@@ -204,7 +204,7 @@ fn is_box(r: Rect, x: int, y: int, w: int, h: int) -> bool {
     // the top more than half opaque shows in its own color, not darkened; the bottom, less than half, is left out
     let pixels = rgba(&mut memory, [0xFF000080, 0xFF00007F])
     let image  = Image(pixels, 1, 2)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     assert(dump(&terminal, &mut memory) == "▀")
     assert((terminal.front[0].fg == rgb(255, 0, 0)) and (terminal.front[0].bg == 0))
@@ -244,7 +244,7 @@ fn preview_and_thumbnail(frame: *mut Frame, allocator: *mut mem::Allocator, imag
     let r     = Rect(x = 1, y = 0, w = 4, h = 2)
     let first = Image(pixels, 2, 2, key = some(1))
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, r, &first)
+    let _ = draw_image(&mut frame, &mut memory, r, &first)
     show(&mut frame)
     assert(output(&terminal).count_matches("a=T") == 1)
     // pixels changed in place: under the same key the terminal keeps the picture it has, a new key sends them again
@@ -252,12 +252,12 @@ fn preview_and_thumbnail(frame: *mut Frame, allocator: *mut mem::Allocator, imag
     let same      = Image(pixels, 2, 2, key = some(1))
     let next      = Image(pixels, 2, 2, key = some(2))
     let mut again = Frame(&mut memory, &mut terminal)
-    draw_image(&mut again, &mut memory, r, &same)
+    let _ = draw_image(&mut again, &mut memory, r, &same)
     show(&mut again)
     assert(output(&terminal) == "")
     assert(next.id != first.id)
     let mut resend = Frame(&mut memory, &mut terminal)
-    draw_image(&mut resend, &mut memory, r, &next)
+    let _ = draw_image(&mut resend, &mut memory, r, &next)
     show(&mut resend)
     let out = output(&terminal)
     assert(out.contains(fmt(&mut memory, "a=T,f=32,U=1,q=2,s=2,v=2,i=${next.id},")))
@@ -302,7 +302,7 @@ fn preview_and_thumbnail(frame: *mut Frame, allocator: *mut mem::Allocator, imag
     let image  = Image(pixels, 1, 1)
     let id     = image.id
     let mut full = Frame(&mut memory, &mut terminal)
-    for cols in 1..(PLACEMENTS_MAX + 1) { place_image(&mut full, &mut memory, &image, cols, 1) }
+    for cols in 1..(PLACEMENTS_MAX + 1) { let _ = place_image(&mut full, &mut memory, &image, cols, 1) }
     show(&mut full)
     // the first size drawn again is recent, so the second is the one to go, after the frame's cells
     let mut next = Frame(&mut memory, &mut terminal)
@@ -424,12 +424,12 @@ fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
     set terminal.image_ask = ImageAsk.Pending(kitty = true)
     let image              = Image(rgba(&mut memory, [0xFF0000FF]), 1, 1)
     let mut first = Frame(&mut memory, &mut terminal)
-    draw_image(&mut first, &mut memory, first.area, &image)
+    let _ = draw_image(&mut first, &mut memory, first.area, &image)
     assert(output(&terminal) == "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
     show(&mut first)
     // asked once: the next draw_image sends no query
     let mut second = Frame(&mut memory, &mut terminal)
-    draw_image(&mut second, &mut memory, second.area, &image)
+    let _ = draw_image(&mut second, &mut memory, second.area, &image)
     assert(output(&terminal) == "")
     close(own terminal)
 }
@@ -442,12 +442,12 @@ fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
     use_image_protocol(&mut terminal, ImageProtocol.HalfBlocks)
     let image = Image(rgba(&mut memory, [0xFF0000FF]), 1, 1)
     let mut chosen = Frame(&mut memory, &mut terminal)
-    draw_image(&mut chosen, &mut memory, chosen.area, &image)
+    let _ = draw_image(&mut chosen, &mut memory, chosen.area, &image)
     assert(output(&terminal) == "")
     show(&mut chosen)
     use_image_protocol(&mut terminal, ImageProtocol.Auto)
     let mut auto = Frame(&mut memory, &mut terminal)
-    draw_image(&mut auto, &mut memory, auto.area, &image)
+    let _ = draw_image(&mut auto, &mut memory, auto.area, &image)
     assert(output(&terminal) == "\x1b[c")
     close(own terminal)
 }
@@ -526,7 +526,7 @@ fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
     let pixels = rgba(&mut memory, [0xFF0000FF, 0xFF0000FF])
     let image  = Image(pixels, 1, 2)
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     let id   = image.id
     let sent = fmt(
@@ -554,14 +554,14 @@ fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
     show(&mut first)
     // a frame show skips sends nothing, and the terminal is not taken to hold the image
     let mut skipped = Frame(&mut memory, &mut terminal)
-    draw_image(&mut skipped, &mut memory, skipped.area, &image)
+    let _ = draw_image(&mut skipped, &mut memory, skipped.area, &image)
     feed(&mut terminal, "x")
     show(&mut skipped)
     assert(not output(&terminal).contains("\x1b_G"))
     assert(terminal.images.len() == 0)
     set terminal.catch_up = false
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     let out   = output(&terminal)
     let begin = out.index_of("\x1b[?2026h") orelse panic("no synchronized update")
@@ -580,14 +580,14 @@ fn four_columns(allocator: *mut mem::Allocator) -> Array[u8] {
     for i in 0..IMAGES_MAX {
         let image = Image(rgba(&mut memory, [(u32(i) << 8) | 0xFF]), 1, 1)
         let mut frame = Frame(&mut memory, &mut terminal)
-        draw_image(&mut frame, &mut memory, frame.area, &image)
+        let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
         show(&mut frame)
     }
     let first = terminal.images[0].id
     assert(terminal.images.len() == IMAGES_MAX)
     let image = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
     let mut frame = Frame(&mut memory, &mut terminal)
-    draw_image(&mut frame, &mut memory, frame.area, &image)
+    let _ = draw_image(&mut frame, &mut memory, frame.area, &image)
     show(&mut frame)
     let out  = output(&terminal)
     let sent = out.index_of("a=T")         orelse panic("the image was not sent")
@@ -606,8 +606,8 @@ fn fill_both(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Array[I
     let mut frame  = Frame(mut allocator, mut terminal)
     for i in 0..IMAGES_MAX {
         let image = Image(rgba(mut allocator, [(u32(i) << 8) | 0xFF]), 1, 1)
-        place_image(&mut frame, mut allocator, &image, 1, 1)
-        place_image(&mut frame, mut allocator, &image, 2, 1)
+        let _ = place_image(&mut frame, mut allocator, &image, 1, 1)
+        let _ = place_image(&mut frame, mut allocator, &image, 2, 1)
         mut images.push(mut allocator, image)
     }
     show(&mut frame)
@@ -622,9 +622,9 @@ fn fill_both(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Array[I
     let images = fill_both(&mut memory, &mut terminal)
     // every image drawn at one size: the other sizes could go, but no image can
     let mut frame = Frame(&mut memory, &mut terminal)
-    for image in images { place_image(&mut frame, &mut memory, &image, 1, 1) }
+    for image in images { let _ = place_image(&mut frame, &mut memory, &image, 1, 1) }
     let new = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
-    place_image(&mut frame, &mut memory, &new, 1, 1)
+    let _ = place_image(&mut frame, &mut memory, &new, 1, 1)
     show(&mut frame)
     assert(not output(&terminal).contains("a=d"))
     assert((terminal.images.len() == IMAGES_MAX) and (terminal.placements.len() == PLACEMENTS_MAX))
@@ -639,9 +639,9 @@ fn fill_both(allocator: *mut mem::Allocator, terminal: *mut Terminal) -> Array[I
     let first  = images[0].id
     // all but the first drawn: it goes, its two placements with it
     let mut frame = Frame(&mut memory, &mut terminal)
-    for image in images.slice(1, IMAGES_MAX) { place_image(&mut frame, &mut memory, &image, 1, 1) }
+    for image in images.slice(1, IMAGES_MAX) { let _ = place_image(&mut frame, &mut memory, &image, 1, 1) }
     let new = Image(rgba(&mut memory, [0xFFFFFFFF]), 1, 1)
-    place_image(&mut frame, &mut memory, &new, 1, 1)
+    let _ = place_image(&mut frame, &mut memory, &new, 1, 1)
     show(&mut frame)
     let out = output(&terminal)
     assert(out.contains(fmt(&mut memory, "\x1b_Ga=d,d=I,q=2,i=${first}\x1b\\")))

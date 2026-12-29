@@ -1,10 +1,10 @@
-// Array, the growable buffer, and Slice, a view into one, with the functions the compiler supplies for them.
+// Array, the growable buffer, and its views Slice and UncheckedSlice.
 //
 // This module is part of the prelude, like std/str.pmr, so every program has it with no import. An Array[X] is
 // the compiler's builtin array type of X. Its layout (a pointer, a length and a capacity) is private to the
-// compiler. Nothing here is compiled from source: each #builtin fn is code the compiler supplies at the call,
-// so these declarations are the reference. Call a function as a(...) or a.f(...), and the compiler checks it as
-// the declaration says. Indexing a[i] and for loops over an Array are part of the language, not functions.
+// compiler. Each #builtin fn is code the compiler supplies at the call.
+// Call a function as f(a, ...) or a.f(...). Array indexing and iteration are built into the language.
+// Only a view obtained with #unsafe unchecked skips index bounds checks in --release.
 //
 // Slice[T] is declared here too. It is a view of n elements, { ptr, len }, that shares someone else's buffer.
 // The parameter type says what a function does with its elements:
@@ -134,7 +134,7 @@ pub #builtin fn insert_at[T](a: *mut Array[T], allocator: *mut mem::Allocator, i
 pub #builtin fn try_insert_at[T](a: *mut Array[T], index: int, x: T) -> bool
 
 // Sets len to new_len and fills any new elements with zeros. If new_len is beyond cap, the Array first grows
-// through allocator, to new_len or twice its capacity, whichever is more. It works for plain elements only.
+// through allocator, to new_len, twice its capacity or 8 elements, whichever is most. It works for plain elements only.
 // panics: new_len is negative
 pub #builtin fn resize[T](a: *mut Array[T], allocator: *mut mem::Allocator, new_len: int)
 
@@ -142,9 +142,10 @@ pub #builtin fn resize[T](a: *mut Array[T], allocator: *mut mem::Allocator, new_
 // panics: new_len is negative
 pub #builtin fn try_resize[T](a: *mut Array[T], new_len: int) -> bool
 
-// Gives the Array room for cap elements, allocated from allocator. The length is unchanged.
-// cost: O(len); a replacement buffer in allocator when cap increases
-pub #builtin fn grow[T](a: *mut Array[T], allocator: *mut mem::Allocator, cap: int)
+// Makes the capacity at least cap, allocating through allocator. The length is unchanged. It does nothing when cap <= cap(a).
+// panics: cap is negative
+// cost: O(len) and a replacement buffer in allocator when cap is larger than the current capacity, else O(1)
+pub #builtin fn ensure_cap[T](a: *mut Array[T], allocator: *mut mem::Allocator, cap: int)
 
 // Gives a's buffer back to allocator, which must be the one that made it.
 // Only the buffer is freed, not whatever the elements point to.
@@ -537,3 +538,32 @@ pub fn sum[T](a: []T) -> T {
     for i in 0..a.len() { set total += a[i] }
     return total
 }
+
+// v[i] indexes the buffer directly by pointer, with bounds checks in debug builds and none in --release.
+// All copies share the original buffer and the same obligation to keep indexes in range.
+pub struct UncheckedSlice[plain T, m] { data: []m T }
+
+// Borrows items for unchecked indexing in release builds.
+// Use #unsafe src.unchecked() to read or #unsafe mut dst.unchecked() to write.
+// Keep the buffer alive and in place, and ensure every index is in 0..items.len().
+// cost: O(1), no allocation
+pub #unsafe fn unchecked[plain T, m](mut items: []m T) -> UncheckedSlice[T, m] {
+    return UncheckedSlice[T, m](data = items)
+}
+
+// The read-only address of view[index], for either kind of view.
+// panics: in debug builds, index is negative or at least view.len()
+pub fn at[plain T, m](view: *UncheckedSlice[T, m], index: int) -> *T {
+    // For T = *mut U, a read yields *U. Keep the slot's declared type behind the read-only address.
+    return #cast(*T, &view[index])
+}
+
+// The writable address of view[index].
+// panics: in debug builds, index is negative or at least view.len()
+pub fn at_mut[plain T](view: *mut UncheckedSlice[T, mut], index: int) -> *mut T { return &mut view[index] }
+
+// The number of elements in the view.
+pub fn len[plain T, m](view: UncheckedSlice[T, m]) -> int { return view.data.len() }
+
+// The same elements and mutability as a bounds-checked slice.
+pub fn as_slice[plain T, m](mut view: UncheckedSlice[T, m]) -> []m T { return view.data }

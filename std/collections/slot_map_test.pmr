@@ -1,0 +1,149 @@
+import "std/heap"
+
+#alloc fn test_slot_map_insert_get_remove() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[Str].with_cap(&mut memory, 0)
+    assert(map.is_empty() and map.len() == 0)
+    let first  = mut map.insert(&mut memory, "first")
+    let second = mut map.insert(&mut memory, "second")
+    assert(first.generation == 1)
+    assert(first != second and first == first)
+    assert(map.get(first) == some("first") and map.get(second) == some("second"))
+    let mut value = mut map.get_ptr(first) orelse panic("the value is there")
+    set *value = "changed"
+    assert(map.get(first) == some("changed"))
+    assert(mut map.remove(first) == some("changed"))
+    assert(mut map.remove(first) == none, "a second remove finds nothing")
+    assert(map.len() == 1 and map.has(second))
+}
+
+#alloc fn test_slot_map_stale_keys_find_nothing() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 4)
+    let old = mut map.insert(&mut memory, 1)
+    let _ = mut map.remove(old)
+    assert(map.get(old) == none and not map.has(old))
+    let new = mut map.insert(&mut memory, 2)
+    assert(new.index == old.index and new != old, "the slot is reused")
+    assert(map.get(old) == none and not map.has(old))
+    assert(mut map.get_ptr(old) == none)
+    assert(mut map.remove(old) == none)
+    assert(map.get(new) == some(2) and map.len() == 1)
+}
+
+#alloc fn test_slot_map_key_of_a_larger_map() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut large  = SlotMap[int].with_cap(&mut memory, 2)
+    let small = SlotMap[int].with_cap(&mut memory, 2)
+    let _ = mut large.insert(&mut memory, 1)
+    let key = mut large.insert(&mut memory, 2)
+    assert(small.get(key) == none and not small.has(key))
+}
+
+#alloc fn test_slot_map_reuses_every_slot() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 8)
+    let mut keys   = Array[SlotKey].with_cap(&mut memory, 100)
+    for i in 0..100 { mut keys.push(&mut memory, mut map.insert(&mut memory, i)) }
+    for key in keys { let _ = mut map.remove(key) }
+    for i in 0..100 { let _ = mut map.insert(&mut memory, i) }
+    assert(map.len() == 100 and map.slots.len() == 100)
+    for key in keys { assert(map.get(key) == none) }
+}
+
+#alloc fn test_slot_map_retires_a_slot_after_its_last_generation() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 4)
+    let _ = mut map.insert(&mut memory, 1)
+    set map.slots[0].generation = LAST_GENERATION
+    let last = SlotKey(index = 0, generation = LAST_GENERATION)
+    assert(mut map.remove(last) == some(1))
+    assert(map.get(last) == none and not map.has(last) and map.is_empty())
+    assert(mut map.get_ptr(last) == none)
+    mut map.clear()
+    let next = mut map.insert(&mut memory, 2)
+    assert(next.index == 1, "the worn slot is not filled again")
+    assert(map.get(last) == none)
+
+    set map.slots[1].generation = LAST_GENERATION
+    mut map.clear()
+    assert((mut map.insert(&mut memory, 3)).index == 2, "clear retires a slot too")
+}
+
+#alloc fn test_slot_map_clear_ends_every_key() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "slot map")
+    let mut memory = mut store.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 4)
+    let first  = mut map.insert(&mut memory, 1)
+    let second = mut map.insert(&mut memory, 2)
+    let third  = mut map.insert(&mut memory, 3)
+    let _ = mut map.remove(second)
+    mut map.clear()
+    assert(map.is_empty())
+    for _ in 0..3 { let _ = mut map.insert(&mut memory, 9) }
+    assert(map.slots.len() == 3, "the slots are reused")
+    for key in [first, second, third] { assert(map.get(key) == none) }
+    map.free(&mut memory)
+    assert(store.usage().used == 0)
+}
+
+#alloc fn test_slot_map_visits_filled_slots() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 4)
+    for _, _ in map { panic("an empty map has no values") }
+    let mut keys = Array[SlotKey].with_cap(&mut memory, 10)
+    for i in 0..10 { mut keys.push(&mut memory, mut map.insert(&mut memory, i)) }
+    for i, key in keys {
+        if (i % 2) == 0 {
+            let _ = mut map.remove(key)
+        }
+    }
+    for _, mut value in &mut map { set *value *= 10 }
+    let mut sum  = 0
+    let mut seen = 0
+    for key, value in map {
+        assert(map.get(key) == some(value))
+        set sum  += value
+        set seen += 1
+    }
+    assert(sum == 250 and seen == 5)
+}
+
+#alloc fn test_slot_key_is_a_map_key() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[int].with_cap(&mut memory, 4)
+    let mut names  = Map[SlotKey, Str].with_cap(&mut memory, 4)
+    let old = mut map.insert(&mut memory, 1)
+    mut names.put(&mut memory, old, "old")
+    let _ = mut map.remove(old)
+    let new = mut map.insert(&mut memory, 2)
+    mut names.put(&mut memory, new, "new")
+    assert(names.get(old) == some("old") and names.get(new) == some("new"))
+}
+
+struct World { names: SlotMap[Str] }
+
+#alloc fn test_slot_map_prints_only_filled_slots() {
+    let mut arena  = #alloc mem::Arena.create(65536, name = "slot map")
+    let mut memory = mut arena.allocator()
+    let mut map    = SlotMap[Str].with_cap(&mut memory, 4)
+    assert(fmt(&mut memory, "${map}") == "{}")
+    let first = mut map.insert(&mut memory, "first")
+    let _ = mut map.insert(&mut memory, "second")
+    let third = mut map.insert(&mut memory, "third")
+    let _ = mut map.remove(first)
+    let _ = mut map.remove(third)
+    assert(fmt(&mut memory, "${map}") == "{SlotKey(index = 1, generation = 1): \"second\"}")
+    let _ = mut map.insert(&mut memory, "again")
+    let expected = "World(names = {SlotKey(index = 1, generation = 1): \"second\", SlotKey(index = 2, generation = 2): \"again\"})"
+    assert(fmt(&mut memory, "${World(names = map)}") == expected)
+    mut map.clear()
+    assert(fmt(&mut memory, "${map}") == "{}")
+}

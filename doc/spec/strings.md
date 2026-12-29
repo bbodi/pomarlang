@@ -17,7 +17,7 @@ build a `Str` by field. Other modules read the pointer with `s.ptr()` and the le
 `s.len()`, and build one with the constructors of 3a.
 
 `Str` is 16 bytes and copies freely. `String` is plain too, and converts to
-`Str` by itself; `push` and `push_str` take an allocator and grow when full (`try_push`/`try_push_str` never allocate), or grow explicitly with `mut s.grow(mut allocator, cap)`. Both are bytes, so both also convert to
+`Str` by itself; `push` and `push_str` take an allocator and grow when full (`try_push`/`try_push_str` never allocate), or make room up front with `mut s.ensure_cap(mut allocator, cap)`. Both are bytes, so both also convert to
 `[]u8` where a function reads bytes (`Str` never to `[]mut u8`, memory chapter, section 6); an
 `Array[u8]` is the bytes that can be written, and a `Slice[u8]` a view of part of one.
 

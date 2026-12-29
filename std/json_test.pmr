@@ -1,0 +1,253 @@
+import "std/heap"
+
+// What a streaming Writer sent, for the tests to read.
+struct Collected {
+    text:      String,   // every buffer sent, in order; sized before the run, so send never allocates
+    sends:     int,
+    largest:   int,      // the longest buffer one send got
+    refuse_at: ?int,     // the send, counted from 0, that gives false
+}
+
+fn Collected.make(allocator: *mut mem::Allocator, room: int, refuse_at: ?int = none) -> Collected {
+    return Collected(text = String.with_cap(mut allocator, room), sends = 0, largest = 0, refuse_at = refuse_at)
+}
+
+fn collect(collected: *mut Collected, bytes: []u8) -> bool {
+    let refused = collected.refuse_at == some(collected.sends)
+    set collected.sends += 1
+    if refused then return false
+    set collected.largest = max(collected.largest, bytes.len())
+    assert(mut collected.text.try_push_str(Str.from_bytes(bytes)), "the test's Collected is too small")
+    return true
+}
+
+struct Leg  { name: Str, miles: f64, stops: Array[int] }
+struct Trip { id: u64, title: Str, legs: Array[Leg], note: ?Str, done: bool, ratio: f32 }
+
+fn Trip.sample() -> Trip {
+    let legs: Array[Leg] = [
+        Leg(name = "north \"loop\"", miles = 12.5, stops = [1, 2, 3]),
+        Leg(name = "tab\there\nnew line", miles = -1.7976931348623157e308, stops = []),
+    ]
+    return Trip(id = 18446744073709551615, title = "żółw \\ \x01", legs = legs, note = none, done = true, ratio = 0.25)
+}
+
+// x through a streaming Writer with a buffer of buf_cap, checked against the text the buffered Writer gives.
+fn assert_streams_as_encoded[T](allocator: *mut mem::Allocator, x: T, indent: int, buf_cap: int) {
+    let expected = encode_indent(mut allocator, x, indent)
+    let mut collected = Collected.make(mut allocator, expected.len())
+    let mut w         = Writer.streaming(mut allocator, indent, &mut collected, collect, buf_cap = buf_cap)
+    json::to_json(x, &mut w)
+    assert(flush(&mut w), "flush failed")
+    assert(collected.text == expected, "buf_cap ${buf_cap}, indent ${indent}")
+    assert(collected.largest < buf_cap + NUMBER_ROOM, "a send of ${collected.largest} bytes for buf_cap ${buf_cap}")
+    assert(buffer_cap(&w) == buf_cap + NUMBER_ROOM, "the buffer grew")
+}
+
+fn buffer_cap(w: *Writer) -> int {
+    if let out = w.out as string::Writer.Buffer then return out.value.value.cap()
+    return 0
+}
+
+// Every buffer size from 1 to past the whole text puts each boundary at every byte of the document.
+#alloc fn test_streaming_matches_encode_at_every_buffer_size() {
+    let mut arena  = #alloc mem::Arena.create(2 * mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    let trip    = Trip.sample()
+    let compact = encode(&mut memory, trip)
+    for buf_cap in 1..=compact.len() + 1 {
+        assert_streams_as_encoded(&mut memory, trip, 0, buf_cap)
+    }
+    assert_streams_as_encoded(&mut memory, trip, 2, 16)
+    assert_streams_as_encoded(&mut memory, trip, 2, 65536)
+    assert(compact == encode_indent(&mut memory, trip, 0))
+}
+
+// One string longer than the buffer leaves in pieces of at most buf_cap bytes.
+#alloc fn test_string_longer_than_the_buffer_goes_out_in_pieces() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    let note = "a \"quoted\" line of a note, é\n".repeat(&mut memory, 3400)   // 100 KB, over the default buffer
+    assert(note.len() > 65536)
+    for buf_cap in [16, 65536] {
+        let expected = encode(&mut memory, note)
+        let mut collected = Collected.make(&mut memory, expected.len())
+        let mut w         = Writer.streaming(&mut memory, 0, &mut collected, collect, buf_cap = buf_cap)
+        json::to_json(note, &mut w)
+        assert(flush(&mut w) and (collected.text == expected))
+        assert((collected.largest == buf_cap) and (buffer_cap(&w) == buf_cap + NUMBER_ROOM))
+        assert(collected.sends == (expected.len() + buf_cap - 1) / buf_cap)
+    }
+}
+
+#alloc fn test_refused_send_stops_the_writer() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    let trip     = Trip.sample()
+    let expected = encode(&mut memory, trip)
+    let mut collected = Collected.make(&mut memory, expected.len(), refuse_at = some(2))
+    let mut w         = Writer.streaming(&mut memory, 0, &mut collected, collect, buf_cap = 16)
+    json::to_json(trip, &mut w)
+    assert(not flush(&mut w), "flush hid the refused send")
+    assert(collected.sends == 3, "send ran again after it refused")
+    // the two buffers that got through: 16 bytes or a little more each, where a number ended one
+    assert(expected.starts_with(collected.text.as_str()) and (collected.text.len() >= 32))
+    assert(collected.text.len() < 2 * (16 + NUMBER_ROOM))
+    assert(not flush(&mut w) and (collected.sends == 3))
+}
+
+// The last buffer fails, with nothing refused before it.
+#alloc fn test_refused_last_send_fails_flush() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB, name = "json")
+    let mut memory    = mut arena.allocator()
+    let mut collected = Collected.make(&mut memory, 64, refuse_at = some(0))
+    let mut w         = Writer.streaming(&mut memory, 0, &mut collected, collect)
+    json::to_json(7, &mut w)
+    assert(collected.sends == 0)
+    assert(not flush(&mut w) and (collected.sends == 1) and (collected.text == ""))
+}
+
+struct Empty {}
+
+#alloc fn test_reader_streaming_and_size_hint() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+
+    // depth 0 gives 0; empty, truncated and unclosed containers give 0
+    let mut top = Reader("[1, 2, 3]")
+    assert(size_hint(&top) == 0)
+    expect_array(&mut top, &mut memory) orelse panic("array")
+    assert(size_hint(&top) == 3)
+    assert((next_item(&mut top) orelse panic("item 0")))
+    assert((json::from_json[int](&mut top, &mut memory) orelse panic("int")) == 1)
+    assert(size_hint(&top) == 2)
+    skip_value(&mut top) orelse {}   // at comma, not a value
+    assert((next_item(&mut top) orelse panic("item 1")))
+    skip_value(&mut top) orelse panic("skip 2")
+    assert((next_item(&mut top) orelse panic("item 2")))
+    assert((json::from_json[int](&mut top, &mut memory) orelse panic("int")) == 3)
+    assert(not (next_item(&mut top) orelse panic("end")))
+    finish(&mut top) orelse panic("finish")
+
+    for bad in ["{", "[", "{,,,,,", "[,,,,"] {
+        let mut r = Reader(bad)
+        if bad.starts_with("{") {
+            expect_object(&mut r, &mut memory) orelse panic("open obj")
+        } else {
+            expect_array(&mut r, &mut memory) orelse panic("open arr")
+        }
+        assert(size_hint(&r) == 0, "unclosed input ${bad} must hint 0")
+    }
+
+    let mut empty_obj = Reader("{}")
+    expect_object(&mut empty_obj, &mut memory) orelse panic("empty obj")
+    assert(size_hint(&empty_obj) == 0)
+    assert((next_key(&mut empty_obj, &mut memory) orelse panic("close")) == none)
+    finish(&mut empty_obj) orelse panic("finish empty")
+
+    // nested past COUNT_DEPTH gives 0
+    let deep_open  = "[".repeat(&mut memory, COUNT_DEPTH + 1)
+    let deep_close = "]".repeat(&mut memory, COUNT_DEPTH + 1)
+    let deep_text  = fmt(&mut memory, "${deep_open}1,2,3${deep_close}")
+    let mut deep = Reader(deep_text.as_str())
+    for _ in 0..(COUNT_DEPTH + 1) { expect_array(&mut deep, &mut memory) orelse panic("nested") }
+    assert(size_hint(&deep) == 0)
+}
+
+struct Pair { a: int, b: Str }
+
+#alloc fn test_from_value_and_repeated_keys() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    let raw = Value.parse(&mut memory, "{\"a\":1,\"a\":2,\"b\":\"hi\"}") orelse panic("parse")
+    let p   = from_value[Pair](&raw, &mut memory) orelse panic("from_value")
+    assert(p.a == 2 and p.b == "hi")
+    // Earlier repeated key with wrong type still fails decode.
+    if let _ = decode[Pair](&mut memory, "{\"a\":\"bad\",\"a\":2,\"b\":\"hi\"}") {
+        panic("bad earlier duplicate key decoded")
+    } else err {
+        if err as JsonError.{
+            Mismatch => assert(err.path == "a")
+            BadJson  => panic("expected Mismatch")
+        }
+    }
+}
+
+#alloc fn test_large_array_of_empty_structs_and_bools() {
+    let mut arena  = #alloc mem::Arena.create(2 * mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    let count = 2500
+    let mut objs = String.with_cap(&mut memory, count * 3 + 2)
+    mut objs.push_str(&mut memory, "[")
+    for i in 0..count {
+        if i > 0 {
+            mut objs.push_str(&mut memory, ",")
+        }
+        mut objs.push_str(&mut memory, "{}")
+    }
+    mut objs.push_str(&mut memory, "]")
+    let empties = decode[Array[Empty]](&mut memory, objs.as_str()) orelse panic("empty structs")
+    assert(empties.len() == count)
+
+    let mut bools_text = String.with_cap(&mut memory, count * 6 + 2)
+    mut bools_text.push_str(&mut memory, "[")
+    for i in 0..count {
+        if i > 0 {
+            mut bools_text.push_str(&mut memory, ",")
+        }
+        mut bools_text.push_str(&mut memory, if (i % 2) == 0 then "true" else "false")
+    }
+    mut bools_text.push_str(&mut memory, "]")
+    let bools = decode[Array[bool]](&mut memory, bools_text.as_str()) orelse panic("bools")
+    assert(bools.len() == count and bools[0] and not bools[1] and not bools[count - 1])
+}
+
+#alloc fn test_decode_string_and_array_bad_json_do_not_leak_heap() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "json")
+    let mut memory = mut store.allocator()
+    let escaped = decode[String](&mut memory, "\"hello\\nworld\\u0021\"") orelse panic("escaped")
+    assert(escaped == "hello\nworld!")
+    escaped.free(&mut memory)
+    assert(store.usage().used == 0, "escaped String decode leaked ${store.usage().used} bytes")
+
+    let plain = decode[String](&mut memory, "\"plain\"") orelse panic("plain")
+    assert(plain == "plain")
+    plain.free(&mut memory)
+    assert(store.usage().used == 0)
+
+    // BadJson inside an array must not allocate a path string and leak it.
+    if let _ = decode[Array[int]](&mut memory, "[1, 2, bad]") {
+        panic("decoded bad array")
+    } else err {
+        assert(err as BadJson)
+    }
+    assert(store.usage().used == 0, "BadJson in array leaked ${store.usage().used} bytes")
+}
+
+#alloc fn test_escapes_surrogates_depth_and_malformed_inputs() {
+    let mut arena  = #alloc mem::Arena.create(2 * mem::MB, name = "json")
+    let mut memory = mut arena.allocator()
+    // Surrogate pair, lone high, lone low, high followed by valid pair.
+    assert((decode[Str](&mut memory, "\"\\uD83D\\uDE00\"") orelse panic("pair")) == "😀")
+    assert((decode[Str](&mut memory, "\"\\uD800\"") orelse panic("lone hi")) == "\xef\xbf\xbd")
+    assert((decode[Str](&mut memory, "\"\\uDC00\"") orelse panic("lone lo")) == "\xef\xbf\xbd")
+    assert((decode[Str](&mut memory, "\"\\uD800\\uD83D\\uDE00\"") orelse panic("hi+pair")) == "\xef\xbf\xbd😀")
+    // Exact MAX_DEPTH succeeds; MAX_DEPTH + 1 fails with BadJson.
+    let ok_open   = "[".repeat(&mut memory, MAX_DEPTH)
+    let ok_close  = "]".repeat(&mut memory, MAX_DEPTH)
+    let ok_deep   = fmt(&mut memory, "${ok_open}${ok_close}")
+    let bad_open  = "[".repeat(&mut memory, MAX_DEPTH + 1)
+    let bad_close = "]".repeat(&mut memory, MAX_DEPTH + 1)
+    let bad_deep  = fmt(&mut memory, "${bad_open}${bad_close}")
+    let _ = Value.parse(&mut memory, ok_deep.as_str()) orelse panic("MAX_DEPTH should parse")
+    if let _ = Value.parse(&mut memory, bad_deep.as_str()) {
+        panic("MAX_DEPTH + 1 parsed")
+    } else err {
+        assert(err.why == "nested too deep")
+    }
+    // Malformed strings, UTF-8, numbers, trailing tokens.
+    for bad in ["\"\\x41\"", "\"\\u12\"", "\"\x01\"", "\"\xff\"", "01", "-01", "+1", "1.", "1e", "[1,]", "{\"a\":1,}", "1 2"] {
+        let _ = Value.parse(&mut memory, bad) orelse continue
+        panic("bad JSON parsed: ", bad)
+    }
+}

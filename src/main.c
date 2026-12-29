@@ -15,6 +15,7 @@
  *   pomar test                             one process per test, the report
  *   phase timings
  *   the front end                          load, order, check
+ *   pomar check --fix
  *   pomar check --watch
  *   the command line                       pomar doctor, usage, the options
  *   the stages of a build                  what main runs, in its order
@@ -26,6 +27,7 @@
 #include "gen.h"
 #include "fmt.h"
 #include "apicmd.h"
+#include "auditcmd.h"
 #include "tinygen.h"
 #include "os.h"
 #ifndef _MSC_VER
@@ -96,6 +98,12 @@ static void text_addv(Text *t, const char *f, va_list ap) {
 	t->n += (size_t)n;
 }
 static void text_add(Text *t, const char *f, ...) { va_list ap; va_start(ap, f); text_addv(t, f, ap); va_end(ap); }
+static void text_add_bytes(Text *t, const char *s, size_t n) {
+	if (t->n + n + 1 > t->cap) { t->cap = (t->n + n + 1) * 2; t->s = xrealloc(t->s, t->cap); }
+	memcpy(t->s + t->n, s, n);
+	t->n += n;
+	t->s[t->n] = 0;
+}
 static const char *text_str(const Text *t) { return t->s ? t->s : ""; }
 
 #ifdef _WIN32
@@ -1807,15 +1815,86 @@ static long parse_duration_ms(const char *s) {
 /* pomar test with several paths: each runs in a child, which sends "passed failed" here (a pipe; on Windows a file) instead of its summary */
 static FILE *test_counts;
 
-static int report_test_counts(u32 passed, u32 failed) {
-	if (test_counts) { fflush(stdout); fprintf(test_counts, "%u %u\n", passed, failed); fclose(test_counts); test_counts = NULL; }
-	else printf("%u passed, %u failed\n", passed, failed);
+/* a test that ran: its id and how long it took */
+typedef struct { char *id; double ms; int failed; } TestRun;
+typedef VEC(TestRun) TestRuns;
+static int slower_first(const void *a, const void *b) {
+	const TestRun *x = a, *y = b;
+	return x->ms > y->ms ? -1 : x->ms < y->ms ? 1 : strcmp(x->id, y->id);
+}
+/* --slowest: the count slowest tests, slowest first */
+static void print_slowest(TestRuns *runs, u32 count) {
+	if (!count || !runs->n) return;
+	qsort(runs->v, runs->n, sizeof *runs->v, slower_first);
+	int width = snprintf(NULL, 0, "%.1f", runs->v[0].ms);
+	printf("slowest:\n");
+	for (u32 i = 0; i < runs->n && i < count; i++) printf("  %*.1f ms  %s\n", width, runs->v[i].ms, runs->v[i].id);
+}
+
+/* the report's last lines, or for a parent its counts and, with --slowest, each test's time */
+static int report_tests(u32 passed, u32 failed, TestRuns *runs, u32 slowest) {
+	if (test_counts) {
+		fflush(stdout);
+		fprintf(test_counts, "%u %u\n", passed, failed);
+		for (u32 i = 0; slowest && i < runs->n; i++) fprintf(test_counts, "%.3f %s\n", runs->v[i].ms, runs->v[i].id);
+		fclose(test_counts); test_counts = NULL;
+	} else {
+		printf("%u passed, %u failed\n", passed, failed);
+		print_slowest(runs, slowest);
+	}
 	return failed ? 1 : 0;
 }
 
-/* Runs each test in a process of its own, output captured. Go-style report; returns the exit code. */
-static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, int verbose, long timeout_ms) {
-	u32 passed = 0, failed = 0;
+/* The tests that failed, kept for --failed in pomar's cache: a file per tested path, named by the hash of the path.
+   Its first line is the path, then an id per line. Empty without a file, or with one that is not that */
+static int failed_tests_file(const char *target, char *file, size_t cap) {
+	char dir[PATH_MAX];
+	cache_dir("failed-tests", dir, sizeof dir);
+	return FITS(file, cap, "%s/%016llx", dir, (unsigned long long)fnv64(target, strlen(target), 1469598103934665603ull));
+}
+static void load_failed_tests(const char *target, StrList *ids) {
+	char file[PATH_MAX];
+	u32 len;
+	char *text = failed_tests_file(target, file, sizeof file) ? read_file(file, &len) : NULL;
+	if (!text) return;
+	size_t head = strlen(target);
+	if (!strncmp(text, target, head) && text[head] == '\n')
+		for (char *line = text + head + 1, *nl; (nl = strchr(line, '\n')); line = nl + 1) { *nl = 0; if (*line) list_push(ids, line); }
+	free(text);
+}
+static int has_id(char **ids, u32 n, const char *id) {
+	for (u32 i = 0; i < n; i++) if (!strcmp(ids[i], id)) return 1;
+	return 0;
+}
+/* After a run: what failed, and what failed before and did not run now but is still a test (all holds every id) */
+static void save_failed_tests(const char *target, const TestRuns *runs, char **all, u32 nall) {
+	StrList old = {0};
+	Text text = {0};
+	u32 count = 0;
+	load_failed_tests(target, &old);
+	text_add(&text, "%s\n", target);
+	for (u32 i = 0; i < old.n; i++) {
+		int ran = 0;
+		for (u32 k = 0; k < runs->n && !ran; k++) ran = !strcmp(runs->v[k].id, old.v[i]);
+		if (!ran && has_id(all, nall, old.v[i])) { text_add(&text, "%s\n", old.v[i]); count++; }
+	}
+	for (u32 k = 0; k < runs->n; k++) if (runs->v[k].failed) { text_add(&text, "%s\n", runs->v[k].id); count++; }
+	char file[PATH_MAX], tmp[PATH_MAX + 32];
+	if (failed_tests_file(target, file, sizeof file)) {
+		if (!count) remove(file);
+		else {
+			snprintf(tmp, sizeof tmp, "%s.%d.tmp", file, pmr_pid());
+			if (write_all(tmp, text.s, text.n) || pmr_replace_file(tmp, file)) {
+				remove(tmp);
+				fprintf(stderr, "pomar: cannot write %s: --failed will not know this run\n", file);
+			}
+		}
+	}
+	free(text.s);
+}
+
+/* Runs each test in a process of its own, output captured, into runs. Go-style report; 0, or 1 when a test could not start */
+static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, int verbose, long timeout_ms, TestRuns *runs) {
 #ifndef _WIN32
 	struct sigaction sa; memset(&sa, 0, sizeof sa);
 	sa.sa_handler = test_alarm; sa.sa_flags = SA_RESTART;
@@ -1840,18 +1919,19 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 		if (pid == NO_PROC) { remove(tmpl); return 1; }
 		Ended status;
 		wait_test(pid, timeout_ms, &status);
-		double secs = (now_ms() - t0) / 1000.0;
+		double ms = now_ms() - t0;
 		u32 len; char *out = read_file(tmpl, &len);
 		if (!out) out = xcalloc(1);
 		remove(tmpl);
 		int ok = ended_ok(&status);
-		if (ok) { passed++; printf("ok    %s\n", names[t]); }
+		TestRun run = {ids[t], ms, !ok};
+		vpush(*runs, run);
+		if (ok) printf("ok    %s\n", names[t]);
 		else if (test_timed_out) {
-			failed++;
 			if (timeout_ms % 1000) printf("FAIL  %s  (timeout %ldms)\n", names[t], timeout_ms);
 			else printf("FAIL  %s  (timeout %lds)\n", names[t], timeout_ms / 1000);
 		}
-		else { failed++; printf("FAIL  %s  (%.2fs)\n", names[t], secs); }
+		else printf("FAIL  %s  (%.2fs)\n", names[t], ms / 1000.0);
 		if (!ok || verbose) {
 			for (char *line = out; *line;) {
 				char *nl = strchr(line, '\n');
@@ -1869,7 +1949,7 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 		else if (!ok && status.code != 101) printf("    exit status %d\n", status.code);   /* 101 is a panic, which printed itself */
 		free(out);
 	}
-	return report_test_counts(passed, failed);
+	return 0;
 }
 
 /* ---- phase timings ---- */
@@ -1941,6 +2021,172 @@ static int front_end(const char *file, const char *root_dir, StrList *test_mods,
 	if (wasm_ffi && !n_errors) check_wasm_ffi();
 	phase_end("");
 	return n_errors != 0;
+}
+
+/* ---- pomar check --fix ---- */
+
+/* The edits of a check go into the files' text in memory (overlays), and the program is checked again, until no edit
+   is left: an edit inside another one waits for the next round. Only text that passed a whole check is written. */
+typedef struct { char *path, *real, *text; u32 len, fixes; int refused; } FixFile;   /* real: links resolved; text: the file as it was read */
+static VEC(FixFile) fix_files;
+#define FIX_ROUNDS 16
+
+/* NULL when the module's file is fixed already through another path: two imports of one file, one of them by a link */
+static FixFile *fix_file_of(const Module *m) {
+	char real[PATH_MAX];
+	if (!real_path(m->path, real)) snprintf(real, sizeof real, "%s", m->path);
+	for (u32 i = 0; i < fix_files.n; i++)
+		if (!strcmp(fix_files.v[i].real, real)) return strcmp(fix_files.v[i].path, m->path) ? NULL : &fix_files.v[i];
+	FixFile f = {xstrdup(m->path), xstrdup(real), xrealloc(NULL, (size_t)m->src_len + 1), m->src_len, 0, 0};
+	memcpy(f.text, m->src, (size_t)m->src_len + 1);
+	vpush(fix_files, f);
+	return &fix_files.v[fix_files.n - 1];
+}
+/* path is root or inside it, links resolved */
+static int path_inside(const char *path, const char *root) {
+	char p[PATH_MAX], r[PATH_MAX];
+	if (!real_path(path, p) || !real_path(root, r)) return 0;
+	size_t n = strlen(r);
+	while (n && r[n - 1] == '/') n--;
+	return !strncmp(p, r, n) && (!p[n] || p[n] == '/');
+}
+static int fix_order(const void *a, const void *b) {
+	const LintFix *x = a, *y = b;
+	if (x->mod != y->mod) return x->mod < y->mod ? -1 : 1;
+	if (x->start != y->start) return x->start < y->start ? -1 : 1;
+	return x->end < y->end ? -1 : x->end > y->end;
+}
+/* one silent check of the program; its diagnostics are in diags, its edits in lint_fixes. Whether it has errors */
+static int fix_check(const char *file, const char *root_dir, StrList *mods_named) {
+	jmp_buf stop;
+	diag_bail = &stop;   /* too many errors */
+	int bad = setjmp(stop) ? 1 : front_end(file, root_dir, mods_named, 0, 0);
+	diag_bail = NULL;
+	errors_quiet = 0; err_peeking = 0; err_site = NONE; error_hook = NULL;
+	return bad || n_errors;
+}
+static void fix_reset(void) { check_reset(); types_reset(); parse_reset(); lex_reset(); load_reset(); diag_reset(); }
+/* puts this check's edits into the overlays, or with write 0 only counts them; how many. Only files under root: another
+   project's are not ours to change */
+static u32 fix_apply(const char *root, int write) {
+	int in_std = path_inside(root, std_dir);
+	u32 applied = 0;
+	if (lint_fixes.n) qsort(lint_fixes.v, lint_fixes.n, sizeof *lint_fixes.v, fix_order);
+	for (u32 i = 0, next; i < lint_fixes.n; i = next) {
+		const Module *m = &mods.v[lint_fixes.v[i].mod];
+		for (next = i; next < lint_fixes.n && lint_fixes.v[next].mod == lint_fixes.v[i].mod; next++) {}
+		if ((m->is_std && !in_std) || !path_inside(m->path, root)) continue;
+		FixFile *f = fix_file_of(m);
+		if (!f || f->refused) continue;
+		Text out = {0};
+		u32 at = 0;
+		for (u32 k = i; k < next; k++) {
+			const LintFix *e = &lint_fixes.v[k];
+			if (e->start < at || e->end < e->start || e->end > m->src_len) continue;
+			text_add_bytes(&out, m->src + at, e->start - at);
+			text_add_bytes(&out, e->text, strlen(e->text));
+			at = e->end;
+			f->fixes += write; applied++;
+		}
+		text_add_bytes(&out, m->src + at, m->src_len - at);
+		if (write) load_overlay(m->path, out.s, (u32)out.n);
+		free(out.s);
+	}
+	return applied;
+}
+/* the edits made errors: the files they are in stay as they were, or all do when the errors are elsewhere */
+static void fix_refuse(void) {
+	int any = 0;
+	for (int all = 0; all < 2 && !any; all++) for (u32 i = 0; i < fix_files.n; i++) {
+		FixFile *f = &fix_files.v[i];
+		const Diag *why = NULL;
+		if (f->refused || !f->fixes) continue;
+		for (u32 k = 0; k < diags.n && !why; k++)
+			if (diags.v[k].kind == DIAG_ERROR && (all || (diags.v[k].file != NONE && !strcmp(mods.v[diags.v[k].file].path, f->path)))) why = &diags.v[k];
+		if (!why && !all) continue;
+		any = f->refused = 1;
+		load_overlay_drop(f->path);
+		fprintf(stderr, "pomar: --fix leaves %s as it is, its fixes do not check:\n", f->path);
+		if (why) { diag_print(why); diag_flush(); }
+	}
+}
+/* writes text over the file, through a temporary file beside it; 0, or 1 after printing why not */
+static int fix_write(const FixFile *f, const char *text, u32 len) {
+	char real[PATH_MAX], tmp[PATH_MAX + 32];
+	struct stat st;
+	u32 now_len;
+	char *now = read_file(f->path, &now_len);
+	int same = now && now_len == f->len && !memcmp(now, f->text, now_len);
+	free(now);
+	if (!same) { fprintf(stderr, "pomar: --fix leaves %s as it is: the file changed meanwhile\n", f->path); return 1; }
+	/* the file a link names is written, and keeps its permissions */
+	int ok = real_path(f->path, real) && !stat(real, &st) && !access(real, 2) && FITS(tmp, sizeof tmp, "%s.%d.fix-tmp", real, pmr_pid());
+	if (ok) {
+		ok = !write_all(tmp, text, len);
+#ifndef _WIN32
+		ok = ok && !chmod(tmp, st.st_mode & 07777);
+#endif
+		ok = ok && !pmr_replace_file(tmp, real);
+		if (!ok) remove(tmp);
+	}
+	if (!ok) fprintf(stderr, "pomar: --fix cannot write %s\n", f->path);
+	return !ok;
+}
+/* a file in pomar fmt's form is given back in it: an edit moves the columns fmt lines up. NULL when it was not */
+static char *fix_formatted(const FixFile *f, const char *text, u32 len, u32 *res_len) {
+	char *was, *now;
+	u32 was_len;
+	if (fmt_text(f->text, f->len, &was, &was_len)) return NULL;
+	int clean = was_len == f->len && !memcmp(was, f->text, was_len);
+	free(was);
+	return clean && !fmt_text(text, len, &now, res_len) ? now : NULL;
+}
+/* pomar check --fix: fixes the files under root, then leaves the compiler as new for the check that reports what
+   remains. 0, or 1 when a file could not be fixed */
+static int fix_sources(const char *file, const char *root_dir, StrList *mods_named, const char *root) {
+	int save_timing = timing, failed = 0, broken = 0;
+	timing = 0; diag_collect = 1; lint_fix_mode = 1;
+	for (int round = 0;; round++) {
+		if (round) fix_reset();
+		if (fix_check(file, root_dir, mods_named)) {
+			u32 edited = 0;
+			for (u32 i = 0; i < fix_files.n; i++) edited += fix_files.v[i].fixes && !fix_files.v[i].refused;
+			if (!edited) { broken = 1; break; }
+			fix_refuse();
+			failed = 1;
+			continue;
+		}
+		/* the text of the last round is checked like every other, and stays as it is */
+		if (!fix_apply(root, round < FIX_ROUNDS)) break;
+		if (round >= FIX_ROUNDS) {
+			fprintf(stderr, "pomar check --fix: stopped after %d rounds; run again for the remaining fixes\n", FIX_ROUNDS);
+			break;
+		}
+	}
+	fix_reset();
+	timing = save_timing; diag_collect = 0; lint_fix_mode = 0;
+	u32 fixes = 0, files = 0;
+	for (u32 i = 0; i < fix_files.n; i++) {
+		FixFile *f = &fix_files.v[i];
+		u32 len, res_len;
+		const char *text = load_overlay_text(f->path, &len);
+		if (!text) continue;
+		char *mine = xrealloc(NULL, (size_t)len + 1), *res = NULL;
+		memcpy(mine, text, (size_t)len + 1);
+		load_overlay_drop(f->path);
+		if (broken || f->refused) { free(mine); continue; }
+		res = fix_formatted(f, mine, len, &res_len);
+		if (fix_write(f, res ? res : mine, res ? res_len : len)) failed = 1;
+		else {
+			printf("fixed %s: %u fix%s\n", f->path, f->fixes, f->fixes == 1 ? "" : "es");
+			fixes += f->fixes; files++;
+		}
+		free(res); free(mine);
+	}
+	if (broken) fprintf(stderr, "pomar: --fix changes no file while there are errors\n");
+	else printf("%u fix%s in %u file%s\n", fixes, fixes == 1 ? "" : "es", files, files == 1 ? "" : "s");
+	fflush(stdout);
+	return failed;
 }
 
 /* ---- pomar check --watch ---- */
@@ -2210,15 +2456,19 @@ static void usage(int asked) {
 		"         --flag name    build::flag(\"name\") is true (std/build); repeatable\n"
 		"         --deny-warnings  a warning fails the command, as an error does (also for run, test and check)\n"
 		"       pomar run file.pmr [-- args...]\n"
-		"       pomar test [dir|file.pmr ...] [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files (default: .)\n"
+		"       pomar test [dir|file.pmr ...] [--run substr] [--failed] [--slowest n] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files (default: .)\n"
 		"         several paths  each is built and run on its own; one summary at the end\n"
 		"         --timeout d    a test running longer is killed and fails (default 10s; ms, s or m; 0 is no limit)\n"
-		"       pomar check file.pmr|dir [--os linux|android|macos|windows|wasm] [--watch]\n"
+		"         --failed       only the tests that failed when this path was last tested\n"
+		"         --slowest n    after the summary, the n tests that took longest\n"
+		"       pomar check file.pmr|dir [--os linux|android|macos|windows|wasm] [--watch] [--fix]\n"
 		"         dir            the whole project in one pass: every file with fn main, every module under it, the _test files\n"
 		"         --os name      the files of another OS\n"
 		"         --watch        check again whenever a loaded file or its folder changes; Ctrl-C ends it\n"
+		"         --fix          rewrite what a warning has one safe answer for, in the files of dir or beside file.pmr; then check\n"
 		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n"
-		"       pomar api module|dir [name | --takes Type] [--all] [--os name]   the pub declarations, signatures and doc summaries; with name, its whole doc, and for a type its functions\n");
+		"       pomar api module|dir [name | --takes Type] [--all] [--os name]   the pub declarations, signatures and doc summaries; with name, its whole doc, and for a type its functions\n"
+		"       pomar audit [file.pmr|dir] [--os name] [--json] [--include-std]   the trust boundaries: extern, #library and #c_source, #unsafe, #alloc, std's C heap calls (default: .)\n");
 	exit(asked ? 0 : 2);
 }
 static int is_help(const char *arg) { return !strcmp(arg, "--help") || !strcmp(arg, "-h"); }
@@ -2235,7 +2485,9 @@ typedef struct {
 	int trace;                  /* --stack-trace 1, --no-stack-trace 0, neither -1 */
 	const Target *tgt;          /* --target, NULL for none and for wasm and web */
 	const char *os_flag, *run_filter, *time_trace;
-	int verbose, list_only, watch, deny_warnings, quiet;
+	int verbose, list_only, watch, deny_warnings, quiet, fix;
+	int failed_only;            /* --failed */
+	u32 slowest;                /* --slowest n, 0 without it */
 	long timeout_ms;            /* -2: not given */
 	char **preloads; int npre;
 	char **test_paths; int ntest_paths;
@@ -2300,6 +2552,14 @@ static int parse_options(int argc, char **argv, Options *opt) {
 		}
 		else if (!strcmp(argv[i], "--list")) opt->list_only = 1;
 		else if (!strcmp(argv[i], "--watch")) opt->watch = 1;
+		else if (!strcmp(argv[i], "--fix")) opt->fix = 1;
+		else if (!strcmp(argv[i], "--failed")) opt->failed_only = 1;
+		else if (!strcmp(argv[i], "--slowest") && i + 1 < argc) {
+			const char *count = argv[++i];
+			long n = strspn(count, "0123456789") == strlen(count) ? strtol(count, NULL, 10) : 0;
+			if (n <= 0) { fprintf(stderr, "pomar: --slowest takes how many tests to show, 1 or more\n"); return 2; }
+			opt->slowest = n > INT_MAX ? INT_MAX : (u32)n;
+		}
 		else if (!strcmp(argv[i], "--deny-warnings")) opt->deny_warnings = 1;
 		else if (!strcmp(argv[i], "--")) { opt->run_args = i + 1; break; }
 		else if (!strcmp(opt->cmd, "test") && argv[i][0] != '-') { opt->test_paths[opt->ntest_paths++] = argv[i]; opt->is_test_path[i] = 1; }
@@ -2311,7 +2571,10 @@ static int parse_options(int argc, char **argv, Options *opt) {
 #endif
 	opt->is_run = !strcmp(opt->cmd, "run"); opt->is_check = !strcmp(opt->cmd, "check"); opt->is_test = !strcmp(opt->cmd, "test");
 	if (!opt->is_run && !opt->is_check && !opt->is_test && strcmp(opt->cmd, "build")) usage(0);
+	if (!opt->is_test && opt->file[0] == '-') usage(0);
 	if (opt->watch && !opt->is_check) { fprintf(stderr, "pomar: --watch is for pomar check\n"); return 2; }
+	if (opt->fix && !opt->is_check) { fprintf(stderr, "pomar: --fix is for pomar check\n"); return 2; }
+	if (opt->fix && opt->watch) { fprintf(stderr, "pomar: --fix changes the files --watch waits on: use one of them\n"); return 2; }
 	if (opt->time_trace && (opt->watch || opt->ntest_paths > 1)) {
 		fprintf(stderr, "pomar: --time-trace is for one build: not with --watch, nor with several test paths\n");
 		return 2;
@@ -2363,7 +2626,7 @@ static int find_install(void) {
 	/* a child of --watch or of pomar test with several paths: where its list or counts go */
 	const char *watch_file = getenv("POMAR_WATCH_OUT"), *counts_file = getenv("POMAR_TEST_COUNTS");
 	if (watch_file) { watch_out = fopen(watch_file, "w"); SetEnvironmentVariableA("POMAR_WATCH_OUT", NULL); }
-	if (counts_file) { test_counts = fopen(counts_file, "w"); SetEnvironmentVariableA("POMAR_TEST_COUNTS", NULL); }
+	if (counts_file) { test_counts = fopen(counts_file, "wb"); SetEnvironmentVariableA("POMAR_TEST_COUNTS", NULL); }
 #else
 	ssize_t n = readlink("/proc/self/exe", exe_dir, sizeof exe_dir - 1);
 	if (n > 0) { exe_dir[n] = 0; char *s = strrchr(exe_dir, '/'); if (s) *s = 0; } else strcpy(exe_dir, ".");
@@ -2384,9 +2647,10 @@ static int find_install(void) {
 static int run_test_paths(Options *opt, int argc, char **argv) {
 	/* one child per path; a child that sends no counts and fails did not build, and its errors are on stderr */
 	u32 passed = 0, failed = 0, broken = 0;
+	TestRuns runs = {0};
 	for (int k = 0; k < opt->ntest_paths; k++) {
 		fflush(stdout); fflush(stderr);
-		char buf[64] = "";
+		Text sent = {0};   /* "passed failed", then with --slowest "ms id" per test */
 		Ended st;
 #ifdef _WIN32
 		/* pomar runs itself for the one path, the counts coming back through a file */
@@ -2401,7 +2665,8 @@ static int run_test_paths(Options *opt, int argc, char **argv) {
 		if (pid == NO_PROC) { fprintf(stderr, "pomar: cannot start %s\n", exe_path); return 1; }
 		wait_proc(pid, &st);
 		u32 n; char *text = read_file(counts, &n);
-		if (text) snprintf(buf, sizeof buf, "%s", text);
+		if (text) text_add_bytes(&sent, text, n);
+		free(text);
 		remove(counts);
 #else
 		int fds[2];
@@ -2410,20 +2675,35 @@ static int run_test_paths(Options *opt, int argc, char **argv) {
 		if (pid < 0) { perror("pomar: fork"); return 1; }
 		if (pid == 0) { close(fds[0]); test_counts = fdopen(fds[1], "w"); opt->file = opt->test_paths[k]; break; }
 		close(fds[1]);
-		ssize_t got = 0, r;
-		while (got < (ssize_t)sizeof buf - 1 && (r = read(fds[0], buf + got, sizeof buf - 1 - (size_t)got)) > 0) got += r;
+		char buf[4096];
+		ssize_t r;
+		while ((r = read(fds[0], buf, sizeof buf)) > 0) text_add_bytes(&sent, buf, (size_t)r);
 		close(fds[0]);
 		wait_proc(pid, &st);
 #endif
 		unsigned p = 0, f = 0;
-		if (sscanf(buf, "%u %u", &p, &f) == 2) { passed += p; failed += f; }
+		if (sscanf(text_str(&sent), "%u %u", &p, &f) == 2) {
+			passed += p; failed += f;
+			char *line = strchr(sent.s, '\n');
+			for (char *nl; line && (nl = strchr(line + 1, '\n')); line = nl) {
+				*nl = 0;
+				if (nl > line + 1 && nl[-1] == '\r') nl[-1] = 0;
+				char *id;
+				double ms = strtod(line + 1, &id);
+				if (*id != ' ') continue;
+				TestRun run = {xstrdup(id + 1), ms, 0};
+				vpush(runs, run);
+			}
+		}
 		else if (st.exited && st.code == 3) printf("skip  %s  (no tests)\n", opt->test_paths[k]);
 		else if (!ended_ok(&st)) { broken++; printf("FAIL  %s  (does not build)\n", opt->test_paths[k]); }
+		free(sent.s);
 	}
 	if (test_counts) return -1;
 	if (opt->list_only) return broken ? 1 : 0;
 	if (broken) printf("%u passed, %u failed, %u did not build\n", passed, failed, broken);
 	else printf("%u passed, %u failed\n", passed, failed);
+	print_slowest(&runs, opt->slowest);
 	return failed || broken ? 1 : 0;
 }
 
@@ -2486,6 +2766,8 @@ static int find_root_file(Options *opt, char *project_name, size_t cap, StrList 
 		if (!real_path(opt->file, real)) snprintf(real, sizeof real, "%s", opt->file);
 		const char *b = strrchr(real, '/');
 		snprintf(project_name, cap, "%s", b && b[1] ? b + 1 : "main");
+		/* a folder module named as . or .. lacks its folder name in the path: resolve it so load_module sees dir/dir.pmr */
+		if (!is_folder_module(opt->file) && is_folder_module(real)) opt->file = xstrdup(real);
 		if (opt->is_test) {
 			find_test_modules(opt->file, test_mods);
 			if (!test_mods->n) { fprintf(stderr, "pomar: no _test.pmr file in %s\n", opt->file); return 1; }
@@ -2503,6 +2785,12 @@ static int find_root_file(Options *opt, char *project_name, size_t cap, StrList 
 			*test_root = opt->file;
 			opt->file = main_file ? main_file : xstrdup(first);
 		} else opt->file = find_main(opt->file, 0);
+	} else {
+		/* a file named directly inside the current folder module (e.g. pomar check lsp.pmr from tools/lsp) */
+		char *dir = dir_of(opt->file), rdir[PATH_MAX], rfile[PATH_MAX];
+		if (!is_folder_module(dir) && real_path(dir, rdir) && is_folder_module(rdir) && real_path(opt->file, rfile))
+			opt->file = xstrdup(rfile);
+		free(dir);
 	}
 	return 0;
 }
@@ -2529,6 +2817,28 @@ static void name_tests(char ***ids_out, char ***names_out) {
 		names[k] = dup ? ids[k] : (char *)str_of(dd->name);
 	}
 	*ids_out = ids; *names_out = names;
+}
+
+/* keeps the tests named in ids (when given) whose id holds part (when given) */
+static void keep_tests(char **ids, char **names, const StrList *only, const char *part) {
+	u32 kept = 0;
+	for (u32 k = 0; k < test_decls.n; k++) {
+		if ((only && !has_id(only->v, only->n, ids[k])) || (part && !strstr(ids[k], part))) continue;
+		test_decls.v[kept] = test_decls.v[k]; ids[kept] = ids[k]; names[kept] = names[k];
+		kept++;
+	}
+	test_decls.n = kept;
+}
+/* --failed with nothing to run: that is no failure */
+static int no_failed_tests(const Options *opt, const char *path) {
+	if (opt->out) {
+		fprintf(stderr, "pomar: --failed has no failed test to build for %s, so -o %s is not written\n", path, opt->out);
+		return 1;
+	}
+	if (opt->run_filter) printf("no failed tests recorded for %s that match --run %s\n", path, opt->run_filter);
+	else printf("no failed tests recorded for %s\n", path);
+	if (test_counts) { TestRuns none = {0}; report_tests(0, 0, &none, 0); }
+	return 0;
 }
 
 /* where the program goes: b->exe, and for --target web the folder and the name of the page; 0, or 1 */
@@ -2980,11 +3290,21 @@ static int run_program(const Options *opt, const Target *cross, Build *b, int ar
 
 int main(int argc, char **argv) {
 	if (find_install()) return 1;
-	if (argc >= 2 && (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version"))) { printf("pomar %s\n", POMAR_VERSION); return 0; }
-	if (argc >= 2 && !strcmp(argv[1], "doctor") && !(argc >= 3 && is_help(argv[2]))) return doctor_main(argv[0]);
+	if (argc >= 2 && (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version"))) {
+		if (argc == 2) { printf("pomar %s\n", POMAR_VERSION); return 0; }
+		usage(argc == 3 && is_help(argv[2]));
+	}
+	if (argc >= 2 && !strcmp(argv[1], "doctor")) {
+		if (argc == 2) return doctor_main(argv[0]);
+		usage(argc == 3 && is_help(argv[2]));
+	}
 	if (argc >= 2 && !strcmp(argv[1], "fmt")) return fmt_main(argc - 2, argv + 2);
 	if (argc >= 2 && !strcmp(argv[1], "api")) return api_main(argc - 2, argv + 2);
+	if (argc >= 2 && !strcmp(argv[1], "audit")) return audit_main(argc - 2, argv + 2);
 	if (argc >= 2 && (is_help(argv[1]) || !strcmp(argv[1], "help") || (argc >= 3 && is_help(argv[2])))) usage(1);
+	if (argc >= 2 && (!strcmp(argv[1], "build") || !strcmp(argv[1], "run") || !strcmp(argv[1], "check") || !strcmp(argv[1], "test"))) {
+		for (int i = 2; i < argc && strcmp(argv[i], "--"); i++) if (is_help(argv[i])) usage(1);
+	}
 	/* pomar test with no path tests the current folder, as pomar fmt formats it */
 	if (argc >= 2 && !strcmp(argv[1], "test") && (argc < 3 || argv[2][0] == '-')) {
 		static char here[] = ".";
@@ -2999,8 +3319,8 @@ int main(int argc, char **argv) {
 	int code = parse_options(argc, argv, &opt);
 	if (code) return code;
 	if (opt.watch) watch_loop(opt.file, argc, argv);
-	if (!opt.is_test && (opt.run_filter || opt.verbose || opt.list_only || opt.timeout_ms != -2)) {
-		fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n");
+	if (!opt.is_test && (opt.run_filter || opt.verbose || opt.list_only || opt.failed_only || opt.slowest || opt.timeout_ms != -2)) {
+		fprintf(stderr, "pomar: --run, --failed, --slowest, -v, --list and --timeout are for pomar test\n");
 		return 2;
 	}
 	if (opt.timeout_ms == -2) opt.timeout_ms = 10000;
@@ -3008,6 +3328,15 @@ int main(int argc, char **argv) {
 	if (opt.ntest_paths > 1) {
 		code = run_test_paths(&opt, argc, argv);
 		if (code >= 0) return code;
+	}
+	/* --failed: nothing recorded for this path, so nothing is built */
+	char test_target[PATH_MAX] = "";
+	StrList failed_before = {0};
+	const char *test_path = opt.file;
+	if (opt.is_test && !real_path(opt.file, test_target)) test_target[0] = 0;
+	if (opt.failed_only && test_target[0]) {
+		load_failed_tests(test_target, &failed_before);
+		if (!failed_before.n) return no_failed_tests(&opt, test_path);
 	}
 
 	test_build = opt.is_test;
@@ -3047,6 +3376,7 @@ int main(int argc, char **argv) {
 	ZONE("pomar", xfmt("%s %s", opt.cmd, opt.file));
 	types_init();
 	char *root_dir = test_root ? xstrdup(test_root) : dir_of(opt.file);
+	int fix_failed = opt.fix && fix_sources(opt.file, root_dir, &test_mods, root_dir);
 	int bad = front_end(opt.file, root_dir, &test_mods, opt.is_test, opt.wasm && !opt.is_check);
 	diag_summary();
 	/* a parse error stops before checking, and a checking error hides warnings: a short list is no all-clear */
@@ -3060,26 +3390,27 @@ int main(int argc, char **argv) {
 	}
 	warn_unasked_flags();
 	if (n_errors) return 1;
-	char **test_ids = NULL, **test_names = NULL;
+	char **test_ids = NULL, **test_names = NULL, **all_ids = NULL;
+	u32 n_all = test_decls.n;
 	if (opt.is_test) {
 		name_tests(&test_ids, &test_names);
+		all_ids = xcalloc(sizeof(char *) * (n_all + 1));
+		memcpy(all_ids, test_ids, sizeof(char *) * n_all);
+		if (opt.failed_only) {
+			keep_tests(test_ids, test_names, &failed_before, NULL);
+			if (!test_decls.n) return no_failed_tests(&opt, test_path);
+		}
 		if (opt.list_only) { for (u32 k = 0; k < test_decls.n; k++) puts(test_ids[k]); return 0; }
 		/* --run: the other tests are not built, so what only they call is pruned too */
-		if (opt.run_filter) {
-			u32 kept = 0;
-			for (u32 k = 0; k < test_decls.n; k++) {
-				if (!strstr(test_ids[k], opt.run_filter)) continue;
-				test_decls.v[kept] = test_decls.v[k]; test_ids[kept] = test_ids[k]; test_names[kept] = test_names[k];
-				kept++;
-			}
-			test_decls.n = kept;
-		}
+		if (opt.run_filter) keep_tests(test_ids, test_names, NULL, opt.run_filter);
+		if (opt.failed_only && !test_decls.n) return no_failed_tests(&opt, test_path);
 	}
 	zone_counts_front();
-	if (opt.run_filter && !test_decls.n && !opt.out && !opt.emit_c) return report_test_counts(0, 0);
+	TestRuns runs = {0};
+	if (opt.run_filter && !test_decls.n && !opt.out && !opt.emit_c) return report_tests(0, 0, &runs, opt.slowest);
 	if (opt.is_check) {
 		if (timing) fprintf(stderr, "pomar: total %.1f ms (%u lines, %u modules)\n", now_ms() - t0, total_lines(), mods.n);
-		return 0;
+		return fix_failed;
 	}
 
 	Build b;
@@ -3123,9 +3454,13 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (opt.is_test) {
-		code = run_tests(b.exe, opt.wasm, cross, test_ids, test_names, test_decls.n, opt.verbose, opt.timeout_ms);
+		code = run_tests(b.exe, opt.wasm, cross, test_ids, test_names, test_decls.n, opt.verbose, opt.timeout_ms, &runs);
 		if (!opt.out) remove_exe(b.exe, b.dsym);
-		return code;
+		if (code) return code;
+		u32 failed = 0;
+		for (u32 k = 0; k < runs.n; k++) failed += runs.v[k].failed;
+		if (test_target[0]) save_failed_tests(test_target, &runs, all_ids, n_all);
+		return report_tests(runs.n - failed, failed, &runs, opt.slowest);
 	}
 	if (opt.is_run) return run_program(&opt, cross, &b, argc, argv);
 	return 0;

@@ -290,7 +290,7 @@ fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mu
     let area = frame.area
     fill(mut frame, area, Style().bg(BACKDROP))
     if (area.w < 30) or (area.h < 10) {
-        tui::put(mut frame, 1, 0, "logs: too small", style = Style().fg(DIM).bg(BACKDROP))
+        let _ = tui::put(mut frame, 1, 0, "logs: too small", style = Style().fg(DIM).bg(BACKDROP))
         return false
     }
     header(mut allocator, mut frame, app)
@@ -318,7 +318,7 @@ fn draw(session: *mut mem::Allocator, allocator: *mut mem::Allocator, frame: *mu
         "q",
         "quit",
     ]
-    help(
+    let _ = help(
         mut frame,
         Rect(x = 4, y = area.h - 1, w = area.w - 8, h = 1),
         keys,
@@ -556,7 +556,7 @@ fn flow(session: *mut mem::Allocator, app: *mut App, time: f64, dt: f64) {
         set stream.rate_since = time
         set stream.rate_lines = 0
         if stream.errors.len() >= BUCKETS {
-            mut stream.errors.remove_at(0)
+            let _ = mut stream.errors.remove_at(0)
         }
         // never grows: one went out above when it was full
         let _ = mut stream.errors.try_push(f64(stream.bucket))
@@ -576,7 +576,7 @@ fn refilter(session: *mut mem::Allocator, app: *mut App) {
         set view.cursor  = none
     }
     let was_done = app.filter.done
-    mut app.filter.update(mut session, source(&app.log), view.query.as_str())
+    let _ = mut app.filter.update(mut session, source(&app.log), view.query.as_str())
     if app.filter.done and not was_done and (view.took_ms == none) {
         set view.took_ms = some((os::now() - view.started) * 1000.0)
     }
@@ -632,7 +632,7 @@ fn navigate(frame: *mut Frame, app: *mut App, rows: int, dt: f64) {
             set view.top_target = cursor - rows + 1
         }
         set view.top_target = clamp(view.top_target, 0, max(count - rows, 0))
-        step(&mut view.top, f64(view.top_target), dt, freq = 22.0)
+        let _ = step(&mut view.top, f64(view.top_target), dt, freq = 22.0)
     } else {
         set view.top_target = max(count - rows, 0)
         snap(&mut view.top, f64(view.top_target))
@@ -644,11 +644,11 @@ fn header(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
     let width = frame.area.w
     let back  = Style().bg(BACKDROP)
     let after = tui::put(mut frame, 4, 1, "tui-web", style = back.fg(SNOW).bold())
-    tui::put(mut frame, after + 2, 1, "production", style = back.fg(DIM))
+    let _ = tui::put(mut frame, after + 2, 1, "production", style = back.fg(DIM))
     let stream = app.stream
     let live   = if stream.paused then "Paused" else if stream.flood then "Flood" else "Live"
     let glow   = if stream.paused then 0.5      else 0.725 + (0.275 * cos(frame.time * 5.7))
-    tui::put(
+    let _ = tui::put(
         mut frame,
         width - 4 - str_width(live),
         1,
@@ -656,7 +656,7 @@ fn header(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
         style = back.fg(tui::blend(BACKDROP, if stream.flood then CAUTION else SNOW, glow)),
     )
     let speed = fmt(mut allocator, "${commas(mut allocator, stream.rate)} lines/s")
-    tui::put(mut frame, width - 7 - str_width(live) - str_width(speed), 1, speed, style = back.fg(DIM))
+    let _ = tui::put(mut frame, width - 7 - str_width(live) - str_width(speed), 1, speed, style = back.fg(DIM))
 
     let log = app.log
     let mut x = 4
@@ -682,7 +682,7 @@ fn header(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
     let room = width - 4 - x - 10
     if room >= 10 {
         let spark_w = min(room, BUCKETS)
-        tui::put(mut frame, width - 4 - spark_w - 10, 2, "errors/s ", style = back.fg(DIM))
+        let _ = tui::put(mut frame, width - 4 - spark_w - 10, 2, "errors/s ", style = back.fg(DIM))
         sparkline(
             mut frame,
             Rect(x = width - 4 - spark_w, y = 2, w = spark_w, h = 1),
@@ -704,7 +704,7 @@ fn filter_strip(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App
     } else {
         fmt(mut allocator, "${commas(mut allocator, total)} lines")
     }
-    tui::put(
+    let _ = tui::put(
         mut frame,
         width - 4 - str_width(tally),
         4,
@@ -714,13 +714,13 @@ fn filter_strip(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App
     let field = Rect(x = 4, y = 4, w = width - 12 - str_width(tally), h = 1)
     // the field takes keys only while typing, so the other keys work on the lines
     if app.view.typing {
-        tui::put(mut frame, 2, 4, "▎", style = raised.fg(ACCENT))
+        let _ = tui::put(mut frame, 2, 4, "▎", style = raised.fg(ACCENT))
         name_next(mut frame, "filter")
-        input(mut frame, mut allocator, field, &mut app.view.query)
+        let _ = input(mut frame, mut allocator, field, &mut app.view.query)
     } else if app.view.query.len() > 0 {
-        tui::put(mut frame, field.x, 4, app.view.query.as_str(), style = raised.fg(SNOW))
+        let _ = tui::put(mut frame, field.x, 4, app.view.query.as_str(), style = raised.fg(SNOW))
     } else {
-        tui::put(mut frame, field.x, 4, "/ to filter logs", style = raised.fg(DIM))
+        let _ = tui::put(mut frame, field.x, 4, "/ to filter logs", style = raised.fg(DIM))
     }
 
     let back = Style().bg(BACKDROP)
@@ -739,18 +739,18 @@ fn filter_strip(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App
     } else {
         fmt(mut allocator, "filtering ${(app.filter.scanned * 100) / max(total, 1)}%")
     }
-    tui::put(mut frame, width - 4 - str_width(cost), 5, cost, style = back.fg(FAINT))
+    let _ = tui::put(mut frame, width - 4 - str_width(cost), 5, cost, style = back.fg(FAINT))
 }
 
 // The matches that fit, from the first row shown down, the selected one raised with a bar at its left; each field
 // in its color, and the query's matches bright.
 fn lines(frame: *mut Frame, app: *App, r: Rect) {
     let back = Style().bg(BACKDROP)
-    tui::put(mut frame, r.x + 2, r.y, "Time         Level Code Request", style = back.fg(FAINT))
+    let _ = tui::put(mut frame, r.x + 2, r.y, "Time         Level Code Request", style = back.fg(FAINT))
     let count = app.filter.count
     if count == 0 {
         let note = if app.filter.done then "No lines match." else "Looking…"
-        tui::put(mut frame, r.x + 2, r.y + 2, note, style = back.fg(DIM))
+        let _ = tui::put(mut frame, r.x + 2, r.y + 2, note, style = back.fg(DIM))
         return
     }
     let rows     = r.h - 1
@@ -766,7 +766,7 @@ fn lines(frame: *mut Frame, app: *App, r: Rect) {
         let base         = if selected_row then Style().bg(RAISED) else back
         if selected_row {
             fill(mut frame, Rect(x = r.x, y = y, w = r.w, h = 1), base)
-            tui::put(mut frame, r.x, y, "▎", style = base.fg(ACCENT))
+            let _ = tui::put(mut frame, r.x, y, "▎", style = base.fg(ACCENT))
         }
         let status = parse_int(line.slice(STATUS_AT, STATUS_AT + 3)) orelse 0
         let level  = app.log.levels[at]
@@ -798,7 +798,7 @@ fn lines(frame: *mut Frame, app: *App, r: Rect) {
 // the bytes from..end of line at that column of the row, cut to the row
 fn field(frame: *mut Frame, x: int, y: int, w: int, line: Str, from: int, end: int, style: Style) {
     if from >= w then return
-    draw_matches(mut frame, Rect(x = x + from, y = y, w = w - from, h = 1), line.slice(from, end), "", style = style)
+    let _ = draw_matches(mut frame, Rect(x = x + from, y = y, w = w - from, h = 1), line.slice(from, end), "", style = style)
 }
 
 // the query's matches in line laid over its row, found in the whole line as the filter does, so a match that spans
@@ -811,7 +811,7 @@ fn matches(frame: *mut Frame, x: int, y: int, w: int, line: Str, query: Str) {
         let start = find_match(line, query, from = from) orelse break
         if start >= w then break
         let end = start + query.len()
-        draw_matches(
+        let _ = draw_matches(
             mut frame,
             Rect(x = x + start, y = y, w = w - start, h = 1),
             line.slice(start, end),
@@ -835,8 +835,8 @@ fn detail(frame: *mut Frame, app: *mut App, r: Rect) {
     }
     let fresh = 0.35 + (0.65 * ease_out_cubic(min(1.0, (frame.time - app.view.changed) / 0.18)))
     let line  = app.log.lines[at]
-    tui::put(mut frame, r.x, r.y, "Selected", style = back.fg(DIM))
-    text(
+    let _ = tui::put(mut frame, r.x, r.y, "Selected", style = back.fg(DIM))
+    let _ = text(
         mut frame,
         Rect(x = r.x, y = r.y + 2, w = r.w, h = 2),
         line.slice(REST_AT, line.len()),
@@ -845,9 +845,9 @@ fn detail(frame: *mut Frame, app: *mut App, r: Rect) {
     )
     let trace = trace_of(app.log.levels[at], line)
     for i, step in trace {
-        tui::put(mut frame, r.x + 2, r.y + 4 + i, step, style = back.fg(tui::blend(BACKDROP, GREY, fresh)))
+        let _ = tui::put(mut frame, r.x + 2, r.y + 4 + i, step, style = back.fg(tui::blend(BACKDROP, GREY, fresh)))
     }
-    tui::put(mut frame, r.x, r.y + 8, line.slice(0, REST_AT), style = back.fg(tui::blend(BACKDROP, DIM, fresh)))
+    let _ = tui::put(mut frame, r.x, r.y + 8, line.slice(0, REST_AT), style = back.fg(tui::blend(BACKDROP, DIM, fresh)))
 }
 
 // Where an error was thrown: a 500's own trace, or the upstream call for the other errors; nothing for the rest.

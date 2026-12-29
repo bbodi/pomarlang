@@ -302,7 +302,8 @@ static void traps_write(RtDeath *d, RtPending *batch, int n, RtMemory *b, u8 *lo
 	}
 	MEMORY_UNLOCK();
 }
-static void memory_die(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) {
+/* Every recorded pointer into the dying span becomes a trap, and the records of places in it are forgotten. */
+static void memory_trap_pointers(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) {
 	memory_debug_ensure();
 	uintptr_t sp = memory_death_sp ? memory_death_sp : (uintptr_t)&b;
 	/* every bucket the span overlaps, each once: a span past the table wraps onto buckets already seen */
@@ -341,7 +342,6 @@ static void memory_die(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) 
 		if (pending) traps_write(&d, batch, pending, b, lo, file, line);
 		pool_unlock(pool);
 	}
-	if (hi > lo) memset(lo, 0xDD, (size_t)(hi - lo));
 }
 /* Rehash moved entries in place: poison surviving pointers into the live span (except skip_place, e.g. m->vals)
  * without overwriting the span's own bytes. */
@@ -462,12 +462,8 @@ static int memory_fault(uintptr_t address, uintptr_t pc, uintptr_t sp, uintptr_t
 static void memory_thread_begin(int slot, uintptr_t stack_top) { (void)slot; (void)stack_top; }
 static void memory_thread_end(void) {}
 void rt_record_pointer_store(void *place, const void *value, const char *file, i64 line) { (void)value; (void)place; (void)file; (void)line; }
-static void memory_die(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) { (void)b; (void)file; (void)line;
-#ifdef PMR_RELEASE
-	if (hi > lo) memset(lo, 0, (size_t)(hi - lo));
-#else
-	if (hi > lo) memset(lo, 0xDD, (size_t)(hi - lo));
-#endif
+static void memory_trap_pointers(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) {
+	(void)b; (void)lo; (void)hi; (void)file; (void)line;
 }
 static void memory_poison_targets(u8 *lo, u8 *hi, uintptr_t skip_place, const char *cause, const char *file, i64 line) {
 	(void)lo; (void)hi; (void)skip_place; (void)cause; (void)file; (void)line;
@@ -477,3 +473,14 @@ static int memory_fault(uintptr_t address, uintptr_t pc, uintptr_t sp, uintptr_t
 	(void)address; (void)pc; (void)sp; (void)fp; (void)context; (void)in_signal; return 0;
 }
 #endif
+static void memory_fill_dead(u8 *lo, u8 *hi) {
+#ifdef PMR_RELEASE
+	if (hi > lo) memset(lo, 0, (size_t)(hi - lo));
+#else
+	if (hi > lo) memset(lo, 0xDD, (size_t)(hi - lo));
+#endif
+}
+static void memory_die(RtMemory *b, u8 *lo, u8 *hi, const char *file, i64 line) {
+	memory_trap_pointers(b, lo, hi, file, line);
+	memory_fill_dead(lo, hi);
+}

@@ -52,7 +52,7 @@ let PAUSE_STEP  = 0.005
 // the readers trim it
 let VERSION_RAW = Str.from_bytes(#embed("../../VERSION"))
 
-let USAGE = "usage: pomar-lsp [--std dir]   a language server for pomarlang on stdin and stdout, for an editor to start\n       pomar-lsp --version      print the version\n"
+let USAGE = "usage: pomar-lsp [--std dir]   a language server for pomarlang on stdin and stdout, for an editor to start\n       pomar-lsp --version      print the version\n       pomar-lsp --help         print this help\n"
 
 // What has been read from stdin and not yet used: buf[start..end].
 struct Reader { buf: Array[u8], start: int, end: int }
@@ -151,8 +151,8 @@ struct Reader { buf: Array[u8], start: int, end: int }
         mut test_arena.free_all()
         mut subprocess_errors_arena.free_all()
     }
-    os::close(own input)
-    os::close(own output)
+    let _ = os::close(own input)
+    let _ = os::close(own output)
     os::exit(if server.exit and not server.shutdown then 1 else 0)   // an exit with no shutdown before it is 1
 }
 

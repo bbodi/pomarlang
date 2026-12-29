@@ -977,8 +977,14 @@ static tyg_addr gen_place(u32 n) {
 		}
 		tyg_val idx = gen_value(NB(n)).val;
 		if (scalar_of(node_type[NB(n)]) != TYG_I64 && !(node_cfl[NB(n)] & C_CONV)) idx = num_convert(idx, node_type[NB(n)], TYPE_INT);
+		TypeId st = unchecked_slice_inner(bt);
+		if (st != NONE) {
+			const tyg_type *rec = tgtype(bt);
+			h = tyg_at_field(tyg_at_type(h, rec), rec, 0);
+		}
 		tyg_val ptr = tyg_load(proc, TYG_PTR, hdr_word(h, 0));
-		if (!index_in_bounds(NA(n), NB(n), bt)) bounds(idx, tyg_load(proc, TYG_I64, hdr_word(h, 8)), NT(n));
+		if ((st == NONE || !build_release) && !index_in_bounds(NA(n), NB(n), bt))
+			bounds(idx, tyg_load(proc, TYG_I64, hdr_word(h, 8)), NT(n));
 		u32 es = tsize(node_type[n]);
 		tyg_val off = es == 1 ? idx : tyg_bin(proc, TYG_MUL, idx, int_const(es));
 		return tag_elem(tyg_at_val(tyg_ptr_add(proc, ptr, off), 0), node_type[n]);

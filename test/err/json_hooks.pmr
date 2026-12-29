@@ -2,15 +2,21 @@ import "std/json"
 
 struct Bad { x: int }
 error Other
-pub #impl(json::from_json) fn read_bad(v: *json::Value) -> Bad | Other { return Bad(x = 1) }   // error: signature mismatch for #impl(json::from_json)
+pub #impl(json::from_json) fn read_bad(r: *mut json::Reader) -> Bad | Other { return Bad(x = 1) }   // error: signature mismatch for #impl(json::from_json)
 
 struct NoInput {}
-pub #impl(json::from_json) fn read_noinput() -> NoInput | json::Mismatch { return NoInput() }   // error: signature mismatch for #impl(json::from_json)
+pub #impl(json::from_json) fn read_noinput() -> NoInput | json::JsonError { return NoInput() }   // error: signature mismatch for #impl(json::from_json)
 
+// the hook reads from a Reader: one that takes a Value tree is not it
 struct OldHook { x: int }
-pub #impl(json::from_json) fn read_optional(out: *mut OldHook, v: *json::Value) -> ?json::Mismatch {   // error: signature mismatch for #impl(json::from_json)
-    set out.x = 1
-    return none
+pub #impl(json::from_json) fn read_old(value: *json::Value, allocator: *mut mem::Allocator) -> OldHook | json::Mismatch {   // error: signature mismatch for #impl(json::from_json): parameter r expects *mut Reader, found *Value
+    return OldHook(x = 1)
+}
+
+// reading can find text that is not JSON, so the result holds both errors
+struct OneError { x: int }
+pub #impl(json::from_json) fn read_one(r: *mut json::Reader, allocator: *mut mem::Allocator) -> OneError | json::Mismatch {   // error: signature mismatch for #impl(json::from_json): expected result
+    return OneError(x = 1)
 }
 
 struct PointerField { ptrs: Array[*int] }

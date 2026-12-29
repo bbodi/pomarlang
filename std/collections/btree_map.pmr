@@ -1,0 +1,502 @@
+import "std/json"
+
+// The fewest entries in a node other than the root. A node splits when it is full, at twice that and one more.
+let BTREE_MIN      = 5
+let BTREE_MAX      = BTREE_MIN * 2 + 1
+let BTREE_CHILDREN = BTREE_MAX + 1
+
+// Deeper than any tree can get: every level holds at least BTREE_MIN + 1 times the nodes of the one above.
+let BTREE_MAX_DEPTH = 32
+
+// A map that keeps its entries sorted by key: a B-tree whose nodes live in one Array and name each other by index.
+// Keys are ordered by <, so K is a number, Str, or a type with a pub op::cmp. Two keys are the same if neither is less.
+// The order must be total, so a float key must not be NaN.
+// No choice of keys makes an operation slower than O(log n), so it is safe for keys that come from outside.
+pub struct BTreeMap[plain K, plain V] {
+    nodes:      Array[BTreeNode[K, V]],
+    root:       ?int,
+    first_free: ?int,   // the unused nodes, linked through next_free
+    count:      int,
+}
+
+// Entry i of an inner node sits between the subtrees children[i] and children[i + 1].
+struct BTreeNode[K, V] {
+    count:     int,   // the entries in use; what follows them is stale
+    leaf:      bool,
+    keys:      [BTREE_MAX]K,
+    values:    [BTREE_MAX]V,
+    children:  [BTREE_CHILDREN]int,
+    next_free: ?int,
+}
+
+// Where a key is in a node, or where it would go: before the entry at position.
+struct BTreeSpot { position: int, found: bool }
+
+// An entry of the tree, by node and position.
+struct BTreePlace { node: int, position: int }
+
+// An empty map. It allocates nothing until the first put.
+pub fn BTreeMap.empty[K, V]() -> BTreeMap[K, V] {
+    return BTreeMap(nodes = [], root = none, first_free = none, count = 0)
+}
+
+// The number of entries.
+pub fn len[K, V](map: *BTreeMap[K, V]) -> int { return map.count }
+
+// Whether the map has no entries.
+pub fn is_empty[K, V](map: *BTreeMap[K, V]) -> bool { return map.count == 0 }
+
+// Stores value under key, whether key is new or not. Use fetch_put to get the value it replaced.
+// cost: O(log n) comparisons; a new key may add nodes, which grows the map's one buffer through allocator
+pub fn put[K, V](map: *mut BTreeMap[K, V], allocator: *mut mem::Allocator, key: K, value: V) {
+    let _ = mut map.fetch_put(mut allocator, key, value)
+}
+
+// Stores value under key and returns the value it replaced, or none if key was new.
+// cost: O(log n) comparisons; a new key may add nodes, which grows the map's one buffer through allocator
+pub fn fetch_put[K, V](map: *mut BTreeMap[K, V], allocator: *mut mem::Allocator, key: K, value: V) -> ?V {
+    if let mut present = mut map.get_ptr(key) {
+        let old      = *present
+        set *present = value
+        return some(old)
+    }
+    let mut index = root_with_room(mut map, mut allocator, key, value)
+    // every node on the way down has room, so a split never has to go back up
+    while not map.nodes[index].leaf {
+        let mut position = map.nodes[index].search(key).position
+        if map.nodes[map.nodes[index].children[position]].count == BTREE_MAX {
+            split_child(mut map, mut allocator, index, position)
+            if map.nodes[index].keys[position] < key {
+                set position += 1
+            }
+        }
+        set index = map.nodes[index].children[position]
+    }
+    let position = map.nodes[index].search(key).position
+    insert_entry(&mut map.nodes[index], position, key, value)
+    set map.count += 1
+    return none
+}
+
+// The root, made or split so that it is not full. key and value only fill the unused entries of a first node.
+fn root_with_room[K, V](map: *mut BTreeMap[K, V], allocator: *mut mem::Allocator, key: K, value: V) -> int {
+    let root = map.root orelse {
+        let first = add_node(mut map, mut allocator, BTreeNode(
+            count     = 0,
+            leaf      = true,
+            keys      = [BTREE_MAX]K(fill = key),
+            values    = [BTREE_MAX]V(fill = value),
+            children  = [BTREE_CHILDREN]int(fill = 0),
+            next_free = none,
+        ))
+        set map.root = first
+        return first
+    }
+    if map.nodes[root].count < BTREE_MAX then return root
+    let mut above = map.nodes[root]
+    set above.count       = 0
+    set above.leaf        = false
+    set above.children[0] = root
+    let new_root          = add_node(mut map, mut allocator, above)
+    set map.root          = new_root
+    split_child(mut map, mut allocator, new_root, 0)
+    return new_root
+}
+
+// Moves the upper half of a full child into a new node after it, and its middle entry up into the parent, which has room.
+fn split_child[K, V](map: *mut BTreeMap[K, V], allocator: *mut mem::Allocator, parent: int, position: int) {
+    let left       = map.nodes[parent].children[position]
+    let right_node = {
+        let mut half = map.nodes[left]
+        for i in 0..BTREE_MIN {
+            set half.keys[i]   = half.keys[BTREE_MIN + 1 + i]
+            set half.values[i] = half.values[BTREE_MIN + 1 + i]
+        }
+        for i in 0..=BTREE_MIN { set half.children[i] = half.children[BTREE_MIN + 1 + i] }
+        set half.count = BTREE_MIN
+        half
+    }
+    let right                 = add_node(mut map, mut allocator, right_node)
+    set map.nodes[left].count = BTREE_MIN
+    let middle_key            = map.nodes[left].keys[BTREE_MIN]
+    let middle_value          = map.nodes[left].values[BTREE_MIN]
+    let mut above = &mut map.nodes[parent]
+    insert_child(mut above, position + 1, right)
+    insert_entry(mut above, position, middle_key, middle_value)
+}
+
+// Stores node in an unused place, or in a new one, and returns its index.
+fn add_node[K, V](map: *mut BTreeMap[K, V], allocator: *mut mem::Allocator, node: BTreeNode[K, V]) -> int {
+    if let index = map.first_free {
+        set map.first_free   = map.nodes[index].next_free
+        set map.nodes[index] = node
+        return index
+    }
+    mut map.nodes.push(mut allocator, node)
+    return map.nodes.len() - 1
+}
+
+fn release_node[K, V](map: *mut BTreeMap[K, V], index: int) {
+    set map.nodes[index].next_free = map.first_free
+    set map.first_free             = index
+}
+
+fn insert_entry[K, V](node: *mut BTreeNode[K, V], position: int, key: K, value: V) {
+    let mut i = node.count
+    while i > position {
+        set node.keys[i]   = node.keys[i - 1]
+        set node.values[i] = node.values[i - 1]
+        set i -= 1
+    }
+    set node.keys[position]   = key
+    set node.values[position] = value
+    set node.count += 1
+}
+
+// Call it before the insert_entry it belongs to: it reads the count without the new entry.
+fn insert_child[K, V](node: *mut BTreeNode[K, V], position: int, child: int) {
+    let mut i = node.count + 1
+    while i > position {
+        set node.children[i] = node.children[i - 1]
+        set i -= 1
+    }
+    set node.children[position] = child
+}
+
+fn remove_entry[K, V](node: *mut BTreeNode[K, V], position: int) {
+    for i in position + 1..node.count {
+        set node.keys[i - 1]   = node.keys[i]
+        set node.values[i - 1] = node.values[i]
+    }
+    set node.count -= 1
+}
+
+// Call it before the remove_entry it belongs to: it reads the count with the old entry.
+fn remove_child[K, V](node: *mut BTreeNode[K, V], position: int) {
+    for i in position + 1..=node.count { set node.children[i - 1] = node.children[i] }
+}
+
+// A binary search for the first entry whose key is not less than key.
+fn search[K, V](node: *BTreeNode[K, V], key: K) -> BTreeSpot {
+    let mut low  = 0
+    let mut high = node.count
+    while low < high {
+        let middle = (low + high) / 2
+        if node.keys[middle] < key {
+            set low = middle + 1
+        } else {
+            set high = middle
+        }
+    }
+    return BTreeSpot(position = low, found = (low < node.count) and not (key < node.keys[low]))
+}
+
+fn find_place[K, V](map: *BTreeMap[K, V], key: K) -> ?BTreePlace {
+    let mut index = map.root orelse return none
+    loop {
+        let node = &map.nodes[index]
+        let spot = node.search(key)
+        if spot.found then return BTreePlace(node = index, position = spot.position)
+        if node.leaf then return none
+        set index = node.children[spot.position]
+    }
+}
+
+// A copy of the value under key, or none if key is not there.
+// cost: O(log n) comparisons
+pub fn get[K, V](map: *BTreeMap[K, V], key: K) -> ?V {
+    let place = find_place(map, key) orelse return
+    return some(map.nodes[place.node].values[place.position])
+}
+
+// A writable pointer to the value under key, or none if key is not there. It is good until the next put or remove.
+// cost: O(log n) comparisons
+pub fn get_ptr[K, V](map: *mut BTreeMap[K, V], key: K) -> ?*mut V {
+    let place = find_place(map, key) orelse return none
+    return &mut map.nodes[place.node].values[place.position]
+}
+
+// Whether key is in the map.
+// cost: O(log n) comparisons
+pub fn has[K, V](map: *BTreeMap[K, V], key: K) -> bool { return find_place(map, key) != none }
+
+// The least key, or none if the map is empty.
+// cost: O(log n)
+pub fn min_key[K, V](map: *BTreeMap[K, V]) -> ?K {
+    let root  = map.root orelse return none
+    let place = first_place(map, root)
+    return some(map.nodes[place.node].keys[place.position])
+}
+
+// The greatest key, or none if the map is empty.
+// cost: O(log n)
+pub fn max_key[K, V](map: *BTreeMap[K, V]) -> ?K {
+    let root  = map.root orelse return none
+    let place = last_place(map, root)
+    return some(map.nodes[place.node].keys[place.position])
+}
+
+// The entry with the least key in the subtree at top.
+fn first_place[K, V](map: *BTreeMap[K, V], top: int) -> BTreePlace {
+    let mut index = top
+    while not map.nodes[index].leaf { set index = map.nodes[index].children[0] }
+    return BTreePlace(node = index, position = 0)
+}
+
+// The entry with the greatest key in the subtree at top.
+fn last_place[K, V](map: *BTreeMap[K, V], top: int) -> BTreePlace {
+    let mut index = top
+    while not map.nodes[index].leaf { set index = map.nodes[index].children[map.nodes[index].count] }
+    return BTreePlace(node = index, position = map.nodes[index].count - 1)
+}
+
+// Takes key out of the map and returns its value, or none if key was not there.
+// A node this empties is reused by a later put. The buffer keeps its size.
+// cost: O(log n) comparisons, no allocation
+pub fn remove[K, V](map: *mut BTreeMap[K, V], key: K) -> ?V {
+    let root    = map.root     orelse return none
+    let removed = map.get(key) orelse return none
+    erase(mut map, root, key)
+    set map.count -= 1
+    if map.nodes[root].count == 0 {
+        set map.root = if map.nodes[root].leaf then none else some(map.nodes[root].children[0])
+        release_node(mut map, root)
+    }
+    return some(removed)
+}
+
+// Removes key, which is in the tree. Every node it goes down to has an entry to spare, so a merge never has to go back up.
+fn erase[K, V](map: *mut BTreeMap[K, V], root: int, key: K) {
+    let mut index  = root
+    let mut target = key
+    loop {
+        let spot = map.nodes[index].search(target)
+        if map.nodes[index].leaf {
+            remove_entry(&mut map.nodes[index], spot.position)
+            return
+        }
+        if not spot.found {
+            set index = child_to_spare(mut map, index, spot.position)
+            continue
+        }
+        // an inner entry is overwritten by its neighbour in the order, which is then the one to remove
+        let left  = map.nodes[index].children[spot.position]
+        let right = map.nodes[index].children[spot.position + 1]
+        if map.nodes[left].count > BTREE_MIN {
+            set target = move_entry(mut map, last_place(map, left), index, spot.position)
+            set index  = left
+        } else if map.nodes[right].count > BTREE_MIN {
+            set target = move_entry(mut map, first_place(map, right), index, spot.position)
+            set index  = right
+        } else {
+            merge_children(mut map, index, spot.position)
+            set index = left
+        }
+    }
+}
+
+// Copies the entry at from over the one at position of node, and returns its key.
+fn move_entry[K, V](map: *mut BTreeMap[K, V], from: BTreePlace, node: int, position: int) -> K {
+    let key                              = map.nodes[from.node].keys[from.position]
+    set map.nodes[node].keys[position]   = key
+    set map.nodes[node].values[position] = map.nodes[from.node].values[from.position]
+    return key
+}
+
+// The child at position, after giving it more than BTREE_MIN entries: one from a sibling, or all of a sibling's.
+fn child_to_spare[K, V](map: *mut BTreeMap[K, V], parent: int, position: int) -> int {
+    let child = map.nodes[parent].children[position]
+    let count = map.nodes[parent].count
+    if map.nodes[child].count > BTREE_MIN then return child
+    if (position > 0) and map.nodes[map.nodes[parent].children[position - 1]].count > BTREE_MIN {
+        borrow_from_left(mut map, parent, position)
+        return child
+    }
+    if (position < count) and map.nodes[map.nodes[parent].children[position + 1]].count > BTREE_MIN {
+        borrow_from_right(mut map, parent, position)
+        return child
+    }
+    let left = if position < count then position else position - 1
+    merge_children(mut map, parent, left)
+    return map.nodes[parent].children[left]
+}
+
+// Moves the last entry of the sibling before the child up into the parent, and the parent's entry down into the child.
+fn borrow_from_left[K, V](map: *mut BTreeMap[K, V], parent: int, position: int) {
+    let mut above   = &mut map.nodes[parent]
+    let mut sibling = &mut map.nodes[above.children[position - 1]]
+    let mut child   = &mut map.nodes[above.children[position]]
+    let last = sibling.count - 1
+    insert_child(mut child, 0, sibling.children[last + 1])
+    insert_entry(mut child, 0, above.keys[position - 1], above.values[position - 1])
+    set above.keys[position - 1]   = sibling.keys[last]
+    set above.values[position - 1] = sibling.values[last]
+    set sibling.count              = last
+}
+
+// Moves the first entry of the sibling after the child up into the parent, and the parent's entry down into the child.
+fn borrow_from_right[K, V](map: *mut BTreeMap[K, V], parent: int, position: int) {
+    let mut above   = &mut map.nodes[parent]
+    let mut child   = &mut map.nodes[above.children[position]]
+    let mut sibling = &mut map.nodes[above.children[position + 1]]
+    insert_child(mut child, child.count + 1, sibling.children[0])
+    insert_entry(mut child, child.count, above.keys[position], above.values[position])
+    set above.keys[position]   = sibling.keys[0]
+    set above.values[position] = sibling.values[0]
+    remove_child(mut sibling, 0)
+    remove_entry(mut sibling, 0)
+}
+
+// Joins the children on both sides of the parent's entry at position, with that entry between them, into the left one.
+// Both hold BTREE_MIN entries, so the result is exactly full.
+fn merge_children[K, V](map: *mut BTreeMap[K, V], parent: int, position: int) {
+    let right = map.nodes[parent].children[position + 1]
+    let mut above = &mut map.nodes[parent]
+    let mut left  = &mut map.nodes[above.children[position]]
+    let from = &map.nodes[right]
+    insert_entry(mut left, left.count, above.keys[position], above.values[position])
+    let start = left.count
+    for i in 0..from.count {
+        set left.keys[start + i]   = from.keys[i]
+        set left.values[start + i] = from.values[i]
+    }
+    for i in 0..=from.count { set left.children[start + i] = from.children[i] }
+    set left.count = start + from.count
+    remove_child(mut above, position + 1)
+    remove_entry(mut above, position)
+    release_node(mut map, right)
+}
+
+// Removes every entry. The buffer stays for later puts.
+// cost: O(1)
+pub fn clear[K, V](map: *mut BTreeMap[K, V]) {
+    mut map.nodes.clear()
+    set map.root       = none
+    set map.first_free = none
+    set map.count      = 0
+}
+
+// Gives the map's buffer back to allocator, which must be the one it grew through.
+// cost: one free, however many entries there are
+pub fn free[K, V](map: BTreeMap[K, V], allocator: *mut mem::Allocator) { map.nodes.free(mut allocator) }
+
+// An in-order walk over the tree: the nodes from the root to the entry that comes next.
+struct BTreeWalk {
+    path:  [BTREE_MAX_DEPTH]BTreePlace,   // position is the entry of the node that comes next
+    depth: int,
+}
+
+fn BTreeWalk.start[K, V](map: *BTreeMap[K, V]) -> BTreeWalk {
+    let mut walk = BTreeWalk(path = [BTREE_MAX_DEPTH]BTreePlace(fill = BTreePlace(node = 0, position = 0)), depth = 0)
+    if let root = map.root {
+        go_down(&mut walk, map, root)
+    }
+    return walk
+}
+
+// Adds the way from top to the first entry below it.
+fn go_down[K, V](walk: *mut BTreeWalk, map: *BTreeMap[K, V], top: int) {
+    let mut index = top
+    loop {
+        set walk.path[walk.depth] = BTreePlace(node = index, position = 0)
+        set walk.depth += 1
+        if map.nodes[index].leaf then return
+        set index = map.nodes[index].children[0]
+    }
+}
+
+// The next entry in key order, or none after the last.
+fn next[K, V](walk: *mut BTreeWalk, map: *BTreeMap[K, V]) -> ?BTreePlace {
+    while walk.depth > 0 {
+        let place = walk.path[walk.depth - 1]
+        let node  = &map.nodes[place.node]
+        if place.position == node.count {
+            set walk.depth -= 1
+            continue
+        }
+        set walk.path[walk.depth - 1].position += 1
+        if not node.leaf {
+            go_down(mut walk, map, node.children[place.position + 1])
+        }
+        return place
+    }
+    return none
+}
+
+// Calls body with each key and a copy of its value, in ascending key order. The loop must not put or remove.
+// cost: O(n), no allocation
+pub #impl(op::each) fn visit[K, V](map: *BTreeMap[K, V], body: #block(key: K, value: V)) {
+    let mut walk = BTreeWalk.start(map)
+    loop {
+        let place = mut walk.next(map) orelse break
+        body(map.nodes[place.node].keys[place.position], map.nodes[place.node].values[place.position])
+    }
+}
+
+// Calls body with each key and a writable pointer to its value, in ascending key order: for key, mut value in &mut map.
+// The loop must not put or remove.
+// cost: O(n), no allocation
+pub #impl(op::each_mut) fn visit_mut[K, V](map: *mut BTreeMap[K, V], body: #block(key: K, value: *mut V)) {
+    let mut walk = BTreeWalk.start(map)
+    loop {
+        let place = mut walk.next(map) orelse break
+        body(map.nodes[place.node].keys[place.position], &mut map.nodes[place.node].values[place.position])
+    }
+}
+
+// Cursors over the keys and over the values, both in ascending key order (see std/iterator).
+pub struct BTreeKeys[K, V]   { map: *BTreeMap[K, V] }
+pub struct BTreeValues[K, V] { map: *BTreeMap[K, V] }
+
+// Calls body with each key, in ascending order.
+pub #impl(op::each) fn visit[K, V](cursor: *BTreeKeys[K, V], body: #block(key: K)) {
+    for key, _ in cursor.map { body(key) }
+}
+
+// Calls body with a copy of each value, in ascending key order.
+pub #impl(op::each) fn visit[K, V](cursor: *BTreeValues[K, V], body: #block(value: V)) {
+    for _, value in cursor.map { body(value) }
+}
+
+// The keys as an iterator, in ascending order.
+pub fn keys[K, V](map: *BTreeMap[K, V]) -> iterator::Iter[BTreeKeys[K, V], K] {
+    return iterator::Iter.from(BTreeKeys(map = map))
+}
+
+// The values as an iterator, in ascending key order.
+pub fn values[K, V](map: *BTreeMap[K, V]) -> iterator::Iter[BTreeValues[K, V], V] {
+    return iterator::Iter.from(BTreeValues(map = map))
+}
+
+// Prints the entries as Map prints its own, in ascending key order: {"a": 1, "b": 2}.
+// After the first 16 it prints how many more there are.
+pub #impl(core::fmt) fn format[K, V](map: BTreeMap[K, V], w: *mut string::Writer) { write_entries(&map, mut w) }
+
+// Writes the entries as a JSON object, in ascending key order.
+// panics: a second value at the top level, or a value inside an object with no key before it
+pub #impl(json::to_json) fn write_json[V](map: BTreeMap[Str, V], w: *mut json::Writer) {
+    json::object(mut w, {
+        for key, value in map { json::field(mut w, key, value) }
+    })
+}
+
+// Reads a JSON object, each member into a V. Of a repeated key the last member stays.
+// The result is a Mismatch for another kind, or for a bad member, in which case its path names that member.
+// cost: O(n log n) comparisons; the map's buffer in allocator
+pub #impl(json::from_json) fn read_btree_map[V](r: *mut json::Reader, allocator: *mut mem::Allocator) -> BTreeMap[Str, V] | json::JsonError {
+    json::expect_object(mut r, mut allocator) orelse return
+    let mut map = BTreeMap[Str, V].empty()
+    loop {
+        let next = json::next_key(mut r, mut allocator) orelse err {
+            map.free(mut allocator)
+            return err
+        }
+        let key    = next orelse break
+        let member = json::member[V](mut r, mut allocator, key) orelse err {
+            map.free(mut allocator)
+            return err
+        }
+        mut map.put(mut allocator, key, member)
+    }
+    return map
+}

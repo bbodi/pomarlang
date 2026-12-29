@@ -1,0 +1,484 @@
+// What the parser refuses, what a full allocator does to it, and that no text makes it panic.
+import "std/heap"
+import "std/prop"
+
+#alloc fn test_error_says_where() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let twice = BadToml.refusing(&mut memory, "a = 1\r\n[t]\r\n  b = 2\r\n  b = 3\r\n")
+    assert(twice.line == 4 and twice.col == 3 and twice.why == "the key is defined twice")
+    let unclosed = BadToml.refusing(&mut memory, "ok = 1\nname = \"never closed\n")
+    assert(unclosed.line == 2 and unclosed.col == 8 and unclosed.why == "unclosed string")
+    let at_end = BadToml.refusing(&mut memory, "a = ")
+    assert(at_end.line == 1 and at_end.col == 5 and at_end.why == "expected a value")
+    let control = BadToml.refusing(&mut memory, "# fine\n# not\x01fine\n")
+    assert(control.line == 2 and control.col == 6 and control.why == "control character")
+}
+
+#alloc fn test_refuses_keys_and_tables_defined_twice() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    assert_all_refused(&mut memory, [
+        "a = 1\na = 2",
+        "a = 1\n\"a\" = 2",
+        "a = 1\n'a' = 2",
+        "a.b = 1\na.b = 2",
+        "[a]\nb = 1\nb = 2",
+        "[a]\n[a]",
+        "[a]\nb = 1\n[a]\nc = 2",
+        "[a.b]\n[a]\n[a.b]",
+        "[a]\n[\"a\"]",
+        "a = { b = 1, b = 2 }",
+        "a = { b.c = 1, b.c = 2 }",
+        // a value is no table, and a table is no value
+        "a = 1\n[a]",
+        "a = 1\n[a.b]",
+        "a = 1\na.b = 2",
+        "a = \"text\"\n[[a]]",
+        "[a]\nb = 1\n[a.b]",
+        "[a.b]\n[a]\nb = 1",
+        "a.b = 1\na = 2",
+        "[a]\n[[a]]",
+        "[[a]]\n[a]",
+        "[[a.b]]\n[[a]]",
+        // an inline table and an array written with [ ] are closed
+        "a = { b = 1 }\n[a]",
+        "a = { b = 1 }\n[a.c]",
+        "a = { b = 1 }\na.c = 2",
+        "a = { b = 1 }\na.b = 2",
+        "a = { b = { c = 1 } }\n[a.b]",
+        "a = { b = { c = 1 }, b.d = 2 }",
+        "[t]\na = { b = 1 }\n[t.a.c]",
+        "a = []\n[[a]]",
+        "a = [{ b = 1 }]\n[[a]]",
+        "a = [{ b = 1 }]\n[a.c]",
+        "[[a]]\nb = [1]\n[[a.b]]",
+        // a table that dotted keys made takes no header, and a dotted key adds to no table that a header made
+        "[fruit]\napple.color = \"red\"\n[fruit.apple]",
+        "[fruit]\napple.taste.sweet = true\n[fruit.apple.taste]",
+        "a.b = 1\n[a]",
+        "[a.b.c]\nz = 9\n[a]\nb.c.t = 1",
+        "[a.b]\n[a]\nb.c = 1",
+        "[a.b.c]\n[a]\nb.x = 1\n[a.b]",
+        "[[a.b]]\n[a]\nb.c = 1",
+    ])
+}
+
+#alloc fn test_refuses_broken_structure() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    assert_all_refused(&mut memory, [
+        // keys and lines
+        "a",
+        "a =",
+        "= 1",
+        "a = 1 b = 2",
+        "a = 1, b = 2",
+        "a = 1\rb = 2",
+        "a.= 1",
+        ".a = 1",
+        "a..b = 1",
+        "a b = 1",
+        "é = 1",
+        "a = 1 2",
+        "\"\"\"a\"\"\" = 1",
+        "'''a''' = 1",
+        "\"a\nb\" = 1",
+        "a = b",
+        "a = \n1",
+        // headers
+        "[a",
+        "[a\n]",
+        "[]",
+        "[a.]",
+        "[.a]",
+        "[a] b = 1",
+        "[a]]",
+        "[[a]",
+        "[[a] ]",
+        "[ [a]]",
+        "[[]]",
+        "[a b]",
+        "[a]\n[b",
+        // arrays
+        "a = [",
+        "a = [1, 2",
+        "a = [1 2]",
+        "a = [,]",
+        "a = [1,,2]",
+        "a = [1]]",
+        "a = [1\n# never closed",
+        // inline tables
+        "a = {",
+        "a = { b = 1",
+        "a = { b = 1, }",
+        "a = { , }",
+        "a = { b = 1,, c = 2 }",
+        "a = { b = 1 c = 2 }",
+        "a = {\nb = 1 }",
+        "a = { b = 1\n}",
+        "a = { b = 1,\nc = 2 }",
+        "a = { b = 1 # no comment in here\n}",
+        "a = { b }",
+        "a = { b = }",
+        "a = { = 1 }",
+    ])
+}
+
+#alloc fn test_refuses_bad_numbers_dates_and_words() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    assert_all_refused(&mut memory, [
+        // integers
+        "a = 01",
+        "a = -01",
+        "a = +00",
+        "a = 1__0",
+        "a = _1",
+        "a = 1_",
+        "a = +_1",
+        "a = 1_e2",
+        "a = 0x",
+        "a = 0x_1",
+        "a = 0x1_",
+        "a = 0xG",
+        "a = 0X1F",
+        "a = 0o8",
+        "a = 0O7",
+        "a = 0b2",
+        "a = 0B1",
+        "a = +0x1",
+        "a = -0b1",
+        "a = 1a",
+        "a = ++1",
+        "a = +",
+        "a = -",
+        "a = 9223372036854775808",
+        "a = -9223372036854775809",
+        "a = 99999999999999999999999999",
+        "a = 0x8000000000000000",
+        "a = 0o1000000000000000000000",
+        "a = 0b10000000000000000000000000000000000000000000000000000000000000000",
+        // floats
+        "a = 1.",
+        "a = .5",
+        "a = 1.e2",
+        "a = 1e",
+        "a = 1e+",
+        "a = 1.5.2",
+        "a = 1e2e3",
+        "a = 1e2.5",
+        "a = 01.5",
+        "a = 1._5",
+        "a = 1.5_",
+        "a = 1_.5",
+        "a = 1e_5",
+        "a = 0x1.8",
+        "a = Inf",
+        "a = NaN",
+        "a = infinity",
+        "a = +in",
+        // bools and other words
+        "a = True",
+        "a = FALSE",
+        "a = truee",
+        "a = tru",
+        "a = null",
+        // dates and times
+        "a = 1979-13-01",
+        "a = 1979-00-10",
+        "a = 1979-01-32",
+        "a = 1979-01-00",
+        "a = 1979-02-30",
+        "a = 2023-02-29",
+        "a = 1900-02-29",
+        "a = 1979-04-31",
+        "a = 1979-1-01",
+        "a = 79-01-01",
+        "a = 1979-01-01T",
+        "a = 1979-01-01T24:00:00",
+        "a = 1979-01-01T00:60:00",
+        "a = 1979-01-01T00:00:61",
+        "a = 1979-01-01T00:00",
+        "a = 1979-01-01T00:00:00.",
+        "a = 1979-01-01T00:00:00+24:00",
+        "a = 1979-01-01T00:00:00+00:60",
+        "a = 1979-01-01T00:00:00+0000",
+        "a = 1979-01-01T00:00:00ZZ",
+        "a = 1979-01-01X00:00:00",
+        "a = 1979-01-01  00:00:00",
+        "a = 1979-01-01 0",
+        "a = 24:00:00",
+        "a = 07:32",
+        "a = 7:32:00",
+        "a = 07:32:00Z",
+    ])
+}
+
+#alloc fn test_refuses_bad_strings_and_bytes() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    assert_all_refused(&mut memory, [
+        // never closed
+        "a = \"open",
+        "a = 'open",
+        "a = \"open\nb = 1",
+        "a = 'open\nb = 1",
+        "a = \"\"\"open\"\"",
+        "a = '''open''",
+        "a = \"ends in a backslash\\",
+        "a = \"\"\"x\"\"\"\"\"\"",
+        "a = '''x''''''",
+        // escapes
+        "a = \"\\x41\"",
+        "a = \"\\e\"",
+        "a = \"\\/\"",
+        "a = \"\\a\"",
+        "a = \"\\ \"",
+        "a = \"\\u12\"",
+        "a = \"\\u12G4\"",
+        "a = \"\\U0001F60\"",
+        "a = \"\\uD800\"",
+        "a = \"\\uDFFF\"",
+        "a = \"\\uD83D\\uDE00\"",
+        "a = \"\\U00110000\"",
+        "a = \"\\UFFFFFFFF\"",
+        "\"\\q\" = 1",
+        "a = \"\"\"\\ x\"\"\"",
+        "a = \"\"\"\\   \"\"\"",
+        // control characters, in every place
+        "a = \"nul \x00\"",
+        "a = \"unit \x1f separator\"",
+        "a = \"delete \x7f\"",
+        "a = 'bell \x07'",
+        "a = \"\"\"form feed \x0c\"\"\"",
+        "a = '''bare return \r in a line'''",
+        "a = \"\"\"bare return \r in a line\"\"\"",
+        "# a comment with \x00",
+        "# a comment with \x7f",
+        "a = 1 # bare return \r here",
+        "a = 1\x00",
+        "\x01",
+        // not UTF-8
+        "a = \"\xff\"",
+        "a = '\xc3'",
+        "a = \"overlong \xc0\x80\"",
+        "a = \"surrogate \xed\xa0\x80\"",
+        "a = \"too high \xf4\x90\x80\x80\"",
+        "a = \"\"\"cut short \xe2\x82\"\"\"",
+        "# comment \xfe",
+        "\xff = 1",
+        "\xef\xbb\xbfa = 1",
+    ])
+}
+
+#alloc fn test_nesting_stops_at_max_depth() {
+    let mut arena  = #alloc mem::Arena.create(4 * mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    for extra in 0..2 {
+        let levels  = MAX_DEPTH + extra
+        let arrays  = fmt(&mut memory, "a = ", "[".repeat(&mut memory, levels), "]".repeat(&mut memory, levels))
+        let inlines = fmt(&mut memory, "a = ", "{a=".repeat(&mut memory, levels - 1), "{}", "}".repeat(&mut memory, levels - 1))
+        let dotted  = fmt(&mut memory, "a.".repeat(&mut memory, levels), "a = 1")
+        let header  = fmt(&mut memory, "[a", ".a".repeat(&mut memory, levels - 1), "]")
+        let tables  = fmt(&mut memory, "[[a", ".a".repeat(&mut memory, levels - 2), "]]")
+        let mixed   = fmt(&mut memory, "[a", ".a".repeat(&mut memory, levels - 3), "]\nb = [{}]")
+        for text in [arrays.as_str(), inlines.as_str(), dotted.as_str(), header.as_str(), tables.as_str(), mixed.as_str()] {
+            if extra == 0 {
+                let _ = Doc.parsed(&mut memory, text)
+            } else {
+                assert(BadToml.refusing(&mut memory, text).why == "nested too deep")
+            }
+        }
+    }
+    // far past the limit: the parser stops, it does not go down
+    let deep = fmt(&mut memory, "a = ", "[".repeat(&mut memory, 100000))
+    assert(BadToml.refusing(&mut memory, deep).why == "nested too deep")
+    let braces = fmt(&mut memory, "a = ", "{a=".repeat(&mut memory, 100000))
+    assert(BadToml.refusing(&mut memory, braces).why == "nested too deep")
+}
+
+// ---- memory
+
+let SAMPLE = """title = "escaped \t string"
+    ratio = 1_0.5
+    [server]
+    hosts = ["alpha", "beta\n", 'gamma']
+    limits = { cpu = 4, memory = 0x1000 }
+    [[route]]
+    path = "/"
+    [[route]]
+    "quoted\u0020key" = 1979-05-27T07:32:00Z
+    """
+
+// Leaves room bytes free in arena, and gives its Allocator.
+fn with_room(arena: *mut mem::Arena, room: int) -> mem::Allocator {
+    mut arena.free_all()
+    let mut memory = mut arena.allocator()
+    let usage  = arena.usage()
+    let filler = mem::try_alloc_bytes(&mut memory, (usage.cap - usage.used) - room, align = 1)
+    assert(filler != none, "the filler did not fit")
+    return memory
+}
+
+// A full allocator is an error at every point of the parse, and the Doc is whole when the room is enough.
+#alloc fn test_tight_arena_is_memory_full() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::KB, name = "tight")
+    let mut full  = 0
+    let mut whole = 0
+    for step in 0..200 {
+        let mut memory = with_room(&mut arena, step * 32)
+        if let doc = Doc.parse(&mut memory, SAMPLE) {
+            set whole += 1
+            assert(str_at(doc.root(), "title") == "escaped \t string" and int_at(doc.root(), "server.limits.memory") == 4096)
+            assert(str_at(doc.root(), "server.hosts.1") == "beta\n" and must(doc.root().get("route")).len() == 2)
+        } else err {
+            assert(whole == 0, "more room, and it failed again")
+            assert(err as MemoryFull, "a full arena is no BadToml")
+            set full += 1
+        }
+        let mut again = with_room(&mut arena, step * 32)
+        if let _ = validate(&mut again, SAMPLE) {
+            assert(whole > 0)
+        } else err {
+            assert(err as MemoryFull)
+        }
+    }
+    assert(full > 20 and whole > 20, "${full} parses were full and ${whole} whole")
+}
+
+#alloc fn test_free_gives_a_heap_everything_back() {
+    let mut store  = #alloc heap::Heap.create(mem::MB, name = "toml")
+    let mut memory = mut store.allocator()
+    let doc = Doc.parsed(&mut memory, SAMPLE)
+    assert(store.usage().used > 0 and doc.decoded.len() == 3)
+    doc.free(&mut memory)
+    assert(store.usage().used == 0, "free left ${store.usage().used} bytes")
+    validate(&mut memory, SAMPLE) orelse err { panic(err) }
+    assert(store.usage().used == 0, "validate left ${store.usage().used} bytes")
+    // a parse that fails after it decoded strings and grew its Arrays
+    let _ = BadToml.refusing(&mut memory, fmt(&mut memory, SAMPLE, "broken = \"\\t\\n\" \"\n").as_str())
+    let _ = BadToml.refusing(&mut memory, "a = \"\\t never closed")
+    let _ = BadToml.refusing(&mut memory, "a = 1_0.5e")
+    let _ = BadToml.refusing(&mut memory, "\"k\\n\" = 1\n\"k\\n\" = 2")
+    let leftover = store.usage().used
+    let _ = BadToml.refusing(&mut memory, "a = \"\\t\"\nb = [1, 2, 3\n")
+    assert(store.usage().used == leftover, "a failed parse left ${store.usage().used - leftover} bytes")
+}
+
+#alloc fn test_small_heap_is_memory_full() {
+    let mut store       = #alloc heap::Heap.create(8 * mem::KB, name = "small")
+    let mut memory      = mut store.allocator()
+    let mut spare       = #alloc mem::Arena.create(mem::MB, name = "text")
+    let mut text_memory = mut spare.allocator()
+    let big = "k = \"a\\tb\"\n[[t]]\n".repeat(&mut text_memory, 400)
+    if let _ = Doc.parse(&mut memory, big) {
+        panic("400 tables fit in 8 KB")
+    } else err {
+        assert(err as MemoryFull)
+    }
+    assert(store.usage().used == 0, "the failed parse left ${store.usage().used} bytes")
+    assert(int_at(Doc.parsed(&mut memory, "a = 1").root(), "a") == 1, "the heap is good for the next parse")
+}
+
+// ---- properties
+
+// Checks a parsed Doc from the outside: every count, index and key agrees with what items and members give.
+fn walks_whole(value: Value, depth: int) -> bool {
+    if depth > (MAX_DEPTH + 1) then return false
+    let mut seen = 0
+    let mut good = true
+    for item in items(value) {
+        set good = good and (must(value.at(seen)).id == item.id) and walks_whole(item, depth + 1)
+        set seen += 1
+    }
+    for key, item in members(value) {
+        set good = good and (must(value.get(key)).id == item.id) and walks_whole(item, depth + 1)
+        set seen += 1
+    }
+    return good and (seen == value.len()) and (value.at(seen) == none)
+}
+
+// Parses text in memory: true unless the result breaks a rule. A panic fails the test by itself.
+fn parse_holds(memory: *mut mem::Allocator, text: Str) -> bool {
+    let doc = Doc.parse(mut memory, text) orelse err {
+        if err as TomlError.{
+            BadToml    => return (err.line >= 1) and (err.col >= 1) and (err.why.len() > 0)
+            MemoryFull => return true
+        }
+    }
+    let good = walks_whole(doc.root(), 0)
+    // The Doc still holds its memory, so a tight allocator may be full for the second parse.
+    validate(mut memory, text) orelse err {
+        return good and (err as MemoryFull)
+    }
+    return good
+}
+
+fn any_bytes_hold(tape: *mut prop::Tape, scratch: *mut mem::Allocator) -> bool {
+    let bytes = mut tape.bytes(mut scratch, 200)
+    return parse_holds(mut scratch, Str.from_bytes(bytes))
+}
+
+#alloc fn test_any_bytes_never_panic() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    prop::check(&mut arena, trials = 300, { mut tape, mut scratch => any_bytes_hold(mut tape, mut scratch) })
+}
+
+// The pieces TOML is made of, so that random text gets past the first byte.
+let PIECES: Array[Str] = [
+    "a",       "b",       "key",             "1",            "0", "9",      "_",   "-",          "+",        ".",       ":",           "=",    " = ",  ",",     "\n",   "\r\n", " ",     "\t", "#", "[", "]", "[[",
+    "]]",      "{",       "}",               "\"",           "'", "\"\"\"", "'''", "\\",         "\\n",      "\\u00e9", "\\U0001F600", "\\u",  "true", "false", "inf",  "nan",
+    "0x",      "0o",      "0b",              "e",            "E", "T",      "Z",   "1979-05-27", "07:32:00", "1.5",     "é",           "\xff", "\x00", "\r",    "\x7f", "a.b",  "[a]\n",
+    "[[a]]\n", "a = 1\n", "a = { b = 1 }\n", "a = [1, 2]\n",
+]
+
+// Up to 60 pieces, joined.
+fn draw_text(tape: *mut prop::Tape, scratch: *mut mem::Allocator) -> Str {
+    let mut text = String.with_cap(mut scratch, 60 * 16)
+    for _ in 0..mut tape.pick(61) {
+        let _ = mut text.try_push_str(PIECES[mut tape.pick(PIECES.len())])
+    }
+    return text.as_str()
+}
+
+#alloc fn test_toml_like_text_never_panics() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    prop::check(&mut arena, trials = 1500, max_bytes = 128, { mut tape, mut scratch =>
+        parse_holds(mut scratch, draw_text(mut tape, mut scratch))
+    })
+}
+
+// The same text with little memory, the amount drawn too: it parses or it is full, and never panics.
+#alloc fn test_toml_like_text_in_a_tight_arena_never_panics() {
+    let mut arena = #alloc mem::Arena.create(4 * mem::MB, name = "prop")
+    let mut tight = #alloc mem::Arena.create(64 * mem::KB, name = "tight")
+    prop::check(&mut arena, trials = 600, max_bytes = 128, { mut tape, mut scratch =>
+        let text = draw_text(mut tape, mut scratch)
+        let mut memory = with_room(&mut tight, mut tape.pick(3000))
+        parse_holds(&mut memory, text)
+    })
+}
+
+#alloc fn test_toml_edge_cases_multiline_inline_and_super_tables() {
+    let mut arena  = #alloc mem::Arena.create(mem::MB, name = "toml")
+    let mut memory = mut arena.allocator()
+    let text = fmt(
+        &mut memory,
+        "empty_b = \"\"\"\"\"\"\n",
+        "one_b = \"\"\"\"\"\"\"\n",
+        "two_b = \"\"\"\"\"\"\"\"\n",
+        "empty_l = ''''''\n",
+        "escaped_end = \"\"\"hi \\\"\"\"\"\"\"\n",
+        "inline_multi = { s = \"\"\"\nline1\nline2\"\"\", a = [\n1,\n2,\n] }\n",
+        "neg_zero_exp = -0e0\n",
+        "[a.b.c]\nx = 1\n[a]\nb.y = 2\n",
+    ).as_str()
+    let top = Doc.parsed(&mut memory, text).root()
+    assert(str_at(top, "empty_b") == "" and str_at(top, "one_b") == "\"" and str_at(top, "two_b") == "\"\"")
+    assert(str_at(top, "empty_l") == "" and str_at(top, "escaped_end") == "hi \"\"\"")
+    assert(str_at(top, "inline_multi.s") == "line1\nline2")
+    assert(int_at(top, "inline_multi.a.0") == 1 and int_at(top, "inline_multi.a.1") == 2)
+    assert((1.0 / f64_at(top, "neg_zero_exp")) < 0.0)
+    assert(int_at(top, "a.b.c.x") == 1 and int_at(top, "a.b.y") == 2)
+}

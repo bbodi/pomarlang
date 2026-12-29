@@ -425,13 +425,13 @@ function fetchImports(io, { u8, str, bytes, enc, addr }) {
 }
 // The browser half of pomar.js (pomar build --target web writes core.mjs, then this file, as
 // pomar.js). index.html calls run(); nothing here touches the page until then.
-import libs from './libs.js';
+import libs from './libs.js?v=2';
 
 // fetches the --preload files into a map, keyed by the path the program opens
 export async function preload(paths, fetchFn = fetch) {
 	const files = new Map();
 	await Promise.all(paths.map(async (p) => {
-		const r = await fetchFn(p.split('/').map(encodeURIComponent).join('/'));
+		const r = await fetchFn(p.split('/').map(encodeURIComponent).join('/') + '?v=2');
 		if (!r.ok) throw new Error(`cannot preload ${p}: ${r.status}`);
 		files.set(p, new Uint8Array(await r.arrayBuffer()));
 	}));

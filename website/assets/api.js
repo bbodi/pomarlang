@@ -191,7 +191,7 @@
       };
       put(it.ctor, "create");
       put(it.hook_for, "hooks");
-      // a from_json hook is for what it makes; its *Value parameter is only where it reads from
+      // a from_json hook is for what it makes; its *mut Reader parameter is only where it reads from
       if (it.hook !== "json::from_json") put(it.recv, "fns");
       for (const t of it.takes || []) put(t, "takes");
       for (const t of it.returns || []) put(t, "returns");
@@ -750,7 +750,7 @@
   });
 
   // ---- Boot ----
-  fetch("data/api.json")
+  fetch("data/api.json?v=2")
     .then((r) => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r.json();

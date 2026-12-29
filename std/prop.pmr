@@ -1,0 +1,449 @@
+// Property testing: runs a test body on many generated inputs, and shrinks the input that fails.
+// `import "std/prop"`, in a _test file.
+//
+//     #alloc fn test_sort_keeps_the_length() {
+//         let mut arena = #alloc mem::Arena.create(mem::MB)
+//         prop::check(&mut arena, { mut tape, mut scratch =>
+//             let mut data = mut tape.bytes(mut scratch, 20)
+//             let before   = data.len()
+//             mut data.sort()
+//             data.len() == before
+//         })
+//     }
+//
+// The body draws its input from a Tape, a row of random bytes, and gives whether the property holds. Every draw maps
+// zero bytes to its simplest value, and a tape that has run out reads as zeros. So any bytes are a valid input, and
+// shrinking works on the bytes alone: it needs nothing from the body, however the draws are combined.
+// The body must depend on nothing but its tape, or a shrunk tape need not fail again.
+//
+// A failed check prints the shrunk tape as hex. Pin it with `prop::replay(&mut arena, "0a1f", { ... })`, which runs the
+// body once on that tape. Changing the draws of a body changes what an old tape means.
+//
+// A panic in the body, a failed assert included, ends the test at once: nothing is shrunk and no tape is printed.
+// The same seed fails the same way again. To get a replay, give false instead.
+// `return` in the body would leave the function the block is written in; put a body that needs it in its own function.
+
+import "std/rand"
+import "std/utf8" as codec
+
+// The most tapes that shrinking tries before it settles for the best one so far.
+pub let MAX_SHRINK_STEPS = 1000
+
+// ---- the tape ----
+
+// The bytes a test body draws its input from, and how many of them it has read.
+pub struct Tape { data: Array[u8], pos: int }
+
+// The text is not a tape that to_hex wrote: at is the offset of the first bad character, or the length when odd.
+pub error BadReplay { at: int, why: Str }
+
+// The tape that to_hex wrote as hex, at its start. Capital digits are fine too, and "" is the empty tape.
+// cost: one Array of hex.len() / 2 bytes in allocator; nothing is allocated on an error
+pub fn Tape.from_hex(allocator: *mut mem::Allocator, hex: Str) -> Tape | BadReplay {
+    for i, digit in hex.as_bytes() {
+        let _ = hex_value(digit) orelse return BadReplay(at = i, why = "not a hex digit")
+    }
+    if (hex.len() % 2) != 0 then return BadReplay(at = hex.len(), why = "half a byte at the end")
+    let mut data = Array[u8].with_cap(mut allocator, hex.len() / 2)
+    let mut high = 0
+    for i, digit in hex.as_bytes() {
+        let value = hex_value(digit) orelse 0
+        if (i % 2) == 0 {
+            set high = value
+        } else {
+            mut data.push(mut allocator, u8((high * 16) + value))
+        }
+    }
+    return Tape(data = data, pos = 0)
+}
+
+fn hex_value(digit: u8) -> ?int {
+    return if digit == {
+        c'0'..=c'9' => some(int(digit) - int(c'0'))
+        c'a'..=c'f' => some(int(digit) - int(c'a') + 10)
+        c'A'..=c'F' => some(int(digit) - int(c'A') + 10)
+        else        => none
+    }
+}
+
+// All the bytes of the tape, read or not, as lowercase hex.
+// cost: one Str of two characters a byte in allocator
+pub fn to_hex(tape: *Tape, allocator: *mut mem::Allocator) -> Str {
+    let digits = "0123456789abcdef"
+    let mut hex = String.with_cap(mut allocator, tape.data.len() * 2)
+    for byte in tape.data {
+        mut hex.push(mut allocator, digits.byte_at(int(byte >> 4)))
+        mut hex.push(mut allocator, digits.byte_at(int(byte & 15)))
+    }
+    return hex.as_str()
+}
+
+// The number of bytes of the tape that were read so far. Zeros read past its end do not count.
+pub fn used(tape: *Tape) -> int { return tape.pos }
+
+// Draws a byte. It shrinks toward 0.
+pub fn next_u8(tape: *mut Tape) -> u8 {
+    if tape.pos == tape.data.len() then return 0
+    let byte = tape.data[tape.pos]
+    set tape.pos += 1
+    return byte
+}
+
+// Draws any u64, from 8 bytes. It shrinks toward 0.
+pub fn next_u64(tape: *mut Tape) -> u64 { return mut tape.word(8) }
+
+// Draws a bool. It shrinks toward false, and is false at the end of the tape, so `while mut tape.next_bool()` ends.
+pub fn next_bool(tape: *mut Tape) -> bool { return mut tape.next_u8() >= 128 }
+
+// The next size bytes as a number, lowest byte first: a small number is then a short tape.
+fn word(tape: *mut Tape, size: int) -> u64 {
+    let mut value: u64 = 0
+    for i in 0..size { set value = value | (u64(mut tape.next_u8()) << (8 * i)) }
+    return value
+}
+
+// Draws an int in 0..limit, limit not included. It shrinks toward 0. Every value can come up, some twice as often as others.
+// It reads 1 byte for a limit up to 256, 2 up to 65536, 4 up to 2^32, and 8 past that.
+// panics: limit <= 0
+pub fn pick(tape: *mut Tape, limit: int) -> int {
+    assert(limit > 0, "prop::pick: limit must be positive")
+    if limit > (1 << 32) then return int((mut tape.next_u64()) % u64(limit))
+    let size = if limit <= 256 then 1 else if limit <= 65536 then 2 else 4
+    // scaled down and not a remainder, so that a smaller number on the tape never gives a larger result
+    return int(((mut tape.word(size)) * u64(limit)) >> (8 * size))
+}
+
+// Draws an int in low..high, with low included and high not, as rand::range does. It shrinks toward low.
+// panics: low >= high, or high - low overflows
+pub fn range(tape: *mut Tape, low: int, high: int) -> int {
+    assert(low < high, "prop::range: low must be below high")
+    return low + mut tape.pick(high - low)
+}
+
+// Draws 0 to max_len bytes of any value, max_len included. It shrinks toward no bytes.
+// panics: max_len is negative
+// cost: one Array in allocator
+pub fn bytes(tape: *mut Tape, allocator: *mut mem::Allocator, max_len: int) -> Array[u8] {
+    let count = mut tape.length(max_len)
+    let mut data = Array[u8].with_cap(mut allocator, count)
+    for _ in 0..count { mut data.push(mut allocator, mut tape.next_u8()) }
+    return data
+}
+
+// Draws 0 to max_len characters of printable ASCII, from space to '~'. It shrinks toward "", and a character toward space.
+// panics: max_len is negative
+// cost: one Str in allocator
+pub fn ascii(tape: *mut Tape, allocator: *mut mem::Allocator, max_len: int) -> Str {
+    let count = mut tape.length(max_len)
+    let mut text = String.with_cap(mut allocator, count)
+    for _ in 0..count { mut text.push(mut allocator, u8(mut tape.range(0x20, 0x7F))) }
+    return text.as_str()
+}
+
+// Draws well-formed UTF-8 of 0 to max_len bytes: code points of 1 to 4 bytes, each size about equally likely, control
+// characters and U+0000 included. It shrinks toward "", and a code point toward U+0000.
+// panics: max_len is negative
+// cost: one Str in allocator
+pub fn utf8(tape: *mut Tape, allocator: *mut mem::Allocator, max_len: int) -> Str {
+    let count = mut tape.length(max_len)
+    let mut text = String.with_cap(mut allocator, count)
+    while text.len() < count {
+        let size = 1 + mut tape.pick(min(codec::MAX_LEN, count - text.len()))
+        codec::encode(&mut text, mut allocator, mut tape.code_point(size))
+    }
+    return text.as_str()
+}
+
+// A code point whose encoding takes size bytes.
+fn code_point(tape: *mut Tape, size: int) -> u32 {
+    return if size == {
+        1 => u32(mut tape.range(0, 0x80))
+        2 => u32(mut tape.range(0x80, 0x800))
+        3 => {
+            let point = mut tape.range(0x800, 0xF800)
+            u32(if point < 0xD800 then point else point + 0x800)   // past the surrogates
+        }
+        else => u32(mut tape.range(0x10000, 0x110000))
+    }
+}
+
+fn length(tape: *mut Tape, max_len: int) -> int {
+    assert(max_len >= 0, "prop: max_len is negative")
+    return mut tape.pick(max_len + 1)
+}
+
+// ---- running a property ----
+
+// The shortest tape found that makes a property false.
+pub struct Failure {
+    pub seed:         u64,
+    pub trial:        int,   // the first trial that failed, from 0
+    pub shrink_steps: int,   // the tapes that shrinking tried
+    pub replay_hex:   Str,   // for replay or Tape.from_hex
+}
+
+// Runs body on trials generated tapes and panics if it gives false for one, with the shrunk tape as hex.
+// Trial 0 runs on the empty tape, where every draw reads zeros, so trials = 1 tests only that tape. The later tapes
+// are random bytes. They grow to max_bytes over the first half of the trials.
+// The same seed makes the same tapes on every OS. scratch allocates from arena and is emptied after every run.
+// panics: body gives false for a tape, trials <= 0, or max_bytes is negative
+// cost: up to trials runs of body, and MAX_SHRINK_STEPS more after a failure; arena is left as it was
+pub fn check(
+    arena: *mut mem::Arena,
+    seed:      u64 = 1,
+    trials:    int = 200,
+    max_bytes: int = 256,
+    body: #block(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool,
+) {
+    let failure = try_check(mut arena, seed = seed, trials = trials, max_bytes = max_bytes, { mut tape, mut scratch =>
+        body(mut tape, mut scratch)
+    })
+    if let found = failure {
+        panic(
+            "property is false: seed ${found.seed}, trial ${found.trial}, shrunk in ${found.shrink_steps} steps; ",
+            "replay it with prop::replay(&mut arena, \"${found.replay_hex}\", { ... })",
+        )
+    }
+}
+
+// Does what check does, and returns the failure instead of panicking, or none if body gave true for every tape.
+// As in check, trial 0 runs on the empty tape, so trials = 1 tests only that tape.
+// panics: trials <= 0, or max_bytes is negative
+// cost: as check; after a failure arena keeps replay_hex and the two tape buffers, about 4 * max_bytes bytes
+pub fn try_check(
+    arena: *mut mem::Arena,
+    seed:      u64 = 1,
+    trials:    int = 200,
+    max_bytes: int = 256,
+    body: #block(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool,
+) -> ?Failure {
+    let own before  = mut arena.temp_begin()
+    let mut scratch = mut arena.allocator()
+    let mut runner  = Runner.make(&mut scratch, seed, trials, max_bytes)
+    while mut runner.advance(&mut scratch) {
+        let own run  = mut arena.temp_begin()
+        let mut tape = Tape(data = runner.data, pos = 0)
+        let holds = body(&mut tape, &mut scratch)
+        mem::temp_end(own run)
+        mut runner.record(&mut scratch, holds, tape.pos)
+    }
+    let failure = runner.failure(&mut scratch)
+    if failure == none {
+        mem::temp_end(own before)
+    } else {
+        mem::temp_keep(own before)
+    }
+    return failure
+}
+
+// Runs body once on the tape that a failed check printed, to keep a fixed bug fixed.
+// panics: body gives false, or hex is not a tape that to_hex wrote
+// cost: one run of body; arena is left as it was
+pub fn replay(
+    arena: *mut mem::Arena,
+    hex:   Str,
+    body:  #block(tape: *mut Tape, scratch: *mut mem::Allocator) -> bool,
+) {
+    let own before  = mut arena.temp_begin()
+    let mut scratch = mut arena.allocator()
+    let mut tape    = Tape.from_hex(&mut scratch, hex) orelse err { panic("prop::replay: ", err) }
+    let holds = body(&mut tape, &mut scratch)
+    mem::temp_end(own before)
+    if not holds {
+        panic("property is false for the replayed tape \"${hex}\"")
+    }
+}
+
+// What the next tape is for: a new trial, or a simpler form of the failing tape.
+enum Pass { Search, Delete, Zero, Lower, Carry }
+
+// Chooses the tapes. It hands out one at a time, so that try_check holds a single copy of the body.
+// A simpler tape is a shorter one, or one of the same length that is a smaller number, read lowest byte first.
+// Every pass only proposes simpler tapes, so shrinking ends.
+struct Runner {
+    random:   rand::Rng,
+    seed:     u64,
+    trials:   int,
+    trial:    int,         // the trials begun
+    data:     Array[u8],   // the tape to run next
+    best:     Array[u8],   // the simplest failing tape
+    pass:     Pass,
+    span:     int,         // the bytes a pass changes at once
+    at:       int,         // where they start
+    low:      int,         // Lower, Carry: exclusive lower bound of the binary search at `at`, from -1
+    improved: bool,        // a tape failed since Delete last began
+    steps:    int,
+}
+
+fn Runner.make(allocator: *mut mem::Allocator, seed: u64, trials: int, max_bytes: int) -> Runner {
+    assert(trials > 0, "prop: trials must be positive")
+    assert(max_bytes >= 0, "prop: max_bytes is negative")
+    return Runner(
+        random   = rand::Rng(seed),
+        seed     = seed,
+        trials   = trials,
+        trial    = 0,
+        data     = Array[u8].with_cap(mut allocator, max_bytes),
+        best     = Array[u8].with_cap(mut allocator, max_bytes),
+        pass     = Pass.Search,
+        span     = 0,
+        at       = 0,
+        low      = 0,
+        improved = false,
+        steps    = 0,
+    )
+}
+
+// Puts the next tape in data, or gives false when there is none. data and best never outgrow their first capacity.
+fn advance(runner: *mut Runner, allocator: *mut mem::Allocator) -> bool {
+    if runner.pass == Pass.Search then return mut runner.next_trial(mut allocator)
+    if runner.steps == MAX_SHRINK_STEPS then return false
+    while not mut runner.propose(mut allocator) {
+        if not mut runner.next_sweep() then return false
+    }
+    set runner.steps += 1
+    return true
+}
+
+fn next_trial(runner: *mut Runner, allocator: *mut mem::Allocator) -> bool {
+    if runner.trial == runner.trials then return false
+    let full = runner.data.cap()
+    let size = min(full, (2 * full * runner.trial) / runner.trials)
+    mut runner.data.clear()
+    for _ in 0..size { mut runner.data.push(mut allocator, u8((mut runner.random.next_u64()) >> 56)) }
+    set runner.trial += 1
+    return true
+}
+
+// Puts the next simpler form of best in data, or gives false when this sweep over best is done.
+fn propose(runner: *mut Runner, allocator: *mut mem::Allocator) -> bool {
+    while (runner.at + runner.span) <= runner.best.len() {
+        let end = runner.at + runner.span
+        if runner.pass == {
+            Pass.Search, Pass.Delete => {
+                mut runner.data.clear()
+                for i, byte in runner.best {
+                    if (i < runner.at) or (i >= end) {
+                        mut runner.data.push(mut allocator, byte)
+                    }
+                }
+                return true
+            }
+            Pass.Zero => {
+                if runner.best.slice(runner.at, end).contains_where({ byte => byte != 0 }) {
+                    mut runner.copy_best(mut allocator)
+                    for i in runner.at..end { set runner.data[i] = 0 }
+                    return true
+                }
+                set runner.at += runner.span
+            }
+            Pass.Lower, Pass.Carry => {
+                let gap      = int(runner.best[runner.at]) - runner.low
+                let carrying = runner.pass == Pass.Carry
+                let useful   = not carrying or ((runner.at > 0) and runner.best[runner.at - 1] < 255)
+                if useful and gap > 1 {
+                    mut runner.copy_best(mut allocator)
+                    set runner.data[runner.at] = u8(runner.low + (gap / 2))
+                    if carrying {
+                        set runner.data[runner.at - 1] = 255
+                    }
+                    return true
+                }
+                set runner.at += 1
+                set runner.low = -1
+            }
+        }
+    }
+    return false
+}
+
+fn copy_best(runner: *mut Runner, allocator: *mut mem::Allocator) {
+    mut runner.data.clear()
+    mut runner.data.extend(mut allocator, runner.best)
+}
+
+// Begins the next sweep over best, or gives false when a whole round of them found nothing simpler.
+// A round deletes spans and then zeros them, from the widest down to one byte. Then it lowers each byte by binary
+// search, once alone and once with the byte before it raised to 255. The last sweep carries from one byte of a
+// number to the next, and moves what a sum needs into fewer draws.
+fn next_sweep(runner: *mut Runner) -> bool {
+    if runner.span > 1 {
+        mut runner.begin(runner.pass, runner.span / 2)
+        return true
+    }
+    if runner.pass == {
+        Pass.Search, Pass.Delete => mut runner.begin(Pass.Zero, widest_span(runner.best.len()))
+        Pass.Zero                => mut runner.begin(Pass.Lower, 1)
+        Pass.Lower               => mut runner.begin(Pass.Carry, 1)
+        Pass.Carry               => {
+            if not runner.improved then return false
+            set runner.improved = false
+            mut runner.begin(Pass.Delete, widest_span(runner.best.len()))
+        }
+    }
+    return true
+}
+
+fn begin(runner: *mut Runner, pass: Pass, span: int) {
+    set runner.pass = pass
+    set runner.span = span
+    set runner.at   = 0
+    set runner.low  = -1
+}
+
+// The largest power of two up to size, or 1.
+fn widest_span(size: int) -> int {
+    let mut span = 1
+    while (span * 2) <= size { set span *= 2 }
+    return span
+}
+
+// Takes the result of the run on data, which read its first used bytes.
+fn record(runner: *mut Runner, allocator: *mut mem::Allocator, holds: bool, used: int) {
+    if not holds {
+        mut runner.keep(mut allocator, used)
+    }
+    if runner.pass == {
+        Pass.Search => {
+            if not holds {
+                mut runner.begin(Pass.Delete, widest_span(runner.best.len()))
+            }
+            return
+        }
+        // a deletion that is kept moves the bytes behind it to `at`
+        Pass.Delete => {
+            if holds {
+                set runner.at += runner.span
+            }
+        }
+        Pass.Zero => set runner.at += runner.span
+        // when the lower value is kept, the search goes on below it
+        Pass.Lower, Pass.Carry => {
+            if holds {
+                set runner.low = int(runner.data[runner.at])
+            }
+        }
+    }
+    if not holds {
+        set runner.improved = true
+    }
+}
+
+// Makes the part of data that the run read the best tape, without its zeros at the end: they read the same when missing.
+fn keep(runner: *mut Runner, allocator: *mut mem::Allocator, used: int) {
+    let mut size = used
+    while (size > 0) and runner.data[size - 1] == 0 { set size -= 1 }
+    mut runner.best.clear()
+    mut runner.best.extend(mut allocator, runner.data.slice(0, size))
+}
+
+fn failure(runner: *Runner, allocator: *mut mem::Allocator) -> ?Failure {
+    if runner.pass == Pass.Search then return none
+    let best = Tape(data = runner.best, pos = 0)
+    return some(Failure(
+        seed         = runner.seed,
+        trial        = runner.trial - 1,
+        shrink_steps = runner.steps,
+        replay_hex   = best.to_hex(mut allocator),
+    ))
+}

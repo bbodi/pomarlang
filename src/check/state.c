@@ -556,6 +556,8 @@ typedef struct {
 	StrId block_fn;        /* the function the block is passed to */
 	const char *block_nobreak;   /* why break cannot leave that call, or NULL */
 	TypeId block_ret;
+	u32 source;            /* the place of the container a for iterates, NONE for any other loop */
+	u8 leaving;            /* a jump after the statement being checked always leaves the loop: it reads source no more */
 } LoopCtx;
 static VEC(LoopCtx) loops;
 

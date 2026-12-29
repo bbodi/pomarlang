@@ -102,7 +102,7 @@ fn draw(allocator: *mut mem::Allocator, frame: *mut Frame, app: *mut App) -> boo
     numbers(mut allocator, mut frame, app)
     axis(mut frame, app, area.h - 1)
     let keys = ["s", "burst", "x", "x-ray", "space", if app.paused then "go on" else "pause", "q", "quit"]
-    help(
+    let _ = help(
         mut frame,
         Rect(x = 1, y = 1, w = area.w - 2, h = 1),
         keys,
@@ -118,9 +118,9 @@ fn measure(app: *mut App, dt: f64) {
     let tick   = int(floor(app.clock * 5.0))
     let hot    = slow(app, newest)
     let mut stats = &mut app.stats
-    step(&mut stats.p50, 36.0 + round(hash(tick, 11) * 6.0) + (hot * 9.0), dt, freq = 10.0)
-    step(&mut stats.p99, 176.0 + round(hash(tick, 12) * 18.0) + (hot * 790.0), dt, freq = 9.0)
-    step(&mut stats.rate, 12100.0 + round(hash(tick, 13) * 700.0) - (hot * 2600.0), dt, freq = 10.0)
+    let _ = step(&mut stats.p50, 36.0 + round(hash(tick, 11) * 6.0) + (hot * 9.0), dt, freq = 10.0)
+    let _ = step(&mut stats.p99, 176.0 + round(hash(tick, 12) * 18.0) + (hot * 790.0), dt, freq = 9.0)
+    let _ = step(&mut stats.rate, 12100.0 + round(hash(tick, 13) * 700.0) - (hot * 2600.0), dt, freq = 10.0)
 }
 
 // The ridges, from the front back. Each column remembers the highest dot drawn in it so far, and a farther ridge
@@ -230,10 +230,10 @@ fn numbers(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
     let warm   = Style().fg(AMBER).bg(BACKGROUND).bold()
     let hot    = slow(app, int(floor(app.clock * RATE))) > 0.2
     let third  = (width - 2) / 3
-    tui::put(mut frame, 1, 0, "p50", style = dim)
-    tui::put(mut frame, 5, 0, fmt(mut allocator, "${int(round(app.stats.p50.pos))} ms"), style = bright)
-    tui::put(mut frame, 1 + third, 0, "p99", style = if hot then warm else dim)
-    tui::put(
+    let _ = tui::put(mut frame, 1, 0, "p50", style = dim)
+    let _ = tui::put(mut frame, 5, 0, fmt(mut allocator, "${int(round(app.stats.p50.pos))} ms"), style = bright)
+    let _ = tui::put(mut frame, 1 + third, 0, "p99", style = if hot then warm else dim)
+    let _ = tui::put(
         mut frame,
         5 + third,
         0,
@@ -241,9 +241,9 @@ fn numbers(allocator: *mut mem::Allocator, frame: *mut Frame, app: *App) {
         style = if hot then warm else bright,
     )
     let flow = fmt(mut allocator, "${commas(mut allocator, int(round(app.stats.rate.pos)))} req/s")
-    tui::put(mut frame, width - str_width(flow) - 1, 0, flow, style = bright)
+    let _ = tui::put(mut frame, width - str_width(flow) - 1, 0, flow, style = bright)
     let state = if app.paused then "paused" else if app.xray then "x-ray" else ""
-    tui::put(mut frame, 1 + (2 * third), 0, state, style = warm)
+    let _ = tui::put(mut frame, 1 + (2 * third), 0, state, style = warm)
 }
 
 // 12400 as "12,400"
@@ -270,7 +270,7 @@ fn axis(frame: *mut Frame, app: *App, row: int) {
     for tick in TICKS {
         let x   = int(round(start + (tick.at * span) - (f64(str_width(tick.name)) / 2.0)))
         let lit = hot and (tick.at == SPIKE_AT_U)
-        tui::put(
+        let _ = tui::put(
             mut frame,
             clamp(x, 0, width - str_width(tick.name)),
             row,

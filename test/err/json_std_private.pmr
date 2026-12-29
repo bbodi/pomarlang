@@ -1,0 +1,44 @@
+// A std struct with private fields has no default JSON: its fields are not data, and decoding them could break it.
+import "std/collections"
+import "std/json"
+
+struct Session { name: Str, players: collections::SlotMap[int] }
+struct Secure  { map: collections::SecureMap[int, int] }
+struct Sorted  { map: collections::BTreeMap[int, int] }
+struct Good    { secret: int, secure: collections::SecureMap[Str, int], sorted: collections::BTreeMap[Str, int] }
+
+fn encode_all(
+    allocator: *mut mem::Allocator,
+    slots:     collections::SlotMap[int],
+    secure:    collections::SecureMap[int, int],
+    sorted:    collections::BTreeMap[int, int],
+) {
+    println(json::encode(mut allocator, slots))                                  // error: cannot automatically encode SlotMap[int]: it has private fields; define #impl(json::to_json) for SlotMap[int]
+    println(json::encode(mut allocator, secure))                                 // error: SecureMap[int, int] has no #impl(json::to_json)
+    println(json::encode(mut allocator, sorted))                                 // error: BTreeMap[int, int] has no #impl(json::to_json)
+    println(json::encode(mut allocator, Session(name = "s", players = slots)))   // error: cannot automatically encode Session.players: SlotMap[int] has no JSON conversion
+    println(json::encode(mut allocator, Secure(map = secure)))                   // error: cannot automatically encode Secure.map: SecureMap[int, int] has no JSON conversion
+    println(json::encode(mut allocator, Sorted(map = sorted)))                   // error: cannot automatically encode Sorted.map: BTreeMap[int, int] has no JSON conversion
+}
+
+fn decode_all(allocator: *mut mem::Allocator, text: Str) {
+    let _ = json::decode[collections::SlotMap[int]](mut allocator, text)          // error: cannot automatically decode SlotMap[int]: it has private fields; define #impl(json::from_json) for SlotMap[int]
+    let _ = json::decode[collections::SecureMap[int, int]](mut allocator, text)   // error: SecureMap[int, int] has no #impl(json::from_json)
+    let _ = json::decode[collections::BTreeMap[int, int]](mut allocator, text)    // error: BTreeMap[int, int] has no #impl(json::from_json)
+    let _ = json::decode[Session](mut allocator, text)                            // error: cannot automatically decode Session.players: SlotMap[int] has no JSON conversion
+    let _ = json::decode[Secure](mut allocator, text)                             // error: cannot automatically decode Secure.map: SecureMap[int, int] has no JSON conversion
+    let _ = json::decode[Sorted](mut allocator, text)                             // error: cannot automatically decode Sorted.map: BTreeMap[int, int] has no JSON conversion
+}
+
+// a struct outside std still shows its private fields, and the maps with Str keys have hooks
+fn still_converts(allocator: *mut mem::Allocator, good: Good) {
+    println(json::encode(mut allocator, good))
+    let _ = json::decode[Good](mut allocator, "{}")
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::KB, name = "json_std_private")
+    let mut allocator = mut arena.allocator()
+    decode_all(&mut allocator, "{}")
+}
+// no error: Good

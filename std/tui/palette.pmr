@@ -56,7 +56,9 @@ pub fn palette(
     )
     if let pane = drawn.preview {
         if let item = drawn.current and item < len(preview) {
-            overlay(mut frame, pane, { text(mut frame, pane, preview[item], style = frame.theme.text, wrap = true) })
+            overlay(mut frame, pane, {
+                let _ = text(mut frame, pane, preview[item], style = frame.theme.text, wrap = true)
+            })
         }
     }
     return drawn.picked
@@ -186,7 +188,7 @@ fn palette_frame(
     set frame.top = some(key)
     overlay(mut frame, box, {
         fill(mut frame, box, frame.theme.surface)
-        block(mut frame, box, title = title, style = style, border = Border.Rounded)
+        let _ = block(mut frame, box, title = title, style = style, border = Border.Rounded)
         palette_query(
             mut frame,
             mut allocator,
@@ -213,7 +215,7 @@ fn palette_frame(
             draw_matched(mut frame, row.x + 1, row.y, label, state.query.as_str(), base, mixed(base, hit), row)
         }
         if (len(view) == 0) and (list_r.h > 0) {
-            put_in(mut frame, list_r.x + 1, list_r.y, "no match", frame.theme.muted, list_r)
+            let _ = put_in(mut frame, list_r.x + 1, list_r.y, "no match", frame.theme.muted, list_r)
         }
         if preview_pane {
             let divider_x = body.x + list_w
@@ -272,10 +274,10 @@ fn palette_query(
     let row   = Rect(x = inner.x, y = inner.y, w = inner.w, h = 1)
     let count = fmt(mut allocator, "${matches}/${total}")
     let field = Rect(x = row.x + 2, y = row.y, w = max(row.w - 3 - str_width(count), 0), h = 1)
-    put_in(mut frame, row.x, row.y, "›", frame.theme.strong, row)
-    put_in(mut frame, (row.x + row.w) - str_width(count), row.y, count, frame.theme.muted, row)
+    let _ = put_in(mut frame, row.x, row.y, "›", frame.theme.strong, row)
+    let _ = put_in(mut frame, (row.x + row.w) - str_width(count), row.y, count, frame.theme.muted, row)
     if query.len() == 0 {
-        put_in(mut frame, field.x, field.y, hint, frame.theme.muted, field)
+        let _ = put_in(mut frame, field.x, field.y, hint, frame.theme.muted, field)
         cursor(mut frame, field.x, field.y)
         return
     }

@@ -46,25 +46,25 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     let mut state    = TextareaState(&mut memory)
     let back = "\x1b[1;2D"
     press(&mut memory, &mut terminal, [back, back, back, back, back], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(reversed(&mut memory, &terminal, 0) == "world")
     press(&mut memory, &mut terminal, ["X"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "hello X")
     assert(reversed(&mut memory, &terminal, 0) == "")
     press(&mut memory, &mut terminal, ["\x1a"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "hello world")
     press(&mut memory, &mut terminal, ["\x19"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "hello X")
     // shift+home selects to the row's start, and backspace deletes it all
     press(&mut memory, &mut terminal, ["\x1b[1;2H", "\x7f"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "")
     close(own terminal)
@@ -79,7 +79,7 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     let mut copies   = 0
     // copy all, then paste it at the end
     press(&mut memory, &mut terminal, ["\x1b[1;2H", "\x03"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
         if let copy = state.copied() {
             assert(copy == "one two")
             set copies += 1
@@ -88,26 +88,26 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     assert(copies == 1)
     assert(text == "one two")
     press(&mut memory, &mut terminal, ["\x1b[F", "\x16"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "one twoone two")
     // select "two" back from the end and cut it; undo brings it back
     press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x1b[1;2D", "\x1b[1;2D", "\x18"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "one twoone ")
     assert(state.clip == "two")
     press(&mut memory, &mut terminal, ["\x1a"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "one twoone two")
     // a paste over a selection replaces it
     press(&mut memory, &mut terminal, ["\x1b[F", "\x1b[1;2H", "\x16"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "two")
     press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x1b[200~ab\ncd\x1b[201~"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "twab\ncd")
     close(own terminal)
@@ -123,13 +123,13 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     let drag = sgr_mouse(&mut memory, 32, 2, 1)
     let up   = sgr_mouse(&mut memory, 0, 2, 1, release = true)
     press(&mut memory, &mut terminal, [down, drag, up], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     // the line break is selected too: one reversed cell after the first row's text
     assert(reversed(&mut memory, &terminal, 0) == "bcdef ")
     assert(reversed(&mut memory, &terminal, 1) == "gh")
     press(&mut memory, &mut terminal, ["\x18"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "aij")
     assert(state.clip == "bcdef\ngh")
@@ -144,7 +144,7 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     let mut left     = 0
     // shift+left and ctrl+c are the program's to read
     press(&mut memory, &mut terminal, ["\x1b[1;2D", "\x03"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text)
         if not taken(frame) and (frame.event != none) {
             set left += 1
         }
@@ -162,17 +162,17 @@ fn sgr_mouse(allocator: *mut mem::Allocator, code: int, x: int, y: int, release:
     let mut state    = TextareaState(&mut memory)
     // from the end: back to baz_qux, then to bar; type there
     press(&mut memory, &mut terminal, ["\x1b[1;5D", "\x1b[1;5D", "!"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == "foo.!bar baz_qux")
     // shift+ctrl+right selects to the end of the word
     press(&mut memory, &mut terminal, ["\x1b[1;6C"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(reversed(&mut memory, &terminal, 0) == "bar")
     // back to bar: ctrl+delete takes it, and ctrl+backspace what is before it up to a word's start
     press(&mut memory, &mut terminal, ["\x1b[1;5D", "\x1b[3;5~", "\x1b[127;5u"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text, state = &mut state)
     })
     assert(text == " baz_qux")
     close(own terminal)
@@ -196,7 +196,7 @@ fn row_text(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str 
     let narrow = Rect(x = 0, y = 0, w = 8, h = 3)
     let mut cursor_x = 0
     press(&mut memory, &mut terminal, [], { mut frame =>
-        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
         set cursor_x = frame.cursor_x
     })
     // the cursor at the end of the long line: its last 7 characters show, then the cursor
@@ -205,19 +205,19 @@ fn row_text(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str 
     assert(cursor_x == 7)
     // left keeps the scroll while the cursor is in view
     press(&mut memory, &mut terminal, ["\x1b[D", "\x1b[D", "\x1b[D"], { mut frame =>
-        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
         set cursor_x = frame.cursor_x
     })
     assert(row_text(&mut memory, &terminal, 1) == "9abcdef")
     assert(cursor_x == 4)
     // a click in the scrolled row lands on the character shown there
     press(&mut memory, &mut terminal, [sgr_mouse(&mut memory, 0, 2, 1), "X"], { mut frame =>
-        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
     })
     assert(text == "short\n0123456789aXbcdef")
     // home scrolls back to the start
     press(&mut memory, &mut terminal, ["\x1b[H"], { mut frame =>
-        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
+        let _ = textarea(mut frame, &mut memory, narrow, &mut text, wrap = false, state = &mut state)
         set cursor_x = frame.cursor_x
     })
     assert(row_text(&mut memory, &terminal, 0) == "short")
@@ -233,7 +233,7 @@ fn row_text(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str 
     let mut text     = text_of(&mut memory, "0123456789abcdef")
     let narrow = Rect(x = 0, y = 0, w = 8, h = 3)
     press(&mut memory, &mut terminal, ["\x1b[D", "\x1b[D", "\x1b[D"], { mut frame =>
-        textarea(mut frame, &mut memory, narrow, &mut text, wrap = false)
+        let _ = textarea(mut frame, &mut memory, narrow, &mut text, wrap = false)
     })
     assert(row_text(&mut memory, &terminal, 0) == "6789abcd")
     close(own terminal)
@@ -250,20 +250,20 @@ fn row_text(allocator: *mut mem::Allocator, terminal: *Terminal, y: int) -> Str 
     let paste = "\x1b[200~abcdefgh\x1b[201~"
     // without grow, the paste stops at the capacity
     press(&mut memory, &mut terminal, ["a", "b", paste], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut capped)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut capped)
     })
     assert(capped == "abab")
     assert(capped.cap() == 4)
     close(own terminal)
     let own other = Terminal.headless(&mut memory, 20, 4, max_width = 40, max_height = 10)
     press(&mut memory, &mut other, ["a", "b", paste, "!"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
     })
     assert(growing == "ababcdefgh!")
     assert(growing.cap() >= growing.len())
     // undo and redo work on the grown text
     press(&mut memory, &mut other, ["\x1a", "\x1a", "\x19"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut growing, grow = &mut keep)
     })
     assert(growing == "ababcdefgh")
     close(own other)
@@ -288,7 +288,7 @@ fn is_red(terminal: *Terminal, x: int, y: int) -> bool { return terminal.front[(
     let mut state    = TextareaState(&mut memory)
     let back = "\x1b[1;2D"
     press(&mut memory, &mut terminal, [back, back, back], { mut frame =>
-        textarea_styled(mut frame, &mut memory, AREA, &mut text, state = &mut state, { _, line_text =>
+        let _ = textarea_styled(mut frame, &mut memory, AREA, &mut text, state = &mut state, { _, line_text =>
             red_start(&mut memory, line_text)
         })
     })
@@ -309,7 +309,7 @@ fn is_red(terminal: *Terminal, x: int, y: int) -> bool { return terminal.front[(
     // 4 cells wide, 2 rows high: the cursor at the end shows the wrapped line's last row and bb
     press(&mut memory, &mut terminal, [], { mut frame =>
         mut seen.clear()
-        textarea_styled(mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &mut text, { line, line_text =>
+        let _ = textarea_styled(mut frame, &mut memory, Rect(x = 0, y = 0, w = 4, h = 2), &mut text, { line, line_text =>
             mut seen.push(&mut memory, fmt(&mut memory, "${line}:${line_text}").as_str())
             red_start(&mut memory, line_text)
         })
@@ -330,7 +330,7 @@ fn is_red(terminal: *Terminal, x: int, y: int) -> bool { return terminal.front[(
     let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 20, max_height = 4)
     let mut text     = text_of(&mut memory, "hello")
     let mut frame    = Frame(&mut memory, &mut terminal)
-    textarea(&mut frame, &mut memory, AREA, &mut text, numbers = true)
+    let _ = textarea(&mut frame, &mut memory, AREA, &mut text, numbers = true)
     let spot = caret(&frame) orelse panic("missing caret")
     assert((spot.box.x == 2) and (spot.box.w == AREA.w - 2))
     close(own terminal)
@@ -342,7 +342,7 @@ fn is_red(terminal: *Terminal, x: int, y: int) -> bool { return terminal.front[(
     let own terminal = Terminal.headless(&mut memory, 20, 4, max_width = 20, max_height = 4)
     let mut text     = text_of(&mut memory, "before")
     press(&mut memory, &mut terminal, ["\x1b[200~\r\n\nfoo\n\x1b[201~", "\x1b[200~\n\n\x1b[201~"], { mut frame =>
-        textarea(mut frame, &mut memory, AREA, &mut text)
+        let _ = textarea(mut frame, &mut memory, AREA, &mut text)
     })
     assert(text == "before\n\nfoo\n\n\n")
     close(own terminal)
